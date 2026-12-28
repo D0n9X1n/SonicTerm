@@ -286,3 +286,37 @@ fn unwritten_rows_are_newer_than_what_was_seen() {
         assert!(grid.dirty_count() >= 5, "{setup:?}");
     }
 }
+
+/// How much history the memory budget leaves does not depend on how the text was cut: it is checked after the
+/// same rows, and a line stored unseen takes no more than one that was written.
+#[test]
+fn the_memory_budget_gives_up_the_same_rows() {
+    let cases = [
+        ("blanks behind the text", 4_000, 10_000, "\u{e9}   \r\n".to_owned(), 600),
+        ("words and blanks", 4_000, 10_000, "\u{e9}cole ".repeat(9) + "     \r\n", 600),
+        ("only blanks", 4_000, 10_000, "      \r\n".to_owned(), 600),
+        ("a full row of one letter", 4_000, 10_000, "x".repeat(4_000) + "\r\n", 600),
+        ("plain rows past the budget", 160, 250_000, "ab".repeat(60) + "\r\n", 116_000),
+        ("wrapped rows past the budget", 160, 250_000, "ab".repeat(130) + "\r\n", 60_000),
+    ];
+    for (context, columns, history, line, count) in cases {
+        let mut whole = parser(columns, 24, history);
+        let mut cut = parser(columns, 24, history);
+        let text = line.repeat(count);
+        // A piece must hold more than a screen of the longest line.
+        text.as_bytes()
+            .chunks(usize::from(columns) * 400)
+            .for_each(|piece| drop(whole.advance(piece)));
+        // One line at a time never holds a screen of lines.
+        (0..count).for_each(|_| drop(cut.advance(line.as_bytes())));
+        // One letter of its own costs more as text than as cells, so the writer stores that line.
+        let stores = context != "blanks behind the text";
+        assert_eq!(whole.performer.unseen_bytes > text.len() / 2, stores, "{context}");
+        assert_eq!(cut.performer.unseen_bytes, 0, "{context}");
+        let counts = |parser: &Parser| {
+            let grid = parser.grid();
+            (grid.scrollback_len(), grid.scrollback_evicted(), grid.lines_scrolled())
+        };
+        assert_eq!(counts(&whole), counts(&cut), "{context}");
+    }
+}

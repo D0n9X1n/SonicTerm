@@ -253,21 +253,24 @@ impl Grid {
             }
             if stored == 0 {
                 // The rows on the screen are older than this line. The last of them is the blank one.
-                self.scroll_up_with(self.rows - 1, Cell::default());
+                for _ in 1..self.rows {
+                    self.scroll_up_with(1, Cell::default());
+                }
                 stamp = self.content_seq;
             }
             if let Some(other) = other {
                 evicted += self.store_text_line(other, stamp);
                 stored += 1;
+                self.check_history_budget(1);
             } else {
                 // When: `other` is None, the line is ASCII, and each row it wraps over takes its share.
-                let mut rows = line.chunks(columns);
-                evicted += self.store_text_row(rows.next().unwrap_or_default(), stamp, false);
-                stored += 1;
-                for row in rows {
-                    evicted += self.store_text_row(row, stamp, true);
-                    stored += 1;
+                let row_count = line.len().div_ceil(columns).max(1);
+                for number in 0..row_count {
+                    let row = &line[number * columns..line.len().min((number + 1) * columns)];
+                    evicted += self.store_text_row(row, stamp, number > 0);
+                    self.check_history_budget(1);
                 }
+                stored += row_count;
             }
             offset += length + returns + 1;
         }
@@ -275,7 +278,6 @@ impl Grid {
         if stored > 0 {
             self.note_evicted(evicted);
             self.lines_scrolled = self.lines_scrolled.saturating_add(stored as u64);
-            self.check_history_budget(stored);
             self.goto(0, 0);
         }
         offset

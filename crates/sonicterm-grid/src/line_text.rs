@@ -213,6 +213,8 @@ impl Line {
         let LineStorage::Packed { row, .. } = line.row.storage_mut() else {
             unreachable!("written as text above")
         };
+        // Packing judges the row without its trailing blanks, so they must not count here either.
+        row.drop_repeated_fill();
         let few_boxes = row.fat_bytes() <= MAX_UNSEEN_MARKS * MARK_BOX_BYTES;
         if run.bytes == text.len() && few_boxes && row.saves() && row.ends_plain() {
             // When: the whole run fits with `few_boxes` and `row` saves memory, history can take it.
