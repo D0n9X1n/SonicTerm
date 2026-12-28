@@ -1,4 +1,4 @@
-use super::*;
+use super::{vt_performer::DecrqssRequest, *};
 
 impl Perform for Performer {
     fn print(&mut self, character: char) {
@@ -21,6 +21,7 @@ impl Perform for Performer {
                 self.advance_hard_line(self.erase_fill_cell(), self.newline_mode);
             }
             0x0D => self.grid.carriage_return(),
+            0x0E | 0x0F => self.charsets.shift(byte == 0x0E),
             _ => {
                 // When: byte is an unhandled C0 control, leave cells unchanged while keeping the parser outside ground.
             }
@@ -530,9 +531,14 @@ impl Perform for Performer {
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         self.fast_path_ready = false;
         self.reset_last_printed_char();
-        if ignore || !intermediates.is_empty() {
-            // When: ignore or intermediates name a function this terminal lacks, such as DECALN
-            // (`ESC # 8`) or a character set (`ESC ( B`), the plain final byte must not run.
+        if ignore {
+            // When: ignore marks a cut view of a longer sequence, nothing it asks for runs.
+            return;
+        }
+        if !intermediates.is_empty() {
+            // When: intermediates are present, the sequence designates a character set or is a
+            // function this terminal lacks, such as DECALN (`ESC # 8`), never the plain final byte.
+            self.charsets.designate(intermediates, byte);
             return;
         }
         match byte {
@@ -593,6 +599,10 @@ fn join_osc_params(params: &[&[u8]]) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[path = "vt_charset.rs"]
+mod vt_charset;
+pub(super) use vt_charset::Charsets;
 
 #[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]

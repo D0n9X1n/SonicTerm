@@ -588,14 +588,6 @@ impl Parser {
     }
 }
 
-/// Constant-size classification of the only supported DECRQSS selector.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DecrqssRequest {
-    Empty,
-    Sgr,
-    Unsupported,
-}
-
 struct Performer {
     grid: Grid,
     /// The pane's shell token: OSC 133 markers carrying it are the shell's own. Kept across RIS,
@@ -617,6 +609,8 @@ struct Performer {
     events: Vec<VtEvent>,
     hyperlinks: HyperlinkRegistry,
     current_hyperlink: Option<HyperlinkId>,
+    /// The character sets in G0 and G1, and the shift between them.
+    charsets: vt_dispatch::Charsets,
     /// Scrollback-eviction count at the last reclaim sweep.
     ///
     /// The backoff below is only valid while the grid still looks the way it
@@ -759,7 +753,7 @@ struct Performer {
     /// Owned here rather than by the parser so the Sixel hook can end it before reserving.
     kitty_transfer: Option<vt_kitty_stream::KittyTransfer>,
     /// Query selectors never retain terminal-controlled payload bytes.
-    decrqss: Option<DecrqssRequest>,
+    decrqss: Option<vt_performer::DecrqssRequest>,
     /// vte unhooks at ESC, before the following byte proves an ST terminator.
     decrqss_awaiting_backslash: bool,
     /// Kitty keyboard flag stacks for the main and alternate screens.

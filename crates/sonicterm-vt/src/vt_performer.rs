@@ -8,6 +8,14 @@ thread_local! {
     pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Constant-size classification of the only supported DECRQSS selector.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DecrqssRequest {
+    Empty,
+    Sgr,
+    Unsupported,
+}
+
 fn parse_ext_color<'params>(
     slice: &[u16],
     iter: &mut impl Iterator<Item = &'params [u16]>,
@@ -59,6 +67,7 @@ impl Performer {
             events: Vec::new(),
             hyperlinks: HyperlinkRegistry::new(),
             current_hyperlink: None,
+            charsets: Default::default(),
             hyperlink_reclaim_scanned_at: 0,
             hyperlink_reclaim_backoff: 0,
             saved_cursors: [None; 2],
@@ -223,6 +232,13 @@ impl Performer {
     /// only the character that triggers a wrap is printed alone, because only a wrap can consume
     /// the scroll region and the styled erase cell.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
+        if self.charsets.graphics_active() {
+            // When: graphics_active is true, letters print as glyphs, each through the mapping.
+            for &byte in bytes {
+                self.print_graphic(char::from(byte));
+            }
+            return;
+        }
         let mut rest = bytes;
         while let Some(&first) = rest.first() {
             if self.grid.pending_wrap() && self.scroll_top.is_none() && self.scroll_bottom.is_none()
@@ -314,7 +330,8 @@ impl Performer {
         let plain = self.current_hyperlink.is_none()
             && self.underline_style == UnderlineStyle::Single
             && self.underline_color.is_none()
-            && self.tap.is_none();
+            && self.tap.is_none()
+            && !self.charsets.graphics_active();
         let mut offset = 0;
         while let Some(character) = text[offset..].chars().next() {
             if plain {
@@ -416,6 +433,7 @@ impl Performer {
     }
 
     pub(super) fn print_graphic(&mut self, character: char) {
+        let character = self.charsets.map(character);
         if self.join_cluster(character) {
             // When: join_cluster took the character, it has no cell of its own.
             return;
@@ -617,6 +635,7 @@ impl Performer {
         }
         self.set_synchronized_output(false);
         self.current_hyperlink = None;
+        self.charsets = Default::default();
         self.scroll_top = None;
         self.scroll_bottom = None;
         self.last_printed_char = None;

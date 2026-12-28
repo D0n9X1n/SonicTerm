@@ -337,6 +337,7 @@ Current protocol support includes:
   DECSTBM, reverse index, autowrap, cursor visibility, and DECSCUSR cursor shape and
   steadiness (`CSI Ps SP q`: 1/2 block, 3/4 underline, 5/6 bar, odd blinking and even steady;
   0 or RIS restore the configured cursor; the active pane's request is drawn);
+- the character sets G0 and G1 with DEC special graphics (line drawing);
 - SGR styles, indexed and true color, underline style and color, and
   background-color erase semantics;
 - primary and alternate screens, application cursor keys, bracketed paste,
@@ -384,8 +385,16 @@ to the last column.
 While a program has set ANSI newline mode (`CSI 20 h`), received LF, VT and FF also return the
 cursor to column 0, and Enter sends CR LF.
 
-Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position and the text
-attributes: foreground, background, SGR flags, and underline style and color. `ESC 8` and
+`ESC ( 0` puts DEC special graphics, the line-drawing set, in G0, and `ESC ) 0` puts it in G1. SO
+(0x0E) selects G1 and SI (0x0F) selects G0. While the selected set is special graphics, the bytes
+0x60 to 0x7E print as box-drawing characters and symbols, so `lqqk` draws the top of a box, as
+`dialog` and `whiptail` expect. Copy, search and REP use the drawn characters. Every other set,
+such as `ESC ( B`, prints ASCII. RIS selects G0 and makes both sets ASCII. G2 and G3 are not
+supported. ASCII text keeps its whole-run path unless special graphics is selected.
+
+Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position, the text
+attributes (foreground, background, SGR flags, and underline style and color) and the character
+sets with their SO/SI state. `ESC 8` and
 `CSI ? 1048 l` restore them, as often as asked; a screen that saved nothing changes nothing, and a
 position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primary screen before it
 switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.

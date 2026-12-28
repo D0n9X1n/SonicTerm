@@ -274,7 +274,7 @@ impl Parser {
     }
 }
 
-/// What DECSC keeps for DECRC: the cursor position and every SGR field the parser holds.
+/// What DECSC keeps for DECRC: the cursor position, every SGR field and the character sets.
 #[derive(Clone, Copy)]
 pub(super) struct SavedCursor {
     position: Pos,
@@ -283,6 +283,7 @@ pub(super) struct SavedCursor {
     flags: CellFlags,
     underline_style: UnderlineStyle,
     underline_color: Option<Color>,
+    charsets: vt_dispatch::Charsets,
 }
 
 impl Performer {
@@ -295,6 +296,7 @@ impl Performer {
             flags: self.flags,
             underline_style: self.underline_style,
             underline_color: self.underline_color,
+            charsets: self.charsets,
         });
     }
 
@@ -308,6 +310,7 @@ impl Performer {
             self.flags = saved.flags;
             self.underline_style = saved.underline_style;
             self.underline_color = saved.underline_color;
+            self.charsets = saved.charsets;
             self.grid.goto(saved.position.row, saved.position.col);
         }
     }

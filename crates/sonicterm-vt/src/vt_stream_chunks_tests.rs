@@ -32,8 +32,7 @@ const TEXT: &[&str] = &[
 ];
 
 /// Whole sequences: the ones a chunk may take directly, the ones it must hand over, and the mode
-/// changes that alter what the text after them does. Insert mode and the character sets are not
-/// implemented, so they must be ignored the same way however they are cut.
+/// changes that alter what the text after them does, the character sets included.
 const SEQUENCES: &[&str] = &[
     "\x1b[m",
     "\x1b[0;1;31;44m",
@@ -104,6 +103,7 @@ const SEQUENCES: &[&str] = &[
     "\x1bc",
     "\x1b(0",
     "\x1b(B",
+    "\x1b)0",
     "\x1b#8",
     "\x0e",
     "\x0f",
