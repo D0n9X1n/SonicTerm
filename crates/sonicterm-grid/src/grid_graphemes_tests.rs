@@ -91,3 +91,39 @@ fn text_written_in_bulk_never_joins() {
         }
     }
 }
+
+/// A cluster that widens at the margin leaves its row, and that row's content stamp says so: a selection or
+/// a frame bound to the row must not take it for unchanged.
+#[test]
+fn the_row_a_cluster_leaves_is_stamped() {
+    let mut grid = Grid::new(4, 3);
+    write(&mut grid, "abc\u{2764}");
+    let view = grid.freeze_view(None);
+    let before = grid.row_content_seq_at_abs(0).expect("the first row");
+    write(&mut grid, "\u{fe0f}");
+    assert_eq!(grid.row(0)[3].ch, ' ');
+    assert!(grid.row_content_seq_at_abs(0).expect("the first row") > before);
+    assert_eq!(view.row_at_abs(0).expect("the frozen row")[3].ch, '\u{2764}');
+}
+
+/// In insert mode a cluster makes room once: for one column when it is narrow, and for one more when it
+/// widens. At the margin it makes room on the row it wraps to.
+#[test]
+fn a_widening_cluster_is_inserted_once() {
+    let text = |grid: &Grid, row| grid.row(row).iter().map(|cell| cell.ch).collect::<String>();
+    let mut grid = Grid::new(8, 2);
+    write(&mut grid, "ABCDEF");
+    grid.goto(0, 0);
+    grid.set_insert_mode(true);
+    write(&mut grid, "\u{2764}\u{fe0f}");
+    assert_eq!(text(&grid, 0), "\u{2764} ABCDEF");
+    assert!(grid.insert_mode() && cluster(&grid, 0, 0).1);
+    let mut wrapped = Grid::new(4, 2);
+    write(&mut wrapped, "abc");
+    wrapped.goto(1, 0);
+    write(&mut wrapped, "wxyz");
+    wrapped.goto(0, 3);
+    wrapped.set_insert_mode(true);
+    write(&mut wrapped, "\u{2764}\u{fe0f}");
+    assert_eq!((text(&wrapped, 0), text(&wrapped, 1)), ("abc ".into(), "\u{2764} wx".into()));
+}

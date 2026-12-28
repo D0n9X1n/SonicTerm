@@ -59,8 +59,17 @@ impl Grid {
         }
         let lead = lead.clone();
         self.visible[row].edit_cells()[column] = wrap_fill.clone();
+        // The cluster can leave this row, so the row says itself that it changed.
+        self.mark_row(self.cursor.row);
+        self.content_changed_row(self.cursor.row);
         self.clear_pending_wrap();
         self.cursor.col = column as u16;
+        let insert_mode = self.insert_mode;
+        if insert_mode && column + 1 < usize::from(self.cols) {
+            // insert_mode made room for one column already, so only the second one is new.
+            self.insert_cells_with(self.cursor.row, self.cursor.col, 1, wrap_fill.clone());
+            self.insert_mode = false;
+        }
         self.put_char_of_width(
             lead.ch,
             2,
@@ -73,6 +82,7 @@ impl Grid {
             wrap_region,
             wrap_fill,
         );
+        self.insert_mode = insert_mode;
         if let Some(column) = self.previous_lead() {
             for part in cluster.chars().skip(1) {
                 self.append_to_lead(column, part);

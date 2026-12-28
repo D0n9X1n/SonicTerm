@@ -89,6 +89,7 @@ impl Grid {
                 .saturating_add(prompts)
                 .saturating_add(screen.semantic_bytes())
                 .saturating_add(screen.row_buffers.capacity_bytes())
+                .saturating_add(screen.tab_stops.heap_bytes())
                 .saturating_add(std::mem::size_of::<Grid>())
         });
         let dirty = self.dirty_rows.capacity() * std::mem::size_of::<bool>()
@@ -100,6 +101,7 @@ impl Grid {
             .saturating_add(content_stamps)
             .saturating_add(self.semantic_bytes())
             .saturating_add(self.row_buffers.capacity_bytes())
+            .saturating_add(self.tab_stops.heap_bytes())
     }
 
     /// Rows retained across primary and alternate screens.

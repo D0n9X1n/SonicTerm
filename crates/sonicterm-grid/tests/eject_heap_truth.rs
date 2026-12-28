@@ -365,3 +365,22 @@ fn random_output_is_charged_and_released_to_the_byte() {
         check(live() - start, &format!("seed {seed}: residual allocation"));
     }
 }
+
+/// Tab stops that a program sets or clears cost the grid a table of its own, on whichever screen is shown.
+/// It is charged while it exists and given back with a reset.
+#[test]
+fn custom_tab_stops_are_charged_until_they_are_reset() {
+    let baseline = live();
+    let mut grid = Grid::new(20, 3);
+    let plain = charged(&grid);
+    grid.clear_tab_stops();
+    assert!(charged(&grid) > plain);
+    check_heap(&grid, baseline);
+    grid.enter_alt_screen();
+    grid.set_tab_stop(true);
+    check_heap(&grid, baseline);
+    grid.leave_alt_screen();
+    grid.reset_tab_stops();
+    assert_eq!(charged(&grid), plain);
+    check_heap(&grid, baseline);
+}

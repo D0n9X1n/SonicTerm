@@ -14,6 +14,11 @@ impl TabStops {
     /// Bits 0, 8, 16 and so on of one word.
     const DEFAULT_WORD: u64 = 0x0101_0101_0101_0101;
 
+    /// Heap bytes of the program's own stops.
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.custom.as_ref().map_or(0, |words| size_of_val(&**words))
+    }
+
     fn contains(&self, col: u16) -> bool {
         match &self.custom {
             None => col.is_multiple_of(8),
