@@ -284,7 +284,7 @@ impl CellHolders<'_> {
         let (viewport, view_field) = self.viewport;
         viewport.reconcile(view_field, super::viewport_anchor::ViewportBaseline::of(grid));
         if let Some(row) = viewport.primary_row(evicted) {
-            primary.hold(Holder::ViewTop, CellAnchor::cell(row, 0), 0);
+            primary.hold(Holder::ViewTop, CellAnchor::row(Some(row)), 0);
         }
         let valid =
             self.selection.filter(|selection| !selection.on_alt_screen).and_then(|mut range| {

@@ -34,17 +34,25 @@ pub struct CellAnchor {
     /// Whether `col` is the column after some text, which may be the one past a full row. It is further out
     /// where that text was cut, on a prompt row that its shell draws again.
     pub past_end: bool,
+    /// Whether the row counts by itself, so that it is still named when a clip cuts the cell off. The column
+    /// is then the last one there is.
+    pub keeps_row: bool,
 }
 
 impl CellAnchor {
     /// The cell at absolute row `row` and column `col`.
     pub fn cell(row: u64, col: u16) -> Self {
-        Self { row: Some(row), col, past_end: false }
+        Self { row: Some(row), col, past_end: false, keeps_row: false }
     }
 
     /// The place after the text before column `col` of absolute row `row`.
     pub fn after(row: Option<u64>, col: u16) -> Self {
-        Self { row, col, past_end: true }
+        Self { row, col, past_end: true, keeps_row: false }
+    }
+
+    /// Absolute row `row` itself, whatever its first cell is.
+    pub fn row(row: Option<u64>) -> Self {
+        Self { row, col: 0, past_end: false, keeps_row: true }
     }
 }
 
@@ -103,17 +111,16 @@ impl Anchors {
     fn place_unmoved(&mut self, here: std::ops::Range<usize>, row: u64, cut_from: Option<u16>) {
         for place in here {
             let index = self.order[place];
-            let CellAnchor { col, past_end, .. } = self.old[index];
-            if !past_end && cut_from.is_some_and(|cut| col >= cut) && index != CURSOR {
-                // When: `col` is cut off, no cell has that text; only the cursor needs a place still.
+            let old = self.old[index];
+            if let Some(cut) = cut_from.filter(|_| !old.keeps_row) {
+                // When: `cut_from` is known, columns stay, and one past the last tells that text was cut. A
+                // cell from `cut` on is gone.
+                if old.past_end || old.col < cut {
+                    self.new[index] = CellAnchor { row: Some(row), ..old };
+                }
                 continue;
             }
-            if cut_from.is_some() && index != CURSOR {
-                // When: `cut_from` is known, columns stay, and one past the last tells that text was cut.
-                self.new[index] = CellAnchor { row: Some(row), col, past_end };
-                continue;
-            }
-            self.place(index, row, usize::from(self.old[index].col));
+            self.place(index, row, usize::from(old.col));
         }
     }
 }
@@ -511,22 +518,23 @@ impl Grid {
     fn anchors_with(&self, outside: &[CellAnchor], cols: u16) -> Anchors {
         // Past the last column the cursor owes a wrap, or was left there by a scroll that cancelled it.
         let col = self.physical_cursor_col() + u16::from(self.pending_wrap);
-        let mut old = vec![CellAnchor::cell(0, 0); OWN_ANCHORS];
+        let mut old = vec![CellAnchor::row(Some(self.scrollback.len() as u64)); OWN_ANCHORS];
+        let cursor_row = Some(self.cursor_absolute_row());
         old[CURSOR] =
-            CellAnchor { row: Some(self.cursor_absolute_row()), col, past_end: self.pending_wrap };
-        old[TOP].row = Some(self.scrollback.len() as u64);
+            CellAnchor { row: cursor_row, col, past_end: self.pending_wrap, keeps_row: true };
         old.extend_from_slice(outside);
         for prompt in &self.prompts {
             let (input_row, input_col) = prompt.input_start.unzip();
+            let input = CellAnchor::cell(0, input_col.unwrap_or(0));
             old.extend([
-                CellAnchor { row: prompt.start_row, col: 0, past_end: false },
-                CellAnchor { row: input_row, col: input_col.unwrap_or(0), past_end: false },
+                CellAnchor::row(prompt.start_row),
+                CellAnchor { row: input_row, ..input },
                 CellAnchor::after(prompt.output_start_row, prompt.output_start_col),
                 CellAnchor::after(prompt.end_row, prompt.end_col),
             ]);
         }
         let semantic = [self.semantic.anchor, self.semantic.last_secondary_row];
-        old.extend(semantic.map(|row| CellAnchor { row, col: 0, past_end: false }));
+        old.extend(semantic.map(CellAnchor::row));
         Anchors::new(old, cols)
     }
 

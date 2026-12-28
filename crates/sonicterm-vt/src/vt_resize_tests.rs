@@ -195,3 +195,105 @@ fn output_wraps_again_and_a_marked_prompt_does_not() {
     plain.resize(6, 5);
     assert_eq!(all_rows(&plain), ["012345", "6789AB", "C", "$ echo", " 12345", ""]);
 }
+
+#[test]
+fn a_prompt_row_keeps_its_name_when_its_first_character_is_cut() {
+    // The row a prompt starts on, the screen's first row and the row of a saved cursor are rows, not
+    // characters. A clip that cuts a wide character in half still leaves the row, whatever was on it.
+    for above in ["", "aaaaaaaaaaaaaaaaaaaa\r\n"] {
+        for lead in 0..8 {
+            for cols in 1..=16 {
+                let mut parser = Parser::new(Grid::new(16, 6));
+                let text = format!("{}\u{4e2d}\u{6587}", "p".repeat(lead));
+                parser.advance(format!("{above}{}{text} {}", mark("A"), mark("B")).as_bytes());
+                // Save the cursor on the first half of the wide character, then go on below it.
+                let row = cursor(&parser).0 + 1;
+                parser.advance(format!("\x1b[{row};{}H\x1b7\x1b[{row};1H", lead + 1).as_bytes());
+                parser.resize(cols, 6);
+                let context = format!("{above:?}, {lead} columns before, {cols} columns");
+                let grid = parser.grid();
+                let start = grid.prompts().last().and_then(|prompt| prompt.start_row);
+                let start = start.unwrap_or_else(|| panic!("{context}: the prompt lost its row"));
+                assert_eq!(grid.semantic().anchor, Some(start), "{context}");
+                let first = grid.row_at_abs(start).unwrap().get(0).unwrap().ch;
+                let expected =
+                    if lead > 0 { 'p' } else { ['\u{4e2d}', ' '][usize::from(cols == 1)] };
+                assert_eq!(first, expected, "{context}");
+                parser.advance(b"\x1b8");
+                let at = parser.grid().scrollback_len() as u64 + u64::from(cursor(&parser).0);
+                assert_eq!(at, start, "{context}: the saved cursor's row");
+                assert_eq!(cursor(&parser).1, (lead as u16).min(cols - 1), "{context}");
+            }
+        }
+    }
+}
+
+#[test]
+fn random_sizes_never_break_what_the_screen_holds() {
+    // Any program can print this and any drag can ask for these sizes, on both kinds of host.
+    const PIECES: [&str; 20] = [
+        "\u{4e2d}",
+        "\u{6587}\u{5b57}",
+        "text",
+        "a longer piece of text ",
+        "\r\n",
+        "\r\n",
+        "\n",
+        "\t",
+        "e\u{301}",
+        "\x1b]133;A\x07",
+        "\x1b]133;B\x07",
+        "\x1b]133;C\x07",
+        "\x1b]133;D;0\x07",
+        "\x1b7",
+        "\x1b8",
+        "\x1b[H",
+        "\x1b[2;3H",
+        "\x1b[?1049h",
+        "\x1b[?1049l",
+        "\x1b[J",
+    ];
+    for seed in 1..=600u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as usize % limit
+        };
+        let mut parser = Parser::new(Grid::new(below(20) as u16 + 1, below(7) as u16 + 1));
+        parser.grid_mut().set_scrollback_limit([0, 3, 200][below(3)]);
+        for _ in 0..below(12) + 2 {
+            for _ in 0..below(30) {
+                parser.advance(PIECES[below(PIECES.len())].as_bytes());
+            }
+            let (cols, rows) = (below(20) as u16 + 1, below(7) as u16 + 1);
+            let host = [ResizeHost::Pty, ResizeHost::Console][below(2)];
+            let primary = parser.grid().primary_screen();
+            let evicted = parser.grid().scrollback_evicted();
+            let rows_held = primary.scrollback_len() + usize::from(parser.grid().rows);
+            let mut anchors = [0; 6].map(|_| {
+                let (row, col) = (below(rows_held) as u64, below(22) as u16);
+                [
+                    CellAnchor::cell(row, col),
+                    CellAnchor::after(Some(row), col),
+                    CellAnchor::row(Some(row)),
+                ][below(3)]
+            });
+            parser.resize_for(host, cols, rows, &mut anchors);
+            let grid = parser.grid();
+            assert_eq!((grid.cols, grid.rows), (cols, rows), "seed {seed}");
+            assert!(grid.cursor.row < rows && grid.cursor.col <= cols, "seed {seed}");
+            let primary = grid.primary_screen();
+            // Anchors still count the rows that the resize itself gave up.
+            let gone = grid.scrollback_evicted() - evicted;
+            let last = gone + primary.scrollback_len() as u64 + u64::from(rows);
+            for row in anchors.iter().filter_map(|anchor| anchor.row) {
+                assert!(row < last, "seed {seed}: row {row} of {last}");
+            }
+            for row in 0..rows {
+                assert_eq!(grid.row(row).len(), usize::from(cols), "seed {seed}");
+            }
+        }
+    }
+}

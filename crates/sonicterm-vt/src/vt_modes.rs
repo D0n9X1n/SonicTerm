@@ -331,7 +331,8 @@ impl Performer {
     pub(super) fn saved_cursor_anchor(&self) -> Option<CellAnchor> {
         let Pos { row, col } = self.saved_cursors[0]?.position;
         let row = self.grid.primary_screen().scrollback_len() as u64 + u64::from(row);
-        Some(CellAnchor { row: Some(row), col, past_end: col >= self.grid.cols })
+        let past_end = col >= self.grid.cols;
+        Some(CellAnchor { row: Some(row), col, past_end, keeps_row: true })
     }
 
     /// Put the primary screen's saved cursor where a resize moved it. `first_line` is the lifetime
