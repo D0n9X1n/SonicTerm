@@ -185,22 +185,6 @@ impl FontDataHandle {
     pub fn index(&self) -> u32 {
         self.index
     }
-
-    /// Formats the source, face index, variation, and origin for diagnostics.
-    pub fn diagnostic_string(&self) -> String {
-        let source = match &self.source {
-            FontDataSource::OnDisk(path) => format!("{}", path.display()),
-            FontDataSource::BuiltIn { .. } => "<built-in>".to_string(),
-            FontDataSource::Memory { .. } => "<imported to RAM>".to_string(),
-        };
-
-        if self.index == 0 && self.variation == 0 {
-            format!("{}, {}", source, self.origin)
-        } else {
-            // When: `index == 0 && variation == 0` is false, include both selectors.
-            format!("{} index={} variation={}, {}", source, self.index, self.variation, self.origin)
-        }
-    }
 }
 
 pub trait FontLocator {

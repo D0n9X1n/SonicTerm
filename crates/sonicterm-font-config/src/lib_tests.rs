@@ -38,9 +38,7 @@ fn font_stretch_round_trips_opentype_widths_and_clamps_edges() {
 fn font_weight_preserves_values_adjusts_weight_and_formats_names() {
     assert_eq!(FontWeight::default(), FontWeight::REGULAR);
     assert_eq!(FontWeight::from_opentype_weight(450).to_opentype_weight(), 450);
-    assert_eq!(FontWeight::REGULAR.lighter(), FontWeight::EXTRALIGHT);
     assert_eq!(FontWeight::REGULAR.bolder(), FontWeight::DEMIBOLD);
-    assert_eq!(FontWeight::THIN.lighter().to_opentype_weight(), 0);
     assert_eq!(FontWeight::BOLD.bolder(), FontWeight::BLACK);
     assert_eq!(FontWeight::BOLD.to_string(), "\"Bold\"");
     assert_eq!(FontWeight::EXTRABLACK.to_string(), "\"ExtraBlack\"");
@@ -89,33 +87,14 @@ fn font_attributes_and_text_style_transform_values_without_mutating_source() {
 
     let style = TextStyle { font: vec![attributes], foreground: None };
     let bold = style.make_bold();
-    let dim = style.make_half_bright();
     let italic = style.make_italic();
 
     assert_eq!(style.font[0].weight, FontWeight::REGULAR);
     assert_eq!(style.font[0].style, FontStyle::Normal);
     assert_eq!(bold.font[0].weight, FontWeight::DEMIBOLD);
     assert!(bold.font[0].is_synthetic);
-    assert_eq!(dim.font[0].weight, FontWeight::EXTRALIGHT);
-    assert!(dim.font[0].is_synthetic);
     assert_eq!(italic.font[0].style, FontStyle::Italic);
     assert!(italic.font[0].is_synthetic);
-}
-
-#[test]
-fn first_font_family_reduction_keeps_other_families_unchanged() {
-    let style = TextStyle {
-        font: vec![
-            FontAttributes::new("Example Mono ExtraBold Italic"),
-            FontAttributes::new("Fallback Bold"),
-        ],
-        foreground: None,
-    };
-
-    let reduced = style.reduce_first_font_to_family();
-    assert_eq!(reduced.font[0].family, "Example Mono");
-    assert_eq!(reduced.font[1].family, "Fallback Bold");
-    assert_eq!(style.font[0].family, "Example Mono ExtraBold Italic");
 }
 
 #[test]

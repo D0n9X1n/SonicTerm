@@ -25,8 +25,7 @@
 //          `self.fonts.config().cursor_thickness` and resolved it via
 //          `Dimension::evaluate_as_pixels`. `cursor_sprite` is not
 //          vendored and `block_sprite` never reaches
-//          `DimensionContext`, which is defined in `sonicterm-cfg`
-//          (`dimension.rs`); this crate does not depend on it.
+//          `DimensionContext`.
 //        `::window::bitmaps::atlas::Sprite` — deleted; `block_sprite`
 //          returns `crate::glue::BlockRasterTile`, imported as
 //          `RasterTile` here. The tile type is local because this
@@ -53,7 +52,7 @@
 //          the consumer needs it via direct `draw_polys` calls.
 //        - `pub fn block_sprite(&mut self, render_metrics, key)
 //          -> anyhow::Result<Sprite>` becomes free
-//          `pub fn block_sprite(render_metrics, key, anti_alias)
+//          `pub fn block_sprite(metrics, key, anti_alias)
 //          -> anyhow::Result<RasterTile>`. Body verbatim except:
 //            * the `&mut self` drops;
 //            * every `anti_alias`
@@ -66,10 +65,9 @@
 //              is_color: true }`. The atlas + cache wrapping is the
 //              consumer's job, not customglyph's.
 //
-//   3. `BlockKey::filter_out_synthetic(glyphs)` becomes
-//      `filter_out_synthetic(glyphs, custom_block_glyphs)` — the
-//      single `config::configuration().custom_block_glyphs` read is
-//      lifted out as a `bool` parameter for the same reason.
+//   3. `BlockKey::filter_out_synthetic`, `BlockKey::from_str`, the
+//      `BlockKey::PolyWithCustomMetrics` variant and `log_bits` are not
+//      carried: nothing in SonicTerm needs them.
 //
 //   4. A `#[cfg(test)]` declaration at the end of this file attaches
 //      the SonicTerm unit tests in `customglyph_tests.rs`; it adds no
@@ -101,11 +99,6 @@
 // at the module level instead. Each `allow` documents WHAT upstream
 // pattern triggers it:
 //
-//   * `clone_on_copy` — `cell_size.clone()` / `render_metrics.clone()`
-//     in the `PolyWithCustomMetrics` arm of `block_sprite`. Both types
-//     are `Copy` here (Size, BlockCellMetrics derive `Copy`) so the
-//     clone is redundant but harmless; rewriting would diverge from
-//     the upstream byte pattern.
 //   * `enum_variant_names` — `BlockKey::{...Square, ...Inside}` etc.
 //     deliberately suffix-match their enum to disambiguate at call
 //     sites. Upstream choice; we keep it.
@@ -117,26 +110,20 @@
 //   * `redundant_field_names` — upstream uses `Poly { path, intensity,
 //     style }` shorthand which clippy flags when the field type is
 //     ambiguous in context. Verbatim.
-//   * `should_implement_trait` — `BlockKey::from_str` is named to
-//     mirror `from_char` / `from_cell` (one-char input). Implementing
-//     `std::str::FromStr` would force returning a different error
-//     type (`FromStr::Err` vs `Option`) and break callers.
 //   * `wrong_self_convention` — `BlockAlpha::to_scale(self)` takes
 //     `self` (not `&self`) for a Copy enum. Idiomatic for cheap Copy
 //     types; clippy disagrees.
 //
 // These are limited to the verbatim module — `glue.rs` and `lib.rs`
 // inherit the workspace clippy gate.
-#![allow(clippy::clone_on_copy)]
 #![allow(clippy::enum_variant_names)]
 #![allow(clippy::field_reassign_with_default)]
 #![allow(clippy::redundant_field_names)]
-#![allow(clippy::should_implement_trait)]
 #![allow(clippy::wrong_self_convention)]
 
 use crate::glue::{
     BgraPixel as SrgbaPixel, Bitmap as Image, BitmapImage, BlockCellMetrics as RenderMetrics,
-    BlockRasterTile as RasterTile, IntPixelLength, PixelLength, Point, Rect, Size,
+    BlockRasterTile as RasterTile, Point, Rect, Size,
 };
 use std::ops::Range;
 use tiny_skia::{BlendMode, FillRule, Paint, Path, PathBuilder, PixmapMut, Stroke, Transform};
@@ -381,12 +368,6 @@ pub enum BlockKey {
     Spinner(u8),
 
     Poly(&'static [Poly]),
-
-    PolyWithCustomMetrics {
-        polys: &'static [Poly],
-        underline_height: IntPixelLength,
-        cell_size: Size,
-    },
 }
 
 /// Filled polygon used to describe the more complex shapes in
@@ -502,27 +483,6 @@ impl PolyStyle {
 }
 
 impl BlockKey {
-    pub fn filter_out_synthetic(glyphs: &mut Vec<char>, custom_block_glyphs: bool) {
-        // Vendor change: original `let config = config::configuration();
-        // if config.custom_block_glyphs { ... }` reached the wezterm
-        // config global. Lift the bool to a parameter the consumer
-        // passes in (same pattern as the `anti_alias` parameter on
-        // `block_sprite`).
-        if custom_block_glyphs {
-            glyphs.retain(|&glyph| Self::from_char(glyph).is_none());
-        }
-    }
-
-    pub fn from_str(text: &str) -> Option<Self> {
-        let mut chars = text.chars();
-        let first_char = chars.next()?;
-        if chars.next().is_some() {
-            None
-        } else {
-            Self::from_char(first_char)
-        }
-    }
-
     /// Decode one supported terminal glyph while preserving each mapping family's arm order.
     pub fn from_char(character: char) -> Option<Self> {
         let codepoint = character as u32;

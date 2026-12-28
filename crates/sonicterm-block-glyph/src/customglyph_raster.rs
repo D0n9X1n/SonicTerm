@@ -50,22 +50,10 @@ fn draw_polys(
 
 /// Rasterize a block key into a standalone tile using the supplied cell metrics and antialiasing.
 pub fn block_sprite(
-    render_metrics: &RenderMetrics,
+    metrics: &RenderMetrics,
     key: SizedBlockKey,
     anti_alias: bool,
 ) -> anyhow::Result<RasterTile> {
-    let metrics = match &key.block {
-        BlockKey::PolyWithCustomMetrics { underline_height, cell_size, .. } => RenderMetrics {
-            descender: PixelLength::new(0.),
-            descender_row: 0,
-            descender_plus_two: 0,
-            underline_height: *underline_height,
-            strike_row: 0,
-            cell_size: cell_size.clone(),
-        },
-        _ => render_metrics.clone(),
-    };
-
     let mut buffer =
         Image::new(metrics.cell_size.width as usize, metrics.cell_size.height as usize);
     let black = SrgbaPixel::rgba(0, 0, 0, 0);
@@ -140,7 +128,7 @@ pub fn block_sprite(
         BlockKey::Triangles(triangles, alpha) => {
             let mut draw = |cmd: &'static [PolyCommand], style: PolyStyle| {
                 draw_polys(
-                    &metrics,
+                    metrics,
                     &[Poly { path: cmd, intensity: alpha, style: style }],
                     &mut buffer,
                     if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -215,7 +203,7 @@ pub fn block_sprite(
         BlockKey::CellDiagonals(diagonals) => {
             let mut draw = |cmd: &'static [PolyCommand]| {
                 draw_polys(
-                    &metrics,
+                    metrics,
                     &[Poly { path: cmd, intensity: BlockAlpha::Full, style: PolyStyle::Outline }],
                     &mut buffer,
                     if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -352,7 +340,7 @@ pub fn block_sprite(
         BlockKey::Progress(chunks) => {
             let mut draw = |cmd: &'static [PolyCommand], style: PolyStyle| {
                 draw_polys(
-                    &metrics,
+                    metrics,
                     &[Poly { path: cmd, intensity: BlockAlpha::Full, style: style }],
                     &mut buffer,
                     if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -473,7 +461,7 @@ pub fn block_sprite(
             let mut draw =
                 |cmd: &'static [PolyCommand], style: PolyStyle, blend_mode: BlendMode| {
                     draw_polys(
-                        &metrics,
+                        metrics,
                         &[Poly { path: cmd, intensity: BlockAlpha::Full, style: style }],
                         &mut buffer,
                         if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -634,7 +622,7 @@ pub fn block_sprite(
             let mut draw =
                 |cmd: &'static [PolyCommand], style: PolyStyle, blend_mode: BlendMode| {
                     draw_polys(
-                        &metrics,
+                        metrics,
                         &[Poly { path: cmd, intensity: BlockAlpha::Full, style: style }],
                         &mut buffer,
                         if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -846,9 +834,9 @@ pub fn block_sprite(
                 }
             }
         }
-        BlockKey::Poly(polys) | BlockKey::PolyWithCustomMetrics { polys, .. } => {
+        BlockKey::Poly(polys) => {
             draw_polys(
-                &metrics,
+                metrics,
                 polys,
                 &mut buffer,
                 if anti_alias { PolyAA::AntiAlias } else { PolyAA::MoarPixels },
@@ -856,11 +844,6 @@ pub fn block_sprite(
             );
         }
     }
-
-    /*
-    log::info!("{:?}", block);
-    buffer.log_bits();
-    */
 
     // Vendor change: the wezterm-side `self.atlas.allocate` +
     // `self.block_glyphs.insert(...)` + `Ok(sprite)` 3-line tail

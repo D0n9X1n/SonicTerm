@@ -150,14 +150,6 @@ impl FontWeight {
         self.0
     }
 
-    /// Return the weight 200 units lighter, saturating at zero.
-    ///
-    /// Used for the half-bright text style; the step is applied to the raw
-    /// OpenType scale, so it may land between named constants.
-    pub fn lighter(self) -> Self {
-        Self::from_opentype_weight(self.to_opentype_weight().saturating_sub(200))
-    }
-
     /// Return the weight 200 units bolder.
     ///
     /// Used for the synthetic-bold text style; the step is applied to the raw
@@ -227,9 +219,8 @@ pub enum FreeTypeLoadTarget {
 }
 
 bitflags::bitflags! {
-    // bitflags 2.x no longer auto-derives the standard traits on the generated
-    // type; they must be requested explicitly (parity with `ModKey` in
-    // sonicterm-types). `Copy` matches the old 1.x auto-derive behavior.
+    // bitflags 2.x auto-derives none of the standard traits on the generated
+    // type, so each one is requested explicitly.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
     pub struct FreeTypeLoadFlags: u32 {
         const DEFAULT = 0;
@@ -378,60 +369,6 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
-    /// Return a copy whose first font is reduced to its base family name.
-    ///
-    /// Style words such as `Bold` or `Condensed` are trimmed from the end of
-    /// the family repeatedly, so `"IBM Plex Mono SemiBold"` reduces to
-    /// `"IBM Plex Mono"`. Only the first entry is reduced; fallback entries
-    /// keep the family they were configured with.
-    pub fn reduce_first_font_to_family(&self) -> Self {
-        fn reduce(mut family: &str) -> String {
-            loop {
-                let start = family;
-                for suffix in [
-                    "Black",
-                    "Bold",
-                    "Book",
-                    "Condensed",
-                    "Demi",
-                    "Expanded",
-                    "Extra",
-                    "Italic",
-                    "Light",
-                    "Medium",
-                    "Regular",
-                    "Semi",
-                    "Thin",
-                    "Ultra",
-                ] {
-                    family = family.trim().trim_end_matches(suffix);
-                }
-                if family == start {
-                    // When: family stopped changing, so every recognized style
-                    // suffix has been trimmed and the base name remains.
-                    break;
-                }
-            }
-            family.trim().to_string()
-        }
-
-        Self {
-            foreground: self.foreground.clone(),
-            font: self
-                .font
-                .iter()
-                .enumerate()
-                .map(|(idx, attr)| {
-                    let mut attr = attr.clone();
-                    if idx == 0 {
-                        attr.family = reduce(&attr.family);
-                    }
-                    attr
-                })
-                .collect(),
-        }
-    }
-
     /// Return a copy with every font one step bolder.
     ///
     /// Each entry is marked synthetic, which tells the font stack this weight
@@ -446,26 +383,6 @@ impl TextStyle {
                 .map(|attr| {
                     let mut attr = attr.clone();
                     attr.weight = attr.weight.bolder();
-                    attr.is_synthetic = true;
-                    attr
-                })
-                .collect(),
-        }
-    }
-
-    /// Return a copy with every font one step lighter.
-    ///
-    /// Backs the half-bright (dim) attribute. Each entry is marked synthetic,
-    /// so the font stack knows the weight was derived rather than configured.
-    pub fn make_half_bright(&self) -> Self {
-        Self {
-            foreground: self.foreground.clone(),
-            font: self
-                .font
-                .iter()
-                .map(|attr| {
-                    let mut attr = attr.clone();
-                    attr.weight = attr.weight.lighter();
                     attr.is_synthetic = true;
                     attr
                 })
@@ -518,14 +435,6 @@ pub struct StyleRule {
     pub font: TextStyle,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum AllowSquareGlyphOverflow {
-    Never,
-    Always,
-    #[default]
-    WhenFollowedBySpace,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontLocatorSelection {
     FontConfig,
@@ -574,12 +483,6 @@ pub enum FontShaperSelection {
     Harfbuzz,
 }
 
-#[derive(Debug, Default, Clone)]
-pub struct WindowFrameConfig {
-    pub font: Option<TextStyle>,
-    pub font_size: Option<f64>,
-}
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub font_size: f64,
@@ -588,13 +491,6 @@ pub struct Config {
     pub font_dirs: Vec<PathBuf>,
     pub font: TextStyle,
     pub font_rules: Vec<StyleRule>,
-    pub window_frame: WindowFrameConfig,
-    pub char_select_font: Option<TextStyle>,
-    pub char_select_font_size: f64,
-    pub command_palette_font: Option<TextStyle>,
-    pub command_palette_font_size: f64,
-    pub pane_select_font: Option<TextStyle>,
-    pub pane_select_font_size: f64,
     pub font_locator: FontLocatorSelection,
     pub font_rasterizer: FontRasterizerSelection,
     pub font_colr_rasterizer: FontRasterizerSelection,
@@ -630,13 +526,6 @@ impl Config {
             font_dirs: Vec::new(),
             font: TextStyle::default(),
             font_rules: Vec::new(),
-            window_frame: WindowFrameConfig::default(),
-            char_select_font: None,
-            char_select_font_size: 16.0,
-            command_palette_font: None,
-            command_palette_font_size: 12.0,
-            pane_select_font: None,
-            pane_select_font_size: 24.0,
             font_locator: FontLocatorSelection::default(),
             font_rasterizer: FontRasterizerSelection::default(),
             font_colr_rasterizer: FontRasterizerSelection::default(),

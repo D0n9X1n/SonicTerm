@@ -30,5 +30,5 @@ tiny-skia.workspace = true
 bitflags = "2.11"
 # anyhow: the error type of `block_sprite` and `block_sprite_with_cell_metrics`.
 anyhow.workspace = true
-# log: `Bitmap::log_bits` and the invalid-oval report in `customglyph.rs`.
+# log: the invalid-oval report in `customglyph.rs`.
 log = "0.4"

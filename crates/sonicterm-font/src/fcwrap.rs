@@ -285,11 +285,6 @@ impl Pattern {
         self.add_string("family", family)
     }
 
-    /// Constrains this pattern to Fontconfig's monospaced spacing class.
-    pub fn monospace(&mut self) -> Result<(), Error> {
-        self.add_integer("spacing", FC_MONO)
-    }
-
     /// Constrains this pattern to Fontconfig's dual-width spacing class.
     pub fn dual(&mut self) -> Result<(), Error> {
         self.add_integer("spacing", FC_DUAL)

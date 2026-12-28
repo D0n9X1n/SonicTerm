@@ -9,9 +9,8 @@
 // BgraPixel as SrgbaPixel}` for the substitution.
 //
 // This crate re-exports no cell-metric or dimension type. Font cell metrics
-// are `CellMetricsPx`, defined in `sonicterm-engine` (`fontstack.rs`), and
-// `DimensionContext` is defined in `sonicterm-cfg` (`dimension.rs`). Callers
-// pass plain pixel values here, so the crate depends on neither.
+// are `CellMetricsPx`, defined in `sonicterm-engine` (`fontstack.rs`). Callers
+// pass plain pixel values here, so the crate does not depend on it.
 
 #![allow(dead_code)]
 #![warn(clippy::min_ident_chars)]
