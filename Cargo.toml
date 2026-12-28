@@ -61,18 +61,10 @@ parking_lot = "0.13"
 enum-map = "3.1"
 
 # Rendering
-# T13/T14 (wezterm-takeover G3): glyphon + cosmic-text deleted. The
-# renderer now drives chrome text through `chrome_text::layout` →
-# `WeztermRasterizer` → shared `GlyphAtlas` → existing wgpu
-# `TextPipeline` (see `sonicterm-gpu/src/chrome_text.rs`). sonicterm-font
-# is the sole shaper + rasterizer.
 wgpu = "30"
 bytemuck = { version = "1.25", features = ["derive"] }
-# T5 (wezterm-takeover G2A): vendored customglyph.rs uses tiny-skia for
-# Powerline/triangle/Poly path rasterization. Version matches wezterm-gui
-# @ 577474d (`tiny-skia = "0.11"`). The crate itself is added to
-# sonicterm-block-glyph's [dependencies] by T7; T5 only pins the workspace
-# version.
+# customglyph.rs in sonicterm-block-glyph rasterizes Powerline, triangle and
+# polygon paths with tiny-skia.
 tiny-skia = "0.12"
 
 # Config / serialization

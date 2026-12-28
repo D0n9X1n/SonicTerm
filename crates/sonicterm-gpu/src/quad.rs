@@ -1,5 +1,6 @@
-//! Minimal wgpu quad pipeline. Draws axis-aligned colored rectangles for
-//! the cursor and selection highlight, in normalized device coordinates.
+//! Quad instances: axis-aligned colored rectangles for the cursor, selection
+//! highlight and chrome, in normalized device coordinates. The presentation
+//! pipeline draws them with the glyphs.
 //!
 //! Each instance is a `rect` in NDC plus an RGBA color. The pipeline also
 //! supports a per-instance SDF rounded-rect cutoff: when `radius_px > 0`
@@ -158,9 +159,8 @@ pub(crate) fn debug_assert_premultiplied_quads(layer: &str, quads: &[QuadInstanc
 /// (`[r*a, g*a, b*a, a]`).
 ///
 /// [`QuadInstance::color`] is documented as premultiplied and the
-/// pipeline blends with `src=One, dst=OneMinusSrcAlpha` (see
-/// [`premultiplied_alpha_blend`]). Local straight-linear arrays such as the
-/// pane-focus flash must pass through this helper before reaching a
+/// pipeline blends with `src=One, dst=OneMinusSrcAlpha`. Local
+/// straight-linear arrays such as the pane-focus flash must pass through this helper before reaching a
 /// `QuadInstance`; hex colors use the premultiplied converter instead.
 ///
 /// Opaque colors (`a == 1.0`) pass through unchanged — premultiplying
@@ -173,220 +173,6 @@ pub fn premultiply(rgba: [f32; 4]) -> [f32; 4] {
     [rgba[0] * a, rgba[1] * a, rgba[2] * a, a]
 }
 
-/// Blend descriptor for premultiplied-alpha sources. `QuadInstance::color`
-/// is documented as premultiplied (see field doc) and `ui_tokens.rs`
-/// constructs all chrome colors that way, so the pipeline must use
-/// `src=One, dst=OneMinusSrcAlpha` for both color and alpha (matching
-/// `text_pipeline`). Using `wgpu::BlendState::ALPHA_BLENDING` (straight-alpha
-/// factors `src=SrcAlpha, dst=OneMinusSrcAlpha`) double-multiplies the
-/// alpha, which on transparent Win11 Mica surfaces makes dark tab chrome
-/// blend nearly into the clear backdrop. The production glyph pipeline uses
-/// the same premultiplied factors.
-#[must_use]
-pub fn premultiplied_alpha_blend() -> wgpu::BlendState {
-    wgpu::BlendState {
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-    }
-}
-
-/// wgpu render pipeline + a growable instance buffer for `QuadInstance`s.
-/// Constructed once at GPU init, drawn one `draw()` call per frame.
-pub struct QuadPipeline {
-    pipeline: wgpu::RenderPipeline,
-    instance_buf: wgpu::Buffer,
-    capacity: u64,
-}
-
-const SHADER: &str = r#"
-struct Instance {
-    @location(0) rect:    vec4<f32>,
-    @location(1) color:   vec4<f32>,
-    @location(2) params:  vec4<f32>, // size_px.x, size_px.y, radius_px, line_thickness_px
-    @location(3) line:    vec4<f32>, // line_a.x, line_a.y, line_b.x, line_b.y
-}
-
-struct VsOut {
-    @builtin(position) pos:    vec4<f32>,
-    @location(0)        color: vec4<f32>,
-    @location(1)        local: vec2<f32>, // pixel offset from rect center
-    @location(2)        params: vec4<f32>,
-    @location(3)        line:   vec4<f32>,
-}
-
-@vertex
-fn vs_main(@builtin(vertex_index) vid: u32, inst: Instance) -> VsOut {
-    // Triangle-strip unit quad: (0,0)(1,0)(0,1)(1,1)
-    var corners = array<vec2<f32>, 4>(
-        vec2<f32>(0.0, 0.0),
-        vec2<f32>(1.0, 0.0),
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(1.0, 1.0),
-    );
-    let c = corners[vid];
-    let ndc = vec2<f32>(inst.rect.x + c.x * inst.rect.z,
-                        inst.rect.y + c.y * inst.rect.w);
-    var out: VsOut;
-    out.pos = vec4<f32>(ndc, 0.0, 1.0);
-    out.color = inst.color;
-    // Local coord in pixels, from the rect center, used for the SDF path.
-    let size = inst.params.xy;
-    out.local = (c - vec2<f32>(0.5, 0.5)) * size;
-    out.params = inst.params;
-    out.line = inst.line;
-    return out;
-}
-
-// Signed distance from point p to segment a-b. Returns negative inside the
-// "thickness" capsule when combined with a stroke half-width.
-fn sd_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let pa = p - a;
-    let ba = b - a;
-    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
-    return length(pa - ba * h);
-}
-
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let thickness = in.params.w;
-    if (thickness > 0.0) {
-        // Anti-aliased line / capsule SDF. Used for the tab close ×,
-        // which would otherwise stair-step on HiDPI as a binary 8x8 mask.
-        let a = in.line.xy;
-        let b = in.line.zw;
-        let d = sd_segment(in.local, a, b) - thickness * 0.5;
-        let w = fwidth(d);
-        let aa = 1.0 - smoothstep(-w, w, d);
-        return in.color * aa;
-    }
-    let r = in.params.z;
-    if (r <= 0.0) {
-        return in.color;
-    }
-    let half_size = in.params.xy * 0.5;
-    // Signed distance to a rounded rect centered at origin.
-    let q = abs(in.local) - (half_size - vec2<f32>(r, r));
-    let d = length(max(q, vec2<f32>(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
-    // 1-pixel antialias band: alpha = 1 inside, 0 outside, smooth in between.
-    let w = fwidth(d);
-    let aa = 1.0 - smoothstep(-w, w, d);
-    return in.color * aa;
-}
-"#;
-
-impl QuadPipeline {
-    /// Build the pipeline against the swapchain `format` — call once at GPU
-    /// init. The initial instance buffer holds 64 quads and grows on demand.
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sonic-quad-shader"),
-            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sonic-quad-layout"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sonic-quad-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<QuadInstance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![
-                        0 => Float32x4,
-                        1 => Float32x4,
-                        2 => Float32x4,
-                        3 => Float32x4
-                    ],
-                })],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(premultiplied_alpha_blend()),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let capacity = 64;
-        let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("sonic-quad-instances"),
-            size: capacity * std::mem::size_of::<QuadInstance>() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Self { pipeline, instance_buf, capacity }
-    }
-
-    /// Upload `instances` (growing the GPU buffer if needed) and emit one
-    /// instanced triangle-strip draw covering all of them in the given pass.
-    pub fn draw<'a>(
-        &'a mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pass: &mut wgpu::RenderPass<'a>,
-        instances: &[QuadInstance],
-    ) {
-        if instances.is_empty() {
-            // When: `instances` is empty, avoid a queue write and zero-instance draw.
-            return;
-        }
-        if instances.len() as u64 > self.capacity {
-            // Power-of-two grow. Allocate the FULL capacity in bytes — not
-            // just enough for the live prefix — otherwise a later draw with
-            // needed <= self.capacity but > current_instance_count would
-            // overrun the actual buffer size on write_buffer and trip wgpu
-            // validation. (This was the P0 vim-scroll crash: the previous
-            // code used `create_buffer_init(contents: instances)` which
-            // sizes the buffer to instances.len(), then the next draw with
-            // a few more instances slipped past the bounds check.)
-            let mut cap = self.capacity.max(1);
-            while cap < instances.len() as u64 {
-                cap *= 2;
-            }
-            let stride = std::mem::size_of::<QuadInstance>() as u64;
-            self.instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sonic-quad-instances"),
-                size: cap * stride,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            self.capacity = cap;
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(instances));
-        } else {
-            // When: instance count fits `capacity`, reuse the existing GPU buffer.
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(instances));
-        }
-        pass.set_pipeline(&self.pipeline);
-        pass.set_vertex_buffer(0, self.instance_buf.slice(..));
-        pass.draw(0..4, 0..instances.len() as u32);
-    }
-}
-
 /// Convert a pixel rect to NDC (Y-flipped: pixel y=0 is top, NDC y=1 is top).
 pub fn px_to_ndc(x: f32, y: f32, w: f32, h: f32, sw: f32, sh: f32) -> [f32; 4] {
     let nx = (x / sw) * 2.0 - 1.0;
@@ -394,48 +180,6 @@ pub fn px_to_ndc(x: f32, y: f32, w: f32, h: f32, sw: f32, sh: f32) -> [f32; 4] {
     let nw = (w / sw) * 2.0;
     let nh = (h / sh) * 2.0;
     [nx, ny, nw, nh]
-}
-
-/// Parameters for [`push_mask_icon_quads`].
-#[derive(Debug, Clone, Copy)]
-pub struct MaskIconParams<'a> {
-    /// Alpha mask in row-major 8x8 order.
-    pub mask: &'a [u8; 64],
-    /// Top-left x in physical pixels.
-    pub x: f32,
-    /// Top-left y in physical pixels.
-    pub y: f32,
-    /// Target icon size in physical pixels.
-    pub size: f32,
-    /// Minimum emitted cell size in physical pixels.
-    pub min_cell: f32,
-    /// Premultiplied linear RGBA color scaled by each mask alpha.
-    pub color: [f32; 4],
-    /// Surface width in physical pixels.
-    pub sw: f32,
-    /// Surface height in physical pixels.
-    pub sh: f32,
-}
-
-/// Rasterize an 8x8 alpha-mask icon into the quad list. Used by app chrome so
-/// icons are data-driven masks instead of text glyphs or Nerd Font codepoints.
-pub fn push_mask_icon_quads(out: &mut Vec<QuadInstance>, params: MaskIconParams<'_>) {
-    let MaskIconParams { mask, x, y, size, min_cell, color, sw, sh } = params;
-    let cell = (size / 8.0).max(min_cell.max(0.5));
-    for row in 0..8 {
-        for col in 0..8 {
-            let alpha = f32::from(mask[row * 8 + col]) / 255.0;
-            if alpha <= 0.0 {
-                // When: `alpha` is zero, this mask cell emits no visible quad.
-                continue;
-            }
-            let covered = scale_premultiplied_alpha(color, alpha);
-            out.push(QuadInstance::sharp(
-                px_to_ndc(x + col as f32 * cell, y + row as f32 * cell, cell, cell, sw, sh),
-                covered,
-            ));
-        }
-    }
 }
 
 #[cfg(test)]

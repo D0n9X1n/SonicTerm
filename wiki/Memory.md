@@ -678,9 +678,8 @@ history stays in the log.
 
 These are **requests**. The driver decides physical residency: it may pad,
 compress, defer the release of a dropped resource, or keep drawables in the
-compositor. The ledger does not count the legacy text and quad pipelines' instance
-buffers, which no renderer builds in production, the temporary buffers of a painted
-atlas upload, or the test-only frame readback buffer.
+compositor. The ledger does not count the temporary buffers of a painted
+atlas upload or the test-only frame readback buffer.
 
 **What Metal has allocated.** On macOS, the Memory Usage report shows
 `metal_current_allocated_bytes` when the app's shared wgpu device can report

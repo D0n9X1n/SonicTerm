@@ -513,9 +513,7 @@ impl GpuRenderer {
         // Overlay glyph instances — palette text + (future) other modals.
         // Kept separate so they can be drawn AFTER `quad_overlay` paints
         // the modal backdrop, otherwise they'd be hidden by their own
-        // background. (— palette text was previously routed through
-        // glyphon's TextRenderer which bypassed the device-scale atlas
-        // path used by `emit_tab_title_glyphs`, hence the HiDPI blur.)
+        // background.
         // Each emitted terminal row's glyph range in `glyph_instances` and its ink bounds, so
         // highlight recolors on the main list scan only rows whose ink meets the target.
         // Missing-glyph "tofu" outlines collected during the cell walk.

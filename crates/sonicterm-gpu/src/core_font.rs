@@ -321,7 +321,7 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// Apply a new color theme without reconstructing the renderer.
-    /// Recomputes every cached wgpu / glyphon color derived from the
+    /// Recomputes every cached color derived from the
     /// theme so the next frame reflects the swap.
     pub fn set_theme(&mut self, theme: &Theme) {
         self.set_theme_with_opacity(theme, self.bg_opacity);
@@ -338,33 +338,11 @@ impl GpuRenderer {
         self.bg_rgba = hex_to_premultiplied_rgba(theme.colors.background.0.as_str(), 1.0);
         self.cursor_text_color = cursor_text_color_from_theme(theme);
         self.selection_color = hex_to_premultiplied_rgba(theme.colors.selection_bg.0.as_str(), 0.5);
-        self.tab_bar_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 1.0);
         self.tab_active_bg = hex_to_premultiplied_rgba(theme.colors.tab.active_bg.0.as_str(), 1.0);
-        self.tab_inactive_bg =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_bg.0.as_str(), 1.0);
         self.tab_active_fg = hex_to_chrome_color(theme.colors.tab.active_fg.0.as_str());
         self.tab_inactive_fg = hex_to_chrome_color(theme.colors.tab.inactive_fg.0.as_str());
-        self.tab_separator =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_fg.0.as_str(), 0.45);
-        self.hyperlink_underline = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), 0.9);
         self.splitter_color = splitter_color_from_theme(theme);
-        let tint_alpha = match theme.appearance {
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Dark => {
-                // When: `Appearance::Dark` — dark needs more accent before
-                // the hyperlink tint reads as tinted at all.
-                0.14
-            }
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Light => {
-                // When: `Appearance::Light` — 0.14 reads as a highlighter
-                // stripe over the text rather than a hint beneath it.
-                0.10
-            }
-        };
-        self.hyperlink_tint = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), tint_alpha);
-        self.search_highlight =
-            hex_to_premultiplied_rgba(theme.colors.bright.yellow.0.as_str(), 0.35);
         self.search_fg = hex_to_chrome_color(theme.colors.foreground.0.as_str());
-        self.search_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 0.95);
         // Refresh the kept UI palette now, so the next frame with this theme derives nothing.
         let _palette = self.chrome_caches.palette.palette_for(theme);
         self.last_frame_key = None;
@@ -576,22 +554,6 @@ impl GpuRenderer {
     #[must_use]
     pub fn style_rev(&self) -> u64 {
         self.style_rev
-    }
-}
-
-impl GpuRenderer {
-    /// Record a compatibility attachment without starting or changing font fallback work.
-    pub fn set_async_loader(&mut self, _loader: ()) {
-        self.async_loader = Some(());
-    }
-}
-
-impl GpuRenderer {
-    /// Observe the compatibility attachment; `None` until the setter records `Some(())`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn async_loader(&self) -> Option<&()> {
-        self.async_loader.as_ref()
     }
 }
 

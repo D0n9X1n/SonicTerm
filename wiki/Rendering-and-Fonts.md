@@ -27,17 +27,11 @@ flowchart LR
 
 `sonicterm-render-model` is the renderer-independent boundary. For each visible
 pane, the app supplies a `FramePane` with a frozen grid, pane rectangle, viewport,
-cursor, focus, scrollbar, broadcast, and inline-image state. Production passes
-UI state as explicit arguments; `RenderInputs` remains a public compatibility
-type, not the production entrypoint. `sonicterm-gpu::core::GpuRenderer` owns frame
+cursor, focus, scrollbar, broadcast, and inline-image state. It passes UI
+state as explicit arguments. `sonicterm-gpu::core::GpuRenderer` owns frame
 assembly and dispatches its private presenter. Grid, config, and UI types reach it
-through the unchanged whole-crate `render_model::boundary` re-exports. The public
-`TextPipeline`, both `Painter` traits, and `RenderInputs` remain compatibility
-surfaces; none replaces the production `FramePane` and explicit-argument path.
-Fresh production renderers leave the compatibility-only async-loader slot as `None`.
-An explicit `set_async_loader(())` still records `Some(())`, observable through
-`async_loader()`, but starts no font work. FontStack's own fallback resolution and
-the device-state wakers remain unchanged.
+through the unchanged whole-crate `render_model::boundary` re-exports. Font fallback
+runs inside FontStack; the renderer attaches no loader of its own.
 
 Main and child windows project installed text snapshots on `RedrawRequested`.
 Neither probes nor locks a parser. Each visible pane's image store supplies its

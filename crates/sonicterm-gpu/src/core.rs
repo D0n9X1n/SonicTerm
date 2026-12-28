@@ -360,9 +360,7 @@ pub struct GpuRenderer {
     /// [`PANE_FOCUS_FLASH_DURATION`].
     pane_focus_flash: Option<(u64, Instant)>,
     selection_color: [f32; 4],
-    tab_bar_bg: [f32; 4],
     tab_active_bg: [f32; 4],
-    tab_inactive_bg: [f32; 4],
     tab_active_fg: ChromeColor,
     tab_inactive_fg: ChromeColor,
     /// Deprecated user override for the removed tab close button. Kept
@@ -372,27 +370,8 @@ pub struct GpuRenderer {
     /// Last reported cursor position in LOGICAL pixels, or `None` when
     /// the cursor is outside the window. Drives tab hover state.
     hover_cursor: Option<(f32, f32)>,
-    /// Color for the wezterm-style vertical bar drawn between adjacent
-    /// inactive tabs. A dim variant of the inactive-fg works in every
-    /// theme; we precompute it here so the per-frame render path stays
-    /// allocation-free.
-    tab_separator: [f32; 4],
-    hyperlink_underline: [f32; 4],
     splitter_color: [f32; 4],
-    hyperlink_tint: [f32; 4],
-    search_highlight: [f32; 4],
     search_fg: ChromeColor,
-    search_bg: [f32; 4],
-    // The 11 `*_buffer: legacy chrome buffer`
-    // fields that lived here (search, quick_select, palette_{query,rows,
-    // footer}, ime, broadcast,
-    // drag_chip) are gone. Every chrome string is now shaped on demand
-    // inside `render()` via `chrome_text::layout(...)`; the resulting
-    // glyph instances feed either `glyph_instances` (pre-overlay
-    // chrome — tab titles, search status bar) or
-    // `overlay_glyph_instances` (modal chrome — palette,
-    // IME preedit, drag-chip title). No per-renderer glyphon buffer
-    // state survives.
     /// Last rendered frame key — when the next frame would produce an
     /// identical key, render() short-circuits before any GPU work.
     last_frame_key: Option<FrameKey>,
@@ -534,7 +513,7 @@ pub struct GpuRenderer {
     row_glyph_cache: sonicterm_text::row_glyph_cache::RowGlyphCache,
     /// Per-row cache for background/underline/hyperlink-tint quads
     /// Mirrors `row_glyph_cache` but for the
-    /// `QuadInstance`s emitted by `emit_cell_bg_quads_clipped` — on a
+    /// `QuadInstance`s emitted by `emit_cell_bg_quads_for_row` — on a
     /// hit we splice the cached `Vec<QuadInstance>` straight into the
     /// frame's quad vector and skip the per-cell run-length-encode.
     line_quad_cache: crate::row_quad_cache::LineQuadCache,
@@ -553,8 +532,6 @@ pub struct GpuRenderer {
     /// Active drag-chip overlay: translucent rect drawn at the cursor
     /// while a tab is held. Cleared on release.
     drag_chip: Option<DragChipOverlay>,
-    /// Compatibility attachment state, independent of FontStack fallback discovery.
-    async_loader: Option<()>,
 }
 
 /// Renderers constructed but not yet dropped, across the whole process.
@@ -622,16 +599,6 @@ pub(crate) use core_tests::warm_and_cold_row_glyphs;
 #[cfg(test)]
 #[path = "core_tests.rs"]
 mod core_tests;
-// `hex_to_glyphon` and
-// `scale_glyphon_alpha` have moved into `crate::color` under the
-// renamed `hex_to_chrome_color` / `scale_chrome_text_alpha` names and
-// now consume `ChromeColor` instead of `legacy chrome color`.
-// Re-export them at the legacy path so callers that imported
-// `sonicterm_gpu::core::scale_glyphon_alpha` can switch to the new
-// identifier (see `crates/sonicterm-app/tests/drag_visual_feedback.rs`
-// for the port). The legacy names are gone from this file entirely;
-// any caller that lingers on them will fail to compile (intentional —
-// it's the must-pass #4 grep gate's job to catch survivors).
 pub use crate::color::scale_chrome_text_alpha;
 
 #[path = "core_assemble_backgrounds.rs"]
@@ -805,7 +772,6 @@ pub use device_policy::DeviceMemoryPolicy;
 #[path = "core_decorations.rs"]
 mod decorations;
 pub use decorations::clip_rect_to_pane;
-pub use decorations::collect_hyperlink_runs;
 pub use decorations::command_status_hash;
 use decorations::emit_broadcast_borders;
 pub use decorations::emit_pane_scrollbar;
@@ -870,10 +836,8 @@ use preedit_cache::PreeditGlyphCache;
 #[path = "core_chrome_glyphs.rs"]
 mod chrome_glyphs;
 pub use chrome_glyphs::emit_overlay_text_glyphs;
-pub use chrome_glyphs::emit_tab_title_glyphs;
 pub use chrome_glyphs::OverlayTextGlyphDebug;
 pub use chrome_glyphs::PaneLayoutSnapshot;
-pub use chrome_glyphs::TabTitleGlyphDebug;
 
 #[path = "core_retention.rs"]
 mod retention;
@@ -921,8 +885,6 @@ use inline_images::InlineImagePlacement;
 #[path = "core_backgrounds.rs"]
 mod backgrounds;
 pub use backgrounds::cell_bg_rgba;
-pub use backgrounds::emit_cell_bg_quads;
-pub use backgrounds::emit_cell_bg_quads_clipped;
 pub use backgrounds::emit_cell_bg_quads_for_row;
 pub(crate) use backgrounds::emit_row_background;
 pub(crate) use backgrounds::focus_flash_quad;

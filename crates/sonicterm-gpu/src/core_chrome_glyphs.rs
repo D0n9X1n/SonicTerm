@@ -2,14 +2,6 @@
 
 use super::*;
 
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TabTitleGlyphDebug {
-    pub raster_px: f32,
-    pub rect: [f32; 4],
-    pub px_size: [u32; 2],
-}
-
 /// Snapshot of one pane's layout in raster pixels, captured at the
 /// end of each `render()` call. Used by [`GpuRenderer::pixel_to_pane_cell`]
 /// to (a) figure out which pane was clicked and (b) reconstruct
@@ -40,87 +32,6 @@ pub struct PaneLayoutSnapshot {
     pub cols: u16,
     /// Number of rows in the pane's grid at snapshot time.
     pub rows: u16,
-}
-
-/// Shape and emit one tab's title spans as glyph instances.
-///
-/// Each `(text, colour, attrs)` span is laid out through
-/// [`chrome_text::layout`] into the shared glyph atlas. Title and terminal
-/// tiles remain distinct cache entries but draw through the same pass. The pen advances by
-/// `avg_glyph_w` per character rather than by the shaper's advances, matching
-/// the column arithmetic the caller already used to truncate and centre the
-/// title.
-///
-/// Returns the outline quads of characters no face resolved; the caller draws them
-/// with its chrome quads.
-///
-/// `debug`, when supplied, receives one record per emitted glyph for tests
-/// asserting the atlas path was taken.
-#[doc(hidden)]
-#[must_use]
-#[allow(clippy::too_many_arguments)]
-pub fn emit_tab_title_glyphs(
-    glyph_atlas: &mut GlyphAtlas,
-    font_stack: &sonicterm_engine::FontStack,
-    raster_px: f32,
-    native_em_px: f32,
-    wt_raster: &mut impl sonicterm_text::glyph_atlas::Rasterizer,
-    spans: &[(&str, ChromeColor, ChromeAttrs)],
-    baseline_y: f32,
-    avg_glyph_w: f32,
-    sw: f32,
-    sh: f32,
-    glyph_instances: &mut Vec<GlyphInstance>,
-    mut debug: Option<&mut Vec<TabTitleGlyphDebug>>,
-) -> Vec<QuadInstance> {
-    // Each title span uses the native-size FontStack and shared atlas through chrome_text.
-    let mut pen_x: f32 = 0.0;
-    let mut missing_boxes = Vec::new();
-    for (text, color, attrs) in spans {
-        if text.is_empty() {
-            // When: `text.is_empty()` — the title builder emits empty spans for
-            // absent segments. Layout would yield no glyphs and no advance.
-            continue;
-        }
-        let layout = chrome_text::layout_with_raster_variant(
-            font_stack,
-            wt_raster,
-            glyph_atlas,
-            text,
-            *color,
-            *attrs,
-            raster_px,
-            native_em_px,
-            (pen_x, baseline_y),
-            (sw, sh),
-            None,
-            GlyphRasterVariant::TabTitle,
-        );
-        let count_pre = glyph_instances.len();
-        glyph_instances.extend(layout.glyphs.iter().copied());
-        missing_boxes.extend(layout.missing_boxes);
-        // Tab titles use `avg_glyph_w` columns × char count as the
-        // logical layout stride (column-snapped), regardless of the
-        // shaper's per-glyph advances. Preserves the existing
-        // build_tab_title_spans column arithmetic that drives the
-        // truncation / centering math upstream.
-        let cols = text.chars().count() as f32;
-        pen_x += cols * avg_glyph_w;
-        if let Some(out) = debug.as_deref_mut() {
-            for g in &glyph_instances[count_pre..] {
-                // Tab-title debug records track only `raster_px` +
-                // a rough px_size derived from the NDC quad height.
-                let h = (-g.rect[3] * 0.5 * sh).abs();
-                let w = (g.rect[2] * 0.5 * sw).abs();
-                out.push(TabTitleGlyphDebug {
-                    raster_px,
-                    rect: [(g.rect[0] + 1.0) * 0.5 * sw, (1.0 - g.rect[1]) * 0.5 * sh, w, h],
-                    px_size: [w as u32, h as u32],
-                });
-            }
-        }
-    }
-    missing_boxes
 }
 
 /// Debug record emitted by [`emit_overlay_text_glyphs`] so tests can

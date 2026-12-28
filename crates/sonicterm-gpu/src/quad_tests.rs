@@ -32,32 +32,6 @@ fn premultiplied_validator_rejects_invalid_sources() {
     assert!(!is_premultiplied_linear_rgba([0.0, 0.0, 0.0, f32::INFINITY]));
 }
 
-/// Partial mask coverage attenuates RGB and alpha together before quad emission.
-#[test]
-fn mask_icon_coverage_scales_every_channel() {
-    let mut mask = [0_u8; 64];
-    mask[0] = 128;
-    let color = [0.4, 0.2, 0.1, 0.5];
-    let mut quads = Vec::new();
-
-    push_mask_icon_quads(
-        &mut quads,
-        MaskIconParams {
-            mask: &mask,
-            x: 0.0,
-            y: 0.0,
-            size: 8.0,
-            min_cell: 0.5,
-            color,
-            sw: 8.0,
-            sh: 8.0,
-        },
-    );
-
-    assert_eq!(quads.len(), 1);
-    assert_eq!(quads[0].color, scale_premultiplied_alpha(color, 128.0 / 255.0));
-}
-
 /// Debug layer validation catches invalid colors from direct struct-literal producers.
 #[cfg(debug_assertions)]
 #[test]

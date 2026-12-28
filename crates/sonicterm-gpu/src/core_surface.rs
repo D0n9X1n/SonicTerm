@@ -314,12 +314,9 @@ impl GpuRenderer {
         // wrong NDC coordinates.
         self.row_glyph_cache.invalidate_all();
         self.line_quad_cache.invalidate_all();
-        // Post-glyphon there is no persistent text buffer to
-        // resize — chrome strings are re-shaped through
-        // `chrome_text::layout` on every frame, picking up the new
-        // surface dims via the per-call `(sw, sh)` parameter. The
-        // legacy `*_buffer.set_size(...)` block that lived here is
-        // gone with the glyphon plumbing.
+        // Chrome strings are re-shaped through `chrome_text::layout` on
+        // every frame, picking up the new surface dims via the per-call
+        // `(sw, sh)` parameter, so they hold nothing to resize.
         ResizeOutcome::Changed
     }
 }

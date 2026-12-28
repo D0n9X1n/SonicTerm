@@ -3,8 +3,7 @@
 ## Purpose
 `core::GpuRenderer` assembles borrowed `FramePane` snapshots and explicit UI state
 into quads and glyph batches. Its private presenter dispatches wgpu or Windows
-GDI presentation. `TextPipeline` remains a callable compatibility pipeline, not
-the production glyph path.
+GDI presentation.
 
 ## Key files
 - `core.rs` - renderer owner and compatibility exports; private `core_*` siblings hold its
@@ -26,9 +25,8 @@ the production glyph path.
 - `software_frame.rs` - co-located CPU pixel loops, sampling, blending and shared color encoding; flat sibling pixel tests.
 - `software_windows.rs` - Windows-only HWND/HDC presentation of a validated borrowed frame.
 - `recovery.rs`, `recovery_context.rs`, `rebind.rs` - pure recovery coordinator, owned context negotiation, and same-callback renderer rebind driven by the App.
-- `quad.rs` - cursor, selection, underline, pane border, and UI quads.
+- `quad.rs` - the quad instance: cursor, selection, underline, pane border, and UI quads.
 - `wezterm_pipeline.rs` - production glyph and geometry presentation via the shared atlas.
-- `text_pipeline.rs` - legacy alpha-only compatibility pipeline.
 - `atlas_upload.rs` - glyph and image atlas uploads: painted tiles on a device with mapped uploads, queue writes elsewhere.
 - `mapped_upload.rs` - uploads that record no copy, for Apple silicon Macs: the per-window vertex ring, buffers created with their contents, and the pass that paints tiles into an atlas.
 - `wezterm_pipeline_buffers.rs` - present buffer creation, growth, shrink, upload slices and ledger records.
@@ -49,7 +47,7 @@ cargo build -p sonicterm-gpu
 
 ## Guardrails
 - `trim_for_occlusion` releases only what the next frame rebuilds, inside the device gate. It may shrink a glyph atlas that grew past `start_dim` for the current scale (`shrink_glyph_atlas_to_start`), only between attempts and with no atlas retry or growth timing pending; it never changes the retry, its eviction mode or the counters. `trim_idle_frame_texture` is the texture-only idle trim: it releases only the retained frame texture through the shared, gated and idempotent `release_frame_texture`, clears the frame key, and keeps the atlas and every cache. A trimmed frame texture is restored by `ensure_frame_texture`, the first step of the wgpu present, and every other texture install clears the mark.
-- `core.rs` and `text_pipeline.rs` are hot files; keep changes narrow.
+- `core.rs` is a hot file; keep changes narrow.
 - CPU composition stays in `software_frame`, compiled for Windows and every host's
   unit tests; its shared color encoding also compiles on every host. Keep pixel loops and
   their color math together for non-LTO builds, with no native imports or unsafe code. Preserve pixel assertions and
@@ -111,8 +109,7 @@ cargo build -p sonicterm-gpu
   is what the churn baseline asserts on, and its increment in `new` must stay
   paired with the decrement in `Drop`.
 - Upgrade `wgpu` and the `sonicterm-font`/`sonicterm-text` glyph stack as a
-  tested set, not one at a time. (`glyphon`/`cosmic-text` were removed; text
-  now flows through the Sonic-owned atlas + rasterizer.)
+  tested set, not one at a time.
 - Production instance creation honors `WGPU_BACKEND`; Linux package smokes force
   Vulkan/lavapipe and require a native presentation after the PTY marker arrives.
 - Retain packaged font directories across live font reloads; dropping them can

@@ -11,7 +11,7 @@
 //! On a cache hit the renderer can `extend_from_slice` the cached
 //! `Vec<QuadInstance>` directly into the frame's quad vector and skip
 //! the per-cell run-length-encode + `cell_bg_rgba` lookup loop in
-//! `emit_cell_bg_quads_clipped`. For an 80×24 grid that removes one of
+//! `emit_cell_bg_quads_for_row`. For an 80×24 grid that removes one of
 //! the worst hot paths in dense-cell workloads.
 //!
 //! Per-pane keying: a `pane_id` is folded into the cache key so split
@@ -159,6 +159,12 @@ impl LineQuadCache {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Count only cells actually visited to form background keys, not quad emission.
+    pub(crate) static BACKGROUND_HASH_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Compute the cache key for a row's quad output.
 ///
 /// Inputs folded in:
@@ -176,43 +182,6 @@ impl LineQuadCache {
 ///   selection starts, moves, or ends on row `r`. Selection is painted in a
 ///   separate overlay pass, so the cached background payload itself remains
 ///   independent of the highlight.
-#[allow(clippy::too_many_arguments)]
-#[must_use]
-pub fn row_quad_hash(
-    view_top_abs: u64,
-    r: usize,
-    row_cells: &[Cell],
-    style_rev: u64,
-    cell_w: f32,
-    cell_h: f32,
-    origin_x: f32,
-    origin_y: f32,
-    pane_w: f32,
-    pane_h: f32,
-    selection: Option<(u64, u16, u64, u16)>,
-) -> u64 {
-    row_quad_hash_cells(
-        view_top_abs,
-        r,
-        row_cells.iter(),
-        style_rev,
-        cell_w,
-        cell_h,
-        origin_x,
-        origin_y,
-        pane_w,
-        pane_h,
-        selection,
-    )
-}
-
-#[cfg(test)]
-thread_local! {
-    // Count only cells actually visited to form background keys, not quad emission.
-    pub(crate) static BACKGROUND_HASH_CELLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Hash row cells and every geometry/style input that changes cached background quads.
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn row_quad_hash_cells<I, C>(

@@ -7,30 +7,9 @@
 //!
 //! This crate is pure CPU — **no wgpu, no winit**. Downstream `sonicterm-gpu`
 //! consumes [`GlyphInstance`] records produced here and uploads them.
-//!
-//! Imports of the form `sonicterm_text::shape::*`, `sonicterm_text::glyph_atlas::*`,
-//! etc. continue to work via `pub use` re-exports in `sonicterm-shared`.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
-// The chrome migration removed the cosmic-text + swash modules. The
-// only consumer (sonicterm-gpu) stopped referencing every symbol in
-// those files once chrome moved to `chrome_text::layout`, and leaving
-// the modules on disk would break the workspace gate, since they import
-// helpers that no longer exist. What was deleted:
-//
-// - `async_fallback.rs`        — cosmic-text-driven fallback loader
-// - `block_element_geometry.rs`— SonicTerm-specific Block Element
-//                                geometry overlay (wezterm vendored
-//                                customglyph covers the same set)
-// - `box_drawing_geometry.rs`  — likewise box-drawing overlay
-// - `metrics.rs`               — cosmic-text `measure_cell` etc.
-// - `prewarm.rs`               — pre-bake walker (swash-driven)
-// - `swash_rasterizer.rs`      — SwashRasterizer + Rasterizer impl
-//
-// `row_glyph_cache.rs` is rewritten to drop the cosmic-text `Color`
-// field type and keeps its data-shape interface; it ships in the
-// same edit as a stub the renderer can construct against.
 pub mod face_content;
 pub mod glyph_atlas;
 pub mod recording_image;

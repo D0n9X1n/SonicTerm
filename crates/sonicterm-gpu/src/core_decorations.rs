@@ -313,65 +313,6 @@ pub(super) fn push_line_segment_px(
     ));
 }
 
-// `terminal_font_attrs` re-export removed. It returned
-// `legacy chrome attrs` which carried per-span family/weight; the
-// chrome-text path replaces it with `ChromeAttrs { bold, italic }`
-// constructed per-span at the call site. Downstream callers
-// (`sonicterm-ui::tab_spans`) build `(text, ChromeColor, ChromeAttrs)`
-// span tuples directly. The grid/chrome shape calls reach the loaded
-// wezterm font via `FontStack::default_font()` — there is no per-span
-// font attribute layer in this path.
-
-/// Walk the grid and collect runs of contiguous cells that share a hyperlink
-/// id, per row. Wide-cell continuations don't break a run (they inherit the
-/// lead cell's hyperlink). Returns `(row, col_start, col_end_inclusive)`.
-#[doc(hidden)]
-pub fn collect_hyperlink_runs(grid: &Grid) -> Vec<(u16, u16, u16)> {
-    let mut runs = Vec::new();
-    for r in 0..grid.rows {
-        let row = grid.row(r);
-        let mut start: Option<u16> = None;
-        let mut current: Option<sonicterm_render_model::boundary::grid::hyperlink::HyperlinkId> =
-            None;
-        let mut last_col: u16 = 0;
-        for (col, cell) in row.iter().enumerate() {
-            if cell.flags.contains(CellFlags::WIDE_CONT) {
-                // When: WIDE_CONT marks the trailing half of a wide cell, which inherits the lead cell's hyperlink, so it extends the run instead of breaking it.
-                if start.is_some() {
-                    last_col = col as u16;
-                }
-                continue;
-            }
-            match (cell.hyperlink(), current) {
-                (Some(hid), Some(cur)) if hid == cur => {
-                    last_col = col as u16;
-                }
-                (Some(hid), _) => {
-                    if let (Some(s), Some(_)) = (start, current) {
-                        runs.push((r, s, last_col));
-                    }
-                    start = Some(col as u16);
-                    current = Some(hid);
-                    last_col = col as u16;
-                }
-                (None, Some(_)) => {
-                    if let Some(s) = start.take() {
-                        runs.push((r, s, last_col));
-                    }
-                    current = None;
-                }
-                (None, None) => {
-                    // When: the cell carries no hyperlink and current is unset, there is no run to open or close, so the walk just advances.
-                }
-            }
-        }
-        if let (Some(s), Some(_)) = (start, current) {
-            runs.push((r, s, last_col));
-        }
-    }
-    runs
-}
-
 /// Stable fingerprint of a tab's command chrome: the status kind and the badge drawn for it at
 /// `now` on a tab whose activity is `is_active`. It changes only when the drawn badge appears,
 /// changes or disappears, or when the status kind changes, never on an undrawn elapsed second.
