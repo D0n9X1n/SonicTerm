@@ -7,13 +7,15 @@
 //! gets an exact copy, stored as packing the same cells would store it.
 
 use super::{
-    line_packed::{FIRST_PALETTE_CODE, MAX_PALETTE_CELLS},
-    Cell, CellFlags, Ejected, Line, LineStorage, PackedRow,
+    line_packed::{plain_ascii, FIRST_PALETTE_CODE, MAX_PALETTE_CELLS},
+    Cell, CellFlags, Line, LineStorage, PackedRow,
 };
-use crate::grid::MAX_GRID_AXIS;
+use crate::grid::{printable_ascii_len, MAX_GRID_AXIS};
 use sonicterm_types::cell::{Color, MARK_BOX_BYTES};
 
 const BLANK: u8 = b' ';
+/// The widths a text row can have.
+const TEXT_COLUMNS: std::ops::RangeInclusive<usize> = 3..=MAX_GRID_AXIS as usize;
 
 /// Emptied row buffers that wait for the next row, so a flood allocates nothing. At most one of
 /// each is kept.
@@ -23,30 +25,75 @@ pub(crate) struct RowBuffers {
     codes: Option<Box<PackedRow>>,
     /// A whole row of default blanks.
     blank: Option<Vec<Cell>>,
-    /// Cells of evicted rows that own only a box, which the next combining mark can use.
+    /// Replaced cells that own only a box, which the next combining mark, link or underline color
+    /// can use.
     marked: Vec<Cell>,
+    /// A line whose tabs are written as blanks, on its way to history.
+    pub(crate) expanded: Vec<u8>,
 }
 
-/// The most boxes kept: what one full palette can hold.
-const MAX_MARKED_CELLS: usize = MAX_PALETTE_CELLS;
-
+/// The most boxes kept: about one row of linked text.
+const MAX_MARKED_CELLS: usize = 128;
 impl RowBuffers {
-    /// Keep the boxes of an evicted packed row, whose buffers the arriving row takes next.
-    fn keep_marks(&mut self, evicted: &mut Option<LineStorage>) {
-        let Some(LineStorage::Packed { row, .. }) = evicted else {
-            // When: `evicted` is not Packed, its cells are dropped with it.
+    /// Drop the cells of an evicted row, whose buffer another row takes next, and keep their boxes.
+    pub(crate) fn empty(&mut self, cells: &mut Vec<Cell>) {
+        for cell in cells.drain(..) {
+            self.keep(cell);
+        }
+    }
+
+    /// Make the first `stored` cells copies of the last one, and keep the boxes they owned. When the last
+    /// one owns a box itself, no cell is a blank to go on with, and all are dropped.
+    pub(super) fn blank_prefix(&mut self, cells: &mut Vec<Cell>, stored: usize) {
+        let Some(fill) = cells.last().filter(|fill| !fill.has_fat()).cloned() else {
+            // When: the last cell has a box, or there is none, the buffer alone is left.
+            self.empty(cells);
             return;
         };
-        if row.fat == 0 {
-            // When: `fat` is zero, no cell owns a box.
-            return;
+        for cell in &mut cells[..stored] {
+            self.replace(cell, fill.clone());
         }
-        for index in (0..row.cells.len()).rev() {
-            if self.marked.len() < MAX_MARKED_CELLS
-                && row.cells[index].rare_heap_bytes() == MARK_BOX_BYTES
-            {
-                self.marked.push(row.cells.swap_remove(index));
-                row.fat -= MARK_BOX_BYTES as u32;
+    }
+
+    /// Keep `cell` for its box when it owns only one and there is room, else drop it.
+    #[inline]
+    fn keep(&mut self, cell: Cell) {
+        if self.marked.len() < MAX_MARKED_CELLS && cell.rare_heap_bytes() == MARK_BOX_BYTES {
+            // One allocation serves the grid's whole life.
+            self.marked.reserve_exact(MAX_MARKED_CELLS - self.marked.len());
+            self.marked.push(cell);
+        }
+    }
+
+    /// Put `cell` in the place of `slot`, and keep a box that `slot` owned.
+    #[inline]
+    pub(crate) fn replace(&mut self, slot: &mut Cell, cell: Cell) {
+        let old = std::mem::replace(slot, cell);
+        self.keep(old);
+    }
+
+    /// Join a combining `mark` to `cell`, in a kept box when it needs one. Returns false when its
+    /// cluster is full.
+    #[inline]
+    pub(crate) fn append_mark(&mut self, cell: &mut Cell, mark: char) -> bool {
+        if !cell.has_fat() {
+            // When: has_fat is false, the mark needs a box this cell does not own yet.
+            if let Some(mut boxed) = self.marked.pop() {
+                // When: marked had a box, it holds the mark and nothing is allocated.
+                boxed.reuse_with_mark(cell, mark);
+                *cell = boxed;
+                return true;
+            }
+        }
+        crate::grid::append_mark(cell, mark)
+    }
+
+    /// Give `slot`, which is about to be written with rare attributes, a kept box if it has none.
+    #[inline]
+    pub(crate) fn lend_box(&mut self, slot: &mut Cell) {
+        if !slot.has_fat() {
+            if let Some(kept) = self.marked.pop() {
+                *slot = kept;
             }
         }
     }
@@ -67,6 +114,7 @@ impl RowBuffers {
             + self.blank.as_ref().map_or(0, |cells| cells.capacity() * size_of::<Cell>())
             + self.marked.capacity() * size_of::<Cell>()
             + self.marked.len() * MARK_BOX_BYTES
+            + self.expanded.capacity()
     }
 
     /// An empty text row of `len` columns.
@@ -76,6 +124,14 @@ impl RowBuffers {
         row.codes.push(BLANK);
         LineStorage::Packed { row, len }
     }
+}
+
+/// The codes a row of `columns` that starts with ASCII `text` keeps, and the one that fills its rest.
+#[inline]
+fn text_and_fill(text: &[u8], columns: usize) -> (&[u8], u8) {
+    let fill = text.get(columns - 1).copied().unwrap_or(BLANK);
+    let kept = text.iter().rposition(|code| *code != fill).map_or(0, |last| last + 1);
+    (&text[..kept], fill)
 }
 
 /// What a run of characters did to a text row.
@@ -98,24 +154,112 @@ pub(crate) struct TextRun {
 pub(crate) fn character_columns(character: char) -> usize {
     match character {
         ' '..='~' => 1,
+        '\u{4e00}'..='\u{9fff}' => 2,
         '\u{2500}'..='\u{259f}' => 1,
-        '\u{3041}'..='\u{3096}'
-        | '\u{30a1}'..='\u{30fa}'
-        | '\u{4e00}'..='\u{9fff}'
-        | '\u{ac00}'..='\u{d7a3}' => 2,
+        '\u{300}'..='\u{36f}' => 0,
+        '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{ac00}'..='\u{d7a3}' => 2,
         // A control character has no width, and only the scalar writer gives it a cell.
         _ => unicode_width::UnicodeWidthChar::width(character).unwrap_or(usize::MAX),
     }
 }
 
 impl Line {
+    /// Move the boxes this flat row's cells own into `buffers`, before all of them are replaced.
+    pub(crate) fn keep_boxes(&mut self, buffers: &mut RowBuffers) {
+        if self.row.unboxed() || !matches!(self.row.storage(), LineStorage::Flat(_)) {
+            // When: the row is unboxed or not Flat, there is no box to move.
+            return;
+        }
+        for slot in self.as_vec_mut().iter_mut().filter(|slot| slot.has_fat()) {
+            buffers.replace(slot, Cell::default());
+        }
+        self.row.set_unboxed();
+    }
+
+    /// Whether nothing is written on this row yet, and plain text would be written as codes.
+    pub(crate) fn is_blank_text(&self) -> bool {
+        match self.row.storage() {
+            LineStorage::Packed { row, .. } => row.codes == [BLANK],
+            _ => self.starts_text(),
+        }
+    }
+
+    /// A row of `columns` that starts with printable ASCII `text`, stored as [`Self::pack_text_for_history`]
+    /// would, in the buffers of `spare` when they fit. Returns whether it allocated as well.
+    pub(crate) fn history_text(
+        text: &[u8],
+        columns: usize,
+        spare: &mut Option<LineStorage>,
+    ) -> (Self, bool) {
+        let (kept, fill) = text_and_fill(text, columns);
+        let (mut row, allocated) = PackedRow::reuse(spare, kept.len() + 1);
+        row.codes.extend_from_slice(kept);
+        row.codes.push(fill);
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = LineStorage::Packed { row, len: columns };
+        (line, allocated)
+    }
+
+    /// A row of `columns` with `text`, which [`Self::pack_text_for_history`] can store as text. `None` when it
+    /// does not fit on one row, its cells would be smaller, or a letter has marks: how such a row is stored depends on how
+    /// it was written.
+    pub(crate) fn text_of(text: &str, columns: usize, buffers: &mut RowBuffers) -> Option<Self> {
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = buffers.text(columns);
+        let run = line.write_text(0, text, false, buffers);
+        let LineStorage::Packed { row, .. } = line.row.storage_mut() else {
+            unreachable!("written as text above")
+        };
+        // Packing judges the row without its trailing blanks, so they must not count here either.
+        row.drop_repeated_fill();
+        if run.bytes == text.len() && row.fat == 0 && row.saves() && row.ends_plain() {
+            // When: the whole run fits, needs no box and `row` saves memory, history can take it.
+            return Some(line);
+        }
+        let mut row = std::mem::replace(row, Box::new(PackedRow::empty()));
+        row.empty_palette(buffers);
+        row.restart();
+        buffers.codes = Some(row);
+        None
+    }
+
+    /// Give the buffer of a text row that is not needed back to `buffers`.
+    pub(crate) fn discard_text(mut self, buffers: &mut RowBuffers) {
+        if let LineStorage::Packed { mut row, .. } =
+            std::mem::replace(self.row.storage_mut(), LineStorage::Flat(Vec::new()))
+        {
+            row.restart();
+            buffers.codes = Some(row);
+        }
+    }
+
+    /// Replace this history row of plain text with `text`, or return false when it holds anything else, or its
+    /// buffer does not fit.
+    #[inline]
+    pub(crate) fn replace_history_text(&mut self, text: &[u8], columns: usize) -> bool {
+        let (kept, fill) = text_and_fill(text, columns);
+        let fits = matches!(self.row.storage(), LineStorage::Packed { row, len } if *len == columns
+            && row.cells.capacity() == 0
+            && PackedRow::fits(row.codes.capacity(), kept.len() + 1));
+        if fits {
+            // What was known about the old text, such as a wrap before a wide character, is not true of the new.
+            self.row.reset_stamp_keeping_unboxed();
+            if let LineStorage::Packed { row, .. } = self.row.storage_mut() {
+                row.codes.clear();
+                row.codes.extend_from_slice(kept);
+                row.codes.push(fill);
+            }
+        }
+        fits
+    }
+
     /// Whether this is a flat row of default blanks that can become a text row.
     #[inline]
     pub(crate) fn starts_text(&self) -> bool {
         self.row.plain()
             && self.row.tail_start() == 0
             && matches!(self.row.storage(), LineStorage::Flat(cells)
-                if (3..=usize::from(MAX_GRID_AXIS)).contains(&cells.len()) && cells[0].ch == ' ')
+                if TEXT_COLUMNS.contains(&cells.len()) && cells[0].ch == ' ')
     }
 
     /// Turn a row that [`Self::starts_text`] into an empty text row, and keep its cells.
@@ -197,7 +341,23 @@ impl Line {
         row.codes.resize(start, BLANK);
         let mut run = TextRun::default();
         let mut follower = None;
-        for character in text.chars() {
+        while let Some(character) = text[run.bytes..].chars().next() {
+            if character.is_ascii() {
+                // When: `character` is_ascii, it is its own code, and a run of them is copied.
+                let ascii = printable_ascii_len(&text.as_bytes()[run.bytes..]);
+                let taken = ascii.min(len - row.codes.len());
+                if taken == 0 {
+                    // When: `taken` is zero, the row is full or the character is a control.
+                    break;
+                }
+                let codes = &text.as_bytes()[run.bytes..run.bytes + taken];
+                row.codes.extend_from_slice(codes);
+                run.columns += taken;
+                run.bytes += taken;
+                run.characters += taken as u64;
+                run.last = Some(char::from(codes[taken - 1]));
+                continue;
+            }
             let width = character_columns(character);
             if width == 0 && run.columns > 0 {
                 // When: `width` is zero, the mark joins the character this run just wrote.
@@ -214,11 +374,8 @@ impl Line {
             } else if !(1..=2).contains(&width) || row.codes.len() + width > len {
                 // When: `width` does not fit here, only the scalar writer may wrap, clip or combine.
                 break;
-            } else if character.is_ascii() {
-                // When: `character` is_ascii, it is its own code.
-                row.codes.push(character as u8);
             } else {
-                // When: `character` is not ASCII, it takes a palette cell, and a wide one a second half.
+                // When: `width` fits, the character takes a palette cell, and a wide one a second half.
                 let wide = width == 2;
                 if wide && follower.is_none() {
                     follower = row.find_follower();
@@ -337,13 +494,14 @@ impl Line {
     }
 
     /// Make a text row that leaves the screen exactly what packing its cells would have made it, in
-    /// the evicted row's buffers when they fit, and keep the buffer it was written in. A row that
-    /// saves too little becomes cells instead, for the caller to pack or trim.
+    /// the evicted row's buffers when they fit, and keep the buffer it was written in. Returns whether
+    /// that allocated. A row that saves too little becomes cells instead, for the caller to pack or
+    /// trim.
     pub(crate) fn pack_text_for_history(
         &mut self,
         evicted: &mut Option<LineStorage>,
         buffers: &mut RowBuffers,
-    ) -> Option<Ejected> {
+    ) -> Option<bool> {
         if !matches!(self.row.storage(), LineStorage::Packed { row, .. }
             if row.palette_start == FIRST_PALETTE_CODE)
         {
@@ -361,7 +519,6 @@ impl Line {
             return None;
         }
         let len = *len;
-        buffers.keep_marks(evicted);
         let (packed, allocated) = row.copy_for_history(evicted);
         let packed = LineStorage::Packed { row: packed, len };
         if let LineStorage::Packed { mut row, .. } =
@@ -370,7 +527,43 @@ impl Line {
             row.restart();
             buffers.codes = Some(row);
         }
-        Some(Ejected { cells: buffers.take_blank().unwrap_or_default(), allocated })
+        Some(allocated)
+    }
+
+    /// Make a text row that scrolled off a screen without history an empty one again. Returns false
+    /// for a row that holds cells, or when `fill` is no plain blank.
+    pub(crate) fn blank_text(&mut self, fill: &Cell) -> bool {
+        let reusable = fill.ch == ' '
+            && plain_ascii(fill)
+            && matches!(self.row.storage(), LineStorage::Packed { row, .. }
+                if row.palette_start == FIRST_PALETTE_CODE);
+        if reusable {
+            self.row.reset_stamp();
+            if let LineStorage::Packed { row, .. } = self.row.storage_mut() {
+                row.restart();
+                row.codes.push(BLANK);
+            }
+        }
+        reusable
+    }
+
+    /// An empty text row of `cols` columns, for the row below one that was text to its end: the next
+    /// line of a program that prints a lot is text as well. `None` when it must hold cells.
+    pub(crate) fn next_text(
+        cols: usize,
+        fill: &Cell,
+        content_seq: u64,
+        buffers: &mut RowBuffers,
+    ) -> Option<Self> {
+        let blank = fill.ch == ' ' && plain_ascii(fill) && buffers.codes.is_some();
+        if !blank || !TEXT_COLUMNS.contains(&cols) {
+            // When: the fill is no plain `blank`, or `cols` is no width text rows have, cells hold it.
+            return None;
+        }
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = buffers.text(cols);
+        line.set_content_seq(content_seq);
+        Some(line)
     }
 }
 

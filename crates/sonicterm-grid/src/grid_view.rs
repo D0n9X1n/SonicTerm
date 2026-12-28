@@ -189,6 +189,11 @@ impl Grid {
                 // A published row can enter history still pinned, or survive a console repaint.
                 // A batch may end before the line feed. Never detach an existing reader to save space.
                 if let Some(line) = slot.unique() {
+                    // A pinned line must be copied to take a newer stamp, so it takes it now.
+                    let stamp = self.row_content_seq[index];
+                    if stamp > line.content_seq() {
+                        line.set_content_seq(stamp);
+                    }
                     line.settle_text(&mut self.row_buffers);
                     if pack_text {
                         line.pack_display_text();

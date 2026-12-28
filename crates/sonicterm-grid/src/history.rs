@@ -38,6 +38,11 @@ impl RowCost {
         }
     }
 
+    /// Bytes this cost stands for in what a grid retains; `live` is part of `capacity`.
+    pub(crate) fn held(self) -> usize {
+        self.capacity + self.fat + self.shared
+    }
+
     /// `self` plus `other`.
     pub(crate) fn add(self, other: Self) -> Self {
         Self {
@@ -79,6 +84,11 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// An empty history with room for `row_count` rows, so filling it does not reserve twice.
+    pub(crate) fn with_capacity(row_count: usize) -> Self {
+        Self { rows: VecDeque::with_capacity(row_count), ..Self::default() }
+    }
+
     /// The summed cost of every row, read in O(1).
     pub(crate) fn totals(&self) -> RowCost {
         self.totals
@@ -149,8 +159,43 @@ impl History {
     pub(crate) fn push_back(&mut self, row: RowSlot) {
         self.totals = self.totals.add(RowCost::of(&row));
         self.stamp_ceiling = self.stamp_ceiling.max(row.read().content_seq());
+        if self.rows.len() == self.rows.capacity() {
+            // The ring counts against the budget. Doubling a long one would reserve megabytes of empty slots.
+            let len = self.rows.len();
+            self.rows.reserve_exact((len / 8).max(len.clamp(4, 256)));
+        }
         self.rows.push_back(row);
         self.appended += 1;
+    }
+
+    /// Make the oldest row the newest one, with ASCII `text` in it. Returns false, with nothing changed, unless
+    /// that row holds plain text in a buffer that fits, and no view reads it.
+    pub(crate) fn turn_oldest_text(
+        &mut self,
+        text: &[u8],
+        stamp: u64,
+        wrapped: bool,
+        columns: usize,
+    ) -> bool {
+        let Some(RowSlot::Owned(line)) = self.rows.front_mut() else {
+            // When: front_mut finds no Owned row, a view can be reading it.
+            return false;
+        };
+        let live = line.approx_byte_size();
+        if !line.replace_history_text(text, columns) {
+            // When: replace_history_text is false, the row leaves history as any other does.
+            return false;
+        }
+        line.set_content_seq(stamp);
+        line.set_soft_wrapped_from_previous(wrapped);
+        self.totals.live = self.totals.live - live + line.approx_byte_size();
+        if let Some(row) = self.rows.pop_front() {
+            self.rows.push_back(row);
+        }
+        self.stamp_ceiling = self.stamp_ceiling.max(stamp);
+        self.appended += 1;
+        self.forget_oldest();
+        true
     }
 
     /// Pack what one parser batch may. A flood evicts most rows before anything reads them, so it
@@ -190,13 +235,6 @@ impl History {
         }
     }
 
-    /// Give every cold row another turn. A new width changes what packing each row saves, and which
-    /// rows had their turn before depends on how far packing lagged behind the output.
-    pub(crate) fn reconsider_cold(&mut self) {
-        self.next_cold = 0;
-        self.skipped = 0..0;
-    }
-
     /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
     fn pack_or_skip(&mut self, index: usize) {
         if !self.pack_row(index) {
@@ -213,14 +251,45 @@ impl History {
             // When: unique fails, a view owns the exact backing; do not copy it for packing.
             return false;
         };
-        if !line.packed() {
-            // A row packed as it left the screen has nothing left to price.
+        if line.wants_cold_pass() {
+            // A row packed as it left the screen has nothing left to price, unless it owns a palette.
             let before = RowCost::payload(line);
             if line.pack_cold() {
                 self.totals = self.totals.sub(before).add(RowCost::payload(line));
             }
         }
         true
+    }
+
+    /// Remove and return the oldest row, as [`Self::drain_front`] would. A full history does this for
+    /// each new row.
+    pub(crate) fn pop_front(&mut self) -> Option<RowSlot> {
+        let row = self.rows.pop_front()?;
+        self.totals = self.totals.sub(RowCost::of(&row));
+        self.forget_oldest();
+        Some(row)
+    }
+
+    /// Every index is one lower, because the oldest row is no longer there.
+    fn forget_oldest(&mut self) {
+        self.next_cold = self.next_cold.saturating_sub(1);
+        self.skipped = self.skipped.start.saturating_sub(1)..self.skipped.end.saturating_sub(1);
+    }
+
+    /// Remove and return the newest row, for a screen that takes it back.
+    pub(crate) fn pop_back(&mut self) -> Option<RowSlot> {
+        let row = self.rows.pop_back()?;
+        self.totals = self.totals.sub(RowCost::of(&row));
+        let len = self.rows.len();
+        self.next_cold = self.next_cold.min(len);
+        self.skipped = self.skipped.start.min(len)..self.skipped.end.min(len);
+        Some(row)
+    }
+
+    /// Every row, oldest first, for a rewrap that builds a new history from them. Each row is let go as
+    /// it is read, so the two together hold little more than one.
+    pub(crate) fn into_slots(self) -> std::collections::vec_deque::IntoIter<RowSlot> {
+        self.rows.into_iter()
     }
 
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop

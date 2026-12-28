@@ -552,7 +552,7 @@ fn timing_wiring_preserves_request_and_wait_boundaries() {
         .split("fn schedule_fallback_resolve")
         .nth(1)
         .unwrap()
-        .split("fn compute_title_font")
+        .split("pub fn change_scaling")
         .next()
         .unwrap();
     assert!(
@@ -573,8 +573,13 @@ fn timing_wiring_preserves_request_and_wait_boundaries() {
     assert!(
         blocking.contains("Timing::result(\"fallback_receive\", || fallback_done_receiver.recv())")
     );
-    let worker =
-        source.split("fn process_inner").nth(1).unwrap().split("enum Entity").next().unwrap();
+    let worker = source
+        .split("fn process_inner")
+        .nth(1)
+        .unwrap()
+        .split("struct LoadedFontKey")
+        .next()
+        .unwrap();
     assert!(
         worker.find("completion_called = true").unwrap()
             < worker.find("(self.completion)()").unwrap()

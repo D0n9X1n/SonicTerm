@@ -15,7 +15,6 @@ fn text_grows_from_inline_to_the_heap_without_losing_a_character() {
         assert_eq!(text, ClusterText::from(expected.clone().into_boxed_str()));
     }
     assert!(text.heap_bytes() > 0, "the sequence is long enough to leave the inline form");
-    assert_eq!(&*text.into_boxed_str(), expected);
 }
 
 /// Text that exactly fills the inline form costs no heap, and one byte more does, whichever way it
@@ -44,7 +43,6 @@ fn text_leaves_the_inline_form_only_past_its_last_byte() {
             assert_eq!(hasher.hash_one(text), hasher.hash_one(&boxed));
         }
         assert_ne!(pushed, ClusterText::from(full[..kept].to_owned().into_boxed_str()));
-        assert_eq!(&*pushed.into_boxed_str(), expected);
     }
 }
 
@@ -53,4 +51,25 @@ fn text_leaves_the_inline_form_only_past_its_last_byte() {
 fn inline_text_keeps_the_rare_attribute_box_small() {
     assert_eq!(size_of::<Option<ClusterText>>(), 24);
     assert!(size_of::<crate::FatAttributes>() <= 48);
+}
+
+/// Texts have equal keys exactly when they are equal, also when they were built in steps, and a text on the
+/// heap has none.
+#[test]
+fn short_keys_tell_texts_apart() {
+    let build = |text: &str| {
+        let mut characters = text.chars();
+        let mut built = ClusterText::from(characters.next().expect("not empty"));
+        characters.for_each(|character| built.push(character));
+        built
+    };
+    let texts = ["\u{301}", "\u{302}", "\u{301}\u{302}", "\u{302}\u{301}", "\u{301}\u{301}", "a"];
+    for (index, text) in texts.iter().enumerate() {
+        assert_eq!(build(text).short_key(), ClusterText::from(Box::from(*text)).short_key());
+        for other in &texts[..index] {
+            assert_ne!(build(text).short_key(), build(other).short_key(), "{text:?} {other:?}");
+        }
+    }
+    assert!(build(&"\u{301}".repeat(11)).short_key().is_some());
+    assert_eq!(build(&"\u{301}".repeat(12)).short_key(), None);
 }

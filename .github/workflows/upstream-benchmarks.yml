@@ -1,0 +1,189 @@
+name: Upstream benchmarks
+
+# Runs kitty's and Alacritty's own benchmarks, unchanged, in SonicTerm and other terminals. Only a person
+# starts it: it holds several runners for a long time, and no check and no release waits for its numbers.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Published SonicTerm release tag to measure, such as v1.6.6
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of that release's Apple Silicon DMG, MSI or Linux .deb, from its SHA256SUMS.txt
+        required: true
+        type: string
+      system:
+        description: Where to run; on Windows and Linux every terminal draws in software
+        default: macos
+        required: true
+        type: choice
+        options:
+          - macos
+          - windows
+          - linux
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-benchmarks-${{ inputs.release }}-${{ inputs.system }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  RELEASE: ${{ inputs.release }}
+  RELEASE_SHA256: ${{ inputs.sha256 }}
+  SYSTEM: ${{ inputs.system }}
+  # The commit names the exact source, and the lock file in it the exact crates.
+  VTEBENCH_COMMIT: ead80032e57dee2e75f0b51f2ea67528647d9944
+
+jobs:
+  tools:
+    name: Get the benchmarks for ${{ inputs.system }}
+    # On Windows the benchmarks run in WSL, so Linux builds them for both.
+    runs-on: ${{ inputs.system == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the pinned downloads
+        run: python3 -I scripts/upstream-bench.py fetch --system "$SYSTEM" --what tools --into "$RUNNER_TEMP/tools"
+      - name: Build vtebench
+        run: |
+          # The musl target links no system library, so the program also runs in WSL.
+          if [ "$SYSTEM" = macos ]; then target=aarch64-apple-darwin; else target=x86_64-unknown-linux-musl; fi
+          git init -q "$RUNNER_TEMP/vtebench"
+          cd "$RUNNER_TEMP/vtebench"
+          git fetch -q --depth 1 https://github.com/alacritty/vtebench "$VTEBENCH_COMMIT"
+          git checkout -q "$VTEBENCH_COMMIT"
+          rustup target add "$target"
+          cargo build --release --locked --target "$target"
+          cp "target/$target/release/vtebench" "$RUNNER_TEMP/tools/"
+          cp -R benchmarks "$RUNNER_TEMP/tools/"
+      - name: Build Alacritty
+        # It publishes no Linux build. The crate holds the released source and its lock file.
+        if: inputs.system == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq cmake pkg-config libfreetype6-dev libfontconfig1-dev libxcb-xfixes0-dev libxkbcommon-dev
+          mkdir "$RUNNER_TEMP/alacritty"
+          tar -xzf "$RUNNER_TEMP/tools/alacritty.crate" -C "$RUNNER_TEMP/alacritty" --strip-components 1
+          cd "$RUNNER_TEMP/alacritty"
+          cargo build --release --locked
+          cp target/release/alacritty "$RUNNER_TEMP/tools/"
+      - name: Pack them
+        # An archive keeps the files executable, which an artifact alone does not.
+        run: tar -czf "$RUNNER_TEMP/tools.tar.gz" -C "$RUNNER_TEMP" tools
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: benchmarks
+          path: ${{ runner.temp }}/tools.tar.gz
+          overwrite: true
+
+  round:
+    name: Round ${{ matrix.round }} on ${{ inputs.system }}
+    needs: [tools]
+    runs-on: ${{ inputs.system == 'macos' && 'macos-15' || inputs.system == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [0, 1, 2]
+    env:
+      PYTHON: ${{ inputs.system == 'windows' && 'python' || 'python3' }}
+      ROUND: ${{ matrix.round }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: benchmarks
+          path: ${{ runner.temp }}
+      - name: Get the terminals
+        run: |
+          "$PYTHON" -I scripts/upstream-bench.py fetch --system "$SYSTEM" --what terminals --into "$RUNNER_TEMP/apps" \
+            --release "$RELEASE" --release-sha256 "$RELEASE_SHA256"
+      - name: Unpack the benchmarks
+        if: inputs.system != 'windows'
+        run: tar -xzf "$RUNNER_TEMP/tools.tar.gz" -C "$RUNNER_TEMP"
+      - name: Install the terminals and a display on Linux
+        if: inputs.system == 'linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb mesa-vulkan-drivers libgl1-mesa-dri libegl1 fonts-dejavu-core fonts-noto-cjk \
+            fonts-noto-color-emoji libxkbcommon-x11-0 dbus-x11
+          sudo apt-get install -yq "$RUNNER_TEMP/apps/sonicterm.deb" "$RUNNER_TEMP/apps/wezterm.deb"
+          mkdir "$RUNNER_TEMP/apps/kitty"
+          tar -xJf "$RUNNER_TEMP/apps/kitty.txz" -C "$RUNNER_TEMP/apps/kitty"
+          # vtebench's scripts name /bin/sh but use what only bash knows, such as "\e" in printf.
+          sudo ln -sf bash /bin/sh
+      - name: Set up Linux in WSL on Windows
+        if: inputs.system == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          # WSL 1 runs without a virtual machine, which a hosted machine may not allow.
+          wsl.exe --import bench C:\bench "$env:RUNNER_TEMP\apps\wsl.tar.gz" --version 1
+          $temp = '/mnt/' + $env:RUNNER_TEMP.Substring(0, 1).ToLower() + $env:RUNNER_TEMP.Substring(2).Replace('\', '/')
+          wsl.exe -d bench -u root -- tar -xzf "$temp/tools.tar.gz" -C /opt
+          # vtebench's scripts name /bin/sh but use what only bash knows, such as "\e" in printf.
+          wsl.exe -d bench -u root -- ln -sf bash /bin/sh
+      - name: Run the benchmarks
+        env:
+          # A hosted Linux machine has no GPU.
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          apps="$RUNNER_TEMP/apps"
+          tools="$RUNNER_TEMP/tools"
+          if [ "$SYSTEM" = macos ]; then
+            # kitty draws only with accelerated OpenGL, which a hosted Mac does not have. WezTerm's
+            # default needs it too, so it draws through Metal here.
+            setup=(--wezterm-front-end WebGpu)
+            for name in SonicTerm Ghostty Alacritty WezTerm; do
+              setup+=(--app "$name=$apps/$name.app")
+            done
+          elif [ "$SYSTEM" = windows ]; then
+            # Alacritty needs a later OpenGL than this machine has, and WezTerm WebGpu's software adapter.
+            setup=(--wezterm-front-end WebGpu)
+            for name in SonicTerm WindowsTerminal WezTerm Rio; do
+              setup+=(--app "$name=$apps/$name")
+            done
+            # The folder is one inside WSL, which Git Bash would otherwise turn into a Windows path.
+            tools=/opt/tools
+            export MSYS2_ARG_CONV_EXCL='*'
+          else
+            setup=(--app SonicTerm=/usr/bin/sonicterm --app "kitty=$apps/kitty/bin/kitty"
+              --app "Alacritty=$tools/alacritty" --app WezTerm=/usr/bin/wezterm-gui)
+            display=(xvfb-run -a -s "-screen 0 2000x1400x24")
+          fi
+          "${display[@]}" "$PYTHON" -I scripts/upstream-bench.py run --system "$SYSTEM" --round "$ROUND" \
+            --tools "$tools" --out "$RUNNER_TEMP/round.json" "${setup[@]}"
+      - name: Keep the raw results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upstream-benchmarks-${{ inputs.system }}-${{ inputs.release }}-round-${{ matrix.round }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/round.json
+          if-no-files-found: warn
+
+  tables:
+    name: Tables of ${{ inputs.system }}
+    # A round that failed must not hide what the others measured.
+    needs: [round]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: upstream-benchmarks-*
+          path: ${{ runner.temp }}/rounds
+      - name: Print both tables
+        run: |
+          python3 -I scripts/upstream-bench.py report "$RUNNER_TEMP"/rounds/*/round.json | tee -a "$GITHUB_STEP_SUMMARY"

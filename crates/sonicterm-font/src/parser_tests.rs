@@ -1,6 +1,4 @@
-use super::{
-    best_name, name_from_table, names_from_table, FontPaletteInfo, NameIdLabels, Names, ParsedFont,
-};
+use super::{best_name, name_from_table, names_from_table, NameIdLabels, Names, ParsedFont};
 use crate::ftwrap::NameRecord;
 use crate::locator::{FontDataHandle, FontDataSource, FontOrigin};
 use crate::rangeset::RangeSet;
@@ -341,47 +339,6 @@ fn synthesize_dims_regular_faces_and_respects_explicit_or_scoped_emoji_decisions
             !scoped.synthesize(&requested).assume_emoji_presentation,
             "built-in and synthetic entries must not trigger the name heuristic"
         );
-    }
-}
-
-#[test]
-fn lua_fallback_reports_bitmap_synthesis_palette_alias_and_non_default_options() {
-    let mut parsed = font("Fixture", FontWeight::BOLD, FontStretch::Condensed, FontStyle::Italic);
-    parsed.synthesize_italic = true;
-    parsed.synthesize_bold = true;
-    parsed.assume_emoji_presentation = true;
-    parsed.pixel_sizes = vec![12, 16];
-    parsed.palettes = vec![FontPaletteInfo {
-        name: "Dark".to_string(),
-        palette_index: 2,
-        usable_with_light_bg: true,
-        usable_with_dark_bg: true,
-    }];
-    parsed.scale = Some(1.5);
-    parsed.freetype_load_flags = Some(FreeTypeLoadFlags::NO_HINTING);
-    parsed.freetype_load_target = Some(FreeTypeLoadTarget::Light);
-    parsed.freetype_render_target = Some(FreeTypeLoadTarget::HorizontalLcd);
-    parsed.harfbuzz_features = Some(vec!["liga=0".to_string()]);
-
-    let output = ParsedFont::lua_fallback(&[parsed]);
-    for expected in [
-        "-- Will synthesize italics",
-        "-- Will synthesize bold",
-        "-- Assumed to have Emoji Presentation",
-        "-- Pixel sizes: [12, 16]",
-        "-- Palette: 2 Dark (with light bg) (with dark bg)",
-        "-- AKA: \"Fixture Alias\"",
-        "family=\"Fixture\"",
-        "weight=\"Bold\"",
-        "stretch=\"Condensed\"",
-        "style=\"Italic\"",
-        "scale=1.5",
-        "freetype_load_flags=\"NO_HINTING\"",
-        "freetype_load_target=\"Light\"",
-        "freetype_render_target=\"HorizontalLcd\"",
-        "harfbuzz_features={\"liga=0\"}",
-    ] {
-        assert!(output.contains(expected), "missing {expected:?} in {output}");
     }
 }
 

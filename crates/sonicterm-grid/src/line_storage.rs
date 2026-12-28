@@ -328,7 +328,7 @@ impl LineStorage {
             }
             LineStorage::Colored(_) => {
                 // Shortening writes no fill, so any cell will do.
-                self.resize_colored(new_len, &Cell::default());
+                self.resize_colored(new_len, &Cell::default(), false);
             }
             LineStorage::Flat(cells) => {
                 cells.truncate(new_len);
@@ -386,7 +386,7 @@ impl LineStorage {
                 }
             }
             LineStorage::Colored(_) => {
-                if !self.resize_colored(new_len, &fill) {
+                if !self.resize_colored(new_len, &fill, false) {
                     self.resize(new_len, fill);
                 }
             }

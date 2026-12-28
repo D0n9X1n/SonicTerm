@@ -139,44 +139,6 @@ impl CommittedReservation {
         self.charge().amount
     }
 
-    /// Shrink this charge to a component-wise smaller total.
-    pub fn shrink(&mut self, actual: ResourceAmount) -> Result<(), BudgetError> {
-        let current = self.charge().amount;
-        if !actual.component_le(current) {
-            // When: actual is not component_le current; shrink cannot increase an
-            // axis through a release path that skips admission.
-            return Err(BudgetError::InvalidResize {
-                operation: sonicterm_types::ResizeOperation::Shrink,
-                current,
-                requested: actual,
-            });
-        }
-        let difference = current.checked_sub(actual)?;
-        let charge = self.charge();
-        charge.ledger.release(charge.owner, charge.class, difference)?;
-        self.charge.as_mut().expect("live committed charge").amount = actual;
-        Ok(())
-    }
-
-    /// Grow this charge to a component-wise larger total.
-    pub fn try_grow(&mut self, actual: ResourceAmount) -> Result<(), BudgetError> {
-        let current = self.charge().amount;
-        if !current.component_le(actual) {
-            // When: current is not component_le actual; a mixed or downward
-            // request needs release semantics this grow path cannot combine safely.
-            return Err(BudgetError::InvalidResize {
-                operation: sonicterm_types::ResizeOperation::Grow,
-                current,
-                requested: actual,
-            });
-        }
-        let difference = actual.checked_sub(current)?;
-        let charge = self.charge();
-        charge.ledger.reserve(charge.owner, charge.class, difference)?;
-        self.charge.as_mut().expect("live committed charge").amount = actual;
-        Ok(())
-    }
-
     /// Replace bytes/items at final limits; growth requires open ancestors and refusal preserves every balance.
     pub fn try_resize(&mut self, actual: ResourceAmount) -> Result<(), BudgetError> {
         let charge = self.charge();

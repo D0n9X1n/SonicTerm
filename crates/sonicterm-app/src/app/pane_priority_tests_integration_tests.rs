@@ -59,8 +59,8 @@ fn delayed_refusal(change_owner: bool) {
         .copy_text_then("x".repeat(INLINE_WRITE_LIMIT_BYTES + 1), |_, written| assert!(!written)));
     app.enter_quick_select();
     let kept = app.registry.windows[&owner].copy_mode.clone().unwrap();
-    let hint = kept.quick_select.as_ref().unwrap().hints[0].hint;
-    app.priority_copy_key(owner, &Key::Character(hint.to_string().into()));
+    let hint = kept.quick_select.as_ref().unwrap().hints[0].hint.as_str();
+    app.priority_copy_key(owner, &Key::Character(hint.into()));
     assert!(app.registry.windows[&owner].copy_mode.is_none());
     assert_eq!(app.clip_state.domain.in_flight(), 2);
     let active = if change_owner { peer } else { source };

@@ -42,7 +42,7 @@ live topology and is its only state authority.
 
 | Boundary | Owns | Excludes |
 | --- | --- | --- |
-| `sonicterm-types` | small values and backend-free trait contracts | winit, wgpu, native PTYs |
+| `sonicterm-types` | small values and shared contract types | winit, wgpu, native PTYs |
 | `sonicterm-resource` | resource owners, ledger entries, reservations, close checks | retained payloads and seam-specific reclamation |
 | `sonicterm-io` | local PTY/process work | ANSI interpretation and UI state |
 | `sonicterm-vt` / `sonicterm-grid` | terminal parsing, cells, scrollback, cursor state, dirty rows | native windows and GPU resources |
@@ -174,8 +174,7 @@ assembly and presentation. The App settles presented receipts against the instal
 views and sends row ceilings to their producers for clearance outside redraw.
 A metadata-only `FramePlan` selects identity, mode, damage, clips,
 viewport slots, and expected revisions; it is not a copied-grid or threaded
-renderer boundary. Production uses `FramePane` and `WeztermPipeline`, not the
-public compatibility `RenderInputs`/`Painter` seams. See
+renderer boundary. Production uses `FramePane` and `WeztermPipeline`. See
 [Rendering and Fonts](Rendering-and-Fonts) for frame assembly and
 [Architecture Internals](Architecture-Internals) for publication and revision rules.
 
@@ -272,7 +271,7 @@ The exact safety conditions are in
 | Shell boundary | `crates/sonicterm-app/src/shell.rs` |
 | PTY and process boundary | `crates/sonicterm-io/src/pty.rs` |
 | VT and grid | `crates/sonicterm-vt/src/vt.rs`, `crates/sonicterm-grid/src/grid.rs` |
-| Render model | `crates/sonicterm-render-model/src/{pane_render,inputs,painter,lib}.rs` |
+| Render model | `crates/sonicterm-render-model/src/{pane_render,inputs,lib}.rs` |
 | Renderer | `crates/sonicterm-gpu/src/core.rs` |
 | Font adapter | `crates/sonicterm-engine/src/fontstack.rs` |
 | Resource governor and app charging | `crates/sonicterm-resource/src/`, `crates/sonicterm-app/src/app/retention.rs` |

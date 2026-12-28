@@ -367,7 +367,6 @@ fn wrapped_history_preserves_absolute_rows_and_joins_a_split_match() {
     check_full_scan(&search, &grid, "aab");
     let split = MatchRange { row: 0, col_start: 4, end_row: 1, col_end: 1 };
     assert_eq!(search.matches, [split, MatchRange::on_row(1, 1, 4)]);
-    assert!(search.is_in_scrollback(&search.matches[1]));
     assert_eq!(search.work().rows_scanned - before.rows_scanned, 2);
 }
 

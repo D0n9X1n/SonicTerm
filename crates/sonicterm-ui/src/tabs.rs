@@ -122,13 +122,12 @@ pub struct Tab {
     /// The most urgent program status of the tab's panes; separate from the title.
     pub status: Option<StatusMarker>,
     pub command: CommandStatus,
+    /// A program rang here since the tab was last visited; drawn as a bell, whoever lists alerts.
+    pub rang: bool,
     /// Why this tab needs the user; travels with the tab when it moves to another window.
     pub marks: TabMarks,
     /// When the tab last newly got each kind of mark, which a visit does not clear; travels with it.
     pub mark_stamps: MarkStamps,
-    /// Path or scheme-like icon hint ("github", "chrome", "bilibili", ...).
-    /// The render layer maps this to a glyph/asset.
-    pub icon_hint: Option<String>,
     /// Latest successful measurement of this tab's drawn content.
     measured: Option<ContentMeasure>,
     /// Measurement the tab bar lays out with. It trails `measured` while the
@@ -152,9 +151,9 @@ impl Tab {
             foreground_privileged: false,
             status: None,
             command: CommandStatus::default(),
+            rang: false,
             marks: TabMarks::default(),
             mark_stamps: MarkStamps::default(),
-            icon_hint: None,
             measured: None,
             laid_out: None,
         }
@@ -199,8 +198,10 @@ pub struct TabContent<'a> {
     pub title: &'a str,
     /// Whether the privilege marker is drawn before the text.
     pub privileged: bool,
-    /// The program-status glyph, drawn before the command badge.
+    /// The program-status glyph, drawn before the bell and the command badge.
     pub status: Option<StatusMarker>,
+    /// Whether the bell of an unvisited ring is drawn before the command badge.
+    pub bell: bool,
 }
 
 impl<'a> TabContent<'a> {
@@ -213,6 +214,7 @@ impl<'a> TabContent<'a> {
             title: &tab.title,
             privileged: process_privileged || tab.foreground_privileged,
             status: tab.status,
+            bell: tab.rang,
         }
     }
 
@@ -222,17 +224,20 @@ impl<'a> TabContent<'a> {
         self.status.map(|marker| (0, marker))
     }
 
-    /// The text drawn after the privilege marker: program status, command badge and title.
+    /// The text drawn after the privilege marker: program status, bell, command badge and title.
     #[must_use]
     pub fn display_text(&self) -> Cow<'a, str> {
-        if self.status.is_none() && self.badge.is_none() {
-            // When: status and badge add nothing, borrow the title without allocating.
+        if self.status.is_none() && self.badge.is_none() && !self.bell {
+            // When: status, bell and badge add nothing, borrow the title without allocating.
             return Cow::Borrowed(self.title);
         }
         let mut text = String::with_capacity(self.title.len() + 16);
         if let Some(marker) = self.status {
             text.push(marker.glyph());
             text.push(' ');
+        }
+        if self.bell {
+            text.extend([BELL_GLYPH, ' ']);
         }
         if let Some(badge) = self.badge {
             text.push_str(badge);
@@ -703,6 +708,7 @@ impl TabBar {
         if let Some(tab) = self.tabs.get_mut(active) {
             self.current_marks.take();
             tab.marks = TabMarks::default();
+            tab.rang = false;
         }
     }
 
@@ -964,7 +970,7 @@ impl TabBar {
 
 #[path = "tabs_marks.rs"]
 mod tabs_marks;
-pub use tabs_marks::{MarkKind, MarkStamps, TabMarks};
+pub use tabs_marks::{MarkKind, MarkStamps, TabMarks, BELL_GLYPH};
 
 #[path = "tabs_title.rs"]
 mod tabs_title;

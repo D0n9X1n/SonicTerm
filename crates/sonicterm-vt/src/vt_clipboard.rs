@@ -164,6 +164,25 @@ pub(super) struct ClipboardCollector {
     copy_form: bool,
 }
 
+impl ClipboardCollector {
+    /// Take payload from the start of `bytes`, of which `length` counts what no terminator cuts, and
+    /// return how much. The byte that fills a chunk is left out, because it hands the chunk on.
+    pub(super) fn take_payload(
+        &mut self,
+        bytes: &[u8],
+        length: impl FnOnce(&[u8]) -> usize,
+    ) -> usize {
+        if self.pending_esc || !self.in_payload {
+            // When: pending_esc is set or the kinds field is open, the next byte is not plain payload.
+            return 0;
+        }
+        let room = (MAX_CLIPBOARD_CHUNK_BYTES - 1).saturating_sub(self.chunk.len());
+        let taken = length(&bytes[..bytes.len().min(room)]);
+        self.chunk.extend_from_slice(&bytes[..taken]);
+        taken
+    }
+}
+
 impl Parser {
     /// The inbox this parser's clipboard chunks wait in.
     pub fn clipboard_inbox(&self) -> &Arc<ClipboardInbox> {

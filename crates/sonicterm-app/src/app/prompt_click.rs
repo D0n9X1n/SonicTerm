@@ -314,6 +314,8 @@ fn text_move(grid: &Grid, click: (u64, u16), budget: &mut usize) -> Option<(usiz
     let mut count = 0;
     for row in start.0..=end.0 {
         let line = grid.row_at_abs(row)?;
+        // The column a wrapped wide character left blank was not typed.
+        let columns = line.line_columns(grid.row_at_abs(row + 1));
         // Only the cursor's own row stretches its text to the cursor column.
         let run = text_run(line, cursor.1 * usize::from(row == cursor.0), budget)?;
         let mut row_keys = 0;
@@ -321,6 +323,7 @@ fn text_move(grid: &Grid, click: (u64, u16), budget: &mut usize) -> Option<(usiz
         let span = line
             .iter()
             .enumerate()
+            .take(columns)
             .skip_while(|(col, _)| (row, *col) < start)
             .take_while(|(col, _)| (row, *col) < end);
         for (col, cell) in span {

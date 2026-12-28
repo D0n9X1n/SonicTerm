@@ -11,8 +11,8 @@ This page explains what those figures count; protocol and atlas details are in
 
 | Owner | Exact bound | Behavior at the bound |
 | --- | --- | --- |
-| Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; visible + history + saved primary ≤ 1,048,576 cells | dimensions and requested history are clamped |
-| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
+| Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; history ≤ 250,000 rows (`MAX_SCROLLBACK_ROWS`) | dimensions and requested history are clamped |
+| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; the scroll path checks at once when history's running totals alone pass the target, and everything every 512 rows |
 | Cell combining extras | 64 UTF-8 bytes per cell | additional zero-width data is not retained |
 | OSC 8 registry | 16,384 links, 8 KiB per URI, 1 KiB per client id, 8 MiB of shared strings and tables | reclaim entries no retained cell references, then admit; otherwise refuse the new link |
 | Escape sequence | 1 MiB | discard through its terminator |
@@ -93,14 +93,15 @@ bytes, not process footprint or speed.
 The grid’s approximate 24 MiB figure is a shared trim target, not “24 MiB of
 scrollback plus the visible screen.” It is not a hard heap limit. A full live
 screen and a saved primary or pinned rows can exceed it even with no history
-left to trim. `[terminal].scrollback` sets a row limit;
-cell count and retained bytes can bind first when rows carry hyperlinks,
-combining marks, or non-default underline metadata.
+left to trim. `[terminal].scrollback` sets a row limit, the same at every width;
+retained bytes can bind first when rows are long or carry hyperlinks,
+combining marks, or non-default underline metadata. The ring of row slots grows by an eighth at a time,
+so a long history reserves few empty slots.
 
 `Grid::freeze_view` captures just the rows in one viewport, including any
 visible history. It shares the rows with the grid, not the whole scrollback.
 Writing a shared row detaches it from the view. A height-only resize keeps
-unchanged rows shared. Optional compaction skips pinned rows and accounts for
+unchanged rows shared. A new width stamps every row, so rows a view holds are copied. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
 Before a display publication pins a primary-screen row, the grid can store
@@ -113,12 +114,12 @@ row's uniform blank end is remembered, the check reads the text and not the
 blank columns of a wide window.
 Raw viewport captures and search loans do not request it.
 
-Each viewport slot packs the displayed row's 46-bit content stamp and a dirty
+Each viewport slot packs the displayed row's 45-bit content stamp and a dirty
 bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
 
-Plain text on the bottom row of a screen with history is not written as cells first. That row starts
+Plain ASCII text on the bottom row of either screen is not written as cells first. That row starts
 as packed text in one buffer with room for a whole row, and becomes cells as soon as anything else
 reaches it: a style, a link, an edit of a wide character or a display view's own copy. History gets an
 exact copy of the text, stored and charged as packing the same cells would be, so how a program splits
@@ -129,7 +130,7 @@ packed like the others first, so a view pins no spare room and the budget counts
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
 
-- **Colored text.** Every character is ASCII in a style with codes, and at least one is not plain. Each
+- **Colored text.** Every cell has a code, and at least one is not plain ASCII. Each
   stored column is a two-byte code into tables of cells that all rows share. A fixed table holds the 256
   palette colors on the default background, and bold in the default color and the 16 ANSI colors. It is
   part of the program file, so no pane reserves memory for it. A second table takes in any other style
@@ -138,9 +139,15 @@ forms that applies:
   when it comes up more than 32 times within a batch of 1,024 stretches of text in styles without cells, and
   keeps them. The count is approximate, because styles can share a counter. A gradient has a new style at
   every step, so its styles hardly ever get that far. The table has
-  room for 415 styles, less than 1 MiB for the whole process, and is charged to no pane. In a colored log
-  nearly every pair of character and color is different, so a palette kept with the row would save
-  nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
+  room for 243 styles, about 0.5 MiB for the whole process, and is charged to no pane. A third table holds
+  characters outside ASCII, wide characters, and letters with at most 22 bytes of combining marks, in the
+  default style without a link. One gets a place when it comes up four times within a batch of 8,192 that have none, and
+  keeps it, so random output hardly ever gets any. There is room for 16,384, about 1.5 MiB if every one has
+  marks. A row with marks looks its characters up as it leaves the screen, and gives its boxes to the
+  letters to come. Text without marks is packed first and gets its codes in the pass over cold history,
+  because a lookup for each character would slow output down. In a colored log
+  nearly every pair of character and color is different, and in a Chinese text nearly every character, so
+  a palette kept with the row would save nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
 - **Packed text.** The row starts and ends in the default colors without
   attributes, and is mostly plain. Each stored column is one byte. A code below
   128 is that ASCII character; a higher code selects one of at most 64 other cells
@@ -215,15 +222,15 @@ The grid charges the directory, codes, dictionary and rare payloads once. On
 displacement that charge follows the row until its final view drops.
 
 `CSI 3 J` releases active primary history and excess history-container capacity
-without lowering either configured history limit. It resets the budget-check
+without lowering the configured history limit. It resets the budget-check
 cadence only for that explicit erasure; ordinary FIFO row reuse retains the
 512-scroll cadence. History keeps running totals of its rows' reserved, live and
 rare-attribute bytes, updated wherever a row enters, leaves or changes, so a
 budget check or a reported figure reads them instead of summing every history
 row; only the visible rows are walked. History-prefix removal updates exact eviction identity and
-prompt coordinates, including prompts stored with the saved primary. Shrinking
-columns repairs only a clipped wide lead at each new row edge, preserving
-compact runs and existing capacity hysteresis rather than flattening history.
+prompt coordinates, including prompts stored with the saved primary. A new
+width rebuilds only the rows whose line does not fit, one row at a time, and packs them again at
+once; the others keep their compact form and the existing capacity hysteresis, so history is never expanded.
 
 ### Ownership model
 
@@ -637,6 +644,11 @@ as needed and can drop them again. Every other buffer, including one whose font
 cannot be mapped, is heap memory and lands in `DIFFERENCE`. See
 [Rendering and Fonts](Rendering-and-Fonts).
 
+A font without placement rules for a combining mark has its marks placed by glyph size. Each open
+face keeps the sizes it measured, for at most 896 glyphs in about 25 KiB of heap, so the same text
+is placed again without reading the font file. A new text size or resolution drops them, a full
+table starts again, and a face that never places a mark this way keeps nothing.
+
 ### Graphics memory
 
 Graphics memory is reported two ways, and the two answer different questions.
@@ -678,9 +690,8 @@ history stays in the log.
 
 These are **requests**. The driver decides physical residency: it may pad,
 compress, defer the release of a dropped resource, or keep drawables in the
-compositor. The ledger does not count the legacy text and quad pipelines' instance
-buffers, which no renderer builds in production, the temporary buffers of a painted
-atlas upload, or the test-only frame readback buffer.
+compositor. The ledger does not count the temporary buffers of a painted
+atlas upload or the test-only frame readback buffer.
 
 **What Metal has allocated.** On macOS, the Memory Usage report shows
 `metal_current_allocated_bytes` when the app's shared wgpu device can report

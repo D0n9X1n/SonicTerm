@@ -124,17 +124,6 @@ fn first_enter_selects_nearest_match_to_cursor() {
     assert_eq!(search.requested_scroll_row, Some(20));
 }
 
-#[test]
-fn arrow_direction_selects_relative_to_cursor_when_unselected() {
-    let mut down = state_with_matches();
-    down.next_from(20, 8);
-    assert_eq!(down.current, Some(2));
-
-    let mut up = state_with_matches();
-    up.prev_from(20, 8);
-    assert_eq!(up.current, Some(0));
-}
-
 /// Viewport anchoring retains global indices and never queues a scroll while typing.
 #[test]
 fn viewport_anchor_uses_document_order_without_scrolling() {

@@ -107,8 +107,9 @@ family, weight, stretch and style. SonicTerm uses fallback fonts, so a running
 window does not prove that the requested face loaded. Check `[font].family` in
 `sonicterm.toml` and whether that font is available to SonicTerm; the diagnostic
 links to the English [Configuration](Configuration) page, which has a language
-switch. Synthesized bold/italic requests and fallback-only entries do not add
-missing-font errors.
+switch. A font listed in `[font].fallback` that is not installed, and an entry in
+`[font].features` that is not an OpenType feature, emit an error on the same target.
+Synthesized bold/italic requests and built-in fallbacks do not add missing-font errors.
 
 With the configured `warn`, `info` or `debug` filters, `config` errors reach
 stderr but not the log file or crash history. `RUST_LOG` replaces the configured
@@ -120,9 +121,8 @@ RUST_LOG=config=error,sonic_exit=warn,sonic=warn,sonicterm=warn,sonicterm_vt=war
 ```
 
 To preserve an existing custom filter, append `config=error` to its complete
-value instead. The configured `error` filter also admits these errors. Repeated
-errors can describe separate font resolutions; these errors have no deduplication
-policy.
+value instead. The configured `error` filter also admits these errors. The same
+error is reported once per process, however many windows and sizes resolve the font.
 
 A missing-glyph warning instead reports the number of unresolved codepoints and
 placeholder rendering without including the requested text. It recommends
@@ -168,7 +168,8 @@ retain the matching click identity and do not infer its CWD from another shell.
 The default `warn` level reports input that was refused, including terminal
 parser replies. The producer assigns `source`: `Keyboard`, `Paste`, `FileDrop`,
 `Ime`, `PointerButton`, `PointerMotion`, `Wheel`, `FocusReport`, `TerminalReply`,
-`ScriptDraft`, `Agent`, or `AgentRun`. Sources are never guessed from payload bytes.
+`ScriptDraft`, `Agent`, or `AgentRun`. `Ime` also covers a `send_text` key binding.
+Sources are never guessed from payload bytes.
 
 | Field | Meaning |
 | --- | --- |
@@ -251,6 +252,14 @@ latch; this avoids input-rate logs during tab activation or window drags.
 Attempts still run: only invalid sizes and successful duplicates are skipped by
 the IO boundary. The grid keeps the requested geometry. There is no rollback,
 retry timer, or failure heartbeat.
+
+## History memory diagnostics
+
+The first time a pane drops scrollback because its history needs more memory than it may hold,
+the `sonicterm_vt` target logs `scrollback is cut to fit its memory budget; a higher [terminal]
+scrollback keeps no more rows` at `warn`. `kept_rows` is the history depth at that moment and
+`dropped_rows` how many rows went. Later drops of the same pane are not logged; the `history` segment
+of the status line ([Configuration](Configuration)) shows them.
 
 ## Launch diagnostics
 
@@ -576,7 +585,7 @@ coalesced flushes.
 | `hover_cache_hits` | count | those lookups answered from the window's detection cache without running detection |
 | `hover_rows_read` | count | rows detection read, a repeated read of one row counting each time |
 | `path_probes_submitted` | count | openability probes hover submitted to the probe worker |
-| `quick_select_rows_scanned` | count | rows quick select scanned for URLs |
+| `quick_select_rows_scanned` | count | rows quick select scanned for URLs, paths and hashes |
 | `fg_worker_probe` | µs histogram | each batch's duration |
 
 These come from the `sonicterm-fg-probe` worker thread; the event-loop thread never
@@ -633,7 +642,7 @@ or whose worker finishes after it, still adds to it.
 | `media_decode_under_8ms` | count | attempts that took under 8 ms. The decode p95 is at least 8 ms exactly when this is less than `ceil(0.95 × media_decode_attempts)` |
 | `media_decoded`, `media_decode_failed`, `media_refused_after_decode` | count | each attempt's outcome: kept (or a query answered `OK`), not decodable, or decoded and then refused by the store |
 | `resize_hold` | µs histogram (`resize_hold_us` in perf results) | how long the event loop held a pane's parser lock to resize its grid, one sample per pane per resize |
-| `kitty_store_hold` | µs histogram (`kitty_store_hold_us` in perf results) | how long a worker held a pane's image store to apply one kitty command and trim, one sample per kitty transmit, place or delete |
+| `kitty_store_hold` | µs histogram (`kitty_store_hold_us` in perf results) | how long a worker held a pane's image store to apply one kitty command and trim, one sample per kitty transmit, place, or delete by id or number |
 
 No identity holds between `flushes`, `flushes_untargeted`, `flushes_coalesced`,
 and the `flush_to_redraw` count. A pane that closes drops its pending timestamp,

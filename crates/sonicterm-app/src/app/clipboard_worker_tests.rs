@@ -265,6 +265,7 @@ fn select_alt_row(app: &mut App, pane_id: u64) -> winit::window::WindowId {
         Selection {
             start: (0, 0),
             end: (0, 3),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: grid.content_seq(),

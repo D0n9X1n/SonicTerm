@@ -29,7 +29,7 @@ limits include:
 
 | Seam | Current limit |
 | --- | --- |
-| Grid storage | `MAX_GRID_CELLS = 1,048,576`; visible geometry is capped by `MAX_VISIBLE_GRID_CELLS = 524,288` |
+| Grid storage | bytes of `MAX_GRID_CELLS = 1,048,576` cells, and `MAX_SCROLLBACK_ROWS = 250,000`; visible geometry is capped by `MAX_VISIBLE_GRID_CELLS = 524,288` |
 | Hyperlink registry | `MAX_HYPERLINKS = 16,384`, `MAX_HYPERLINK_URI_BYTES = 8 KiB`, `MAX_HYPERLINK_CLIENT_ID_BYTES = 1 KiB`, `MAX_HYPERLINK_METADATA_BYTES = 8 MiB` |
 | VT media payload | `MAX_MEDIA_PAYLOAD_BYTES = 16 MiB` |
 | Process VT capture staging | `MAX_PROCESS_CAPTURE_STAGING_BYTES = 64 MiB`, with a `MIN_CAPTURE_STAGING_BYTES = 4 MiB` floor and `GUARANTEED_CONCURRENT_CAPTURES = 13` |
@@ -252,6 +252,13 @@ correctness, not only speed.
   surface for both atlas residency and emission. Visible UVs preserve the source
   transform; separate original tile bounds clamp GPU and CPU bilinear taps. Images
   retain fractional pixel coordinates without changing text glyph alignment.
+- Text that scrolls away within the piece of output it arrived in is not written to the screen.
+  Where rows leave for good (a scroll region, the alternate screen, no scrollback), only the
+  number of rows and the cursor's column are kept. Lines in the default style that scrollback
+  keeps are stored there at once, in the buffers of the rows they push out. The screen,
+  scrollback, prompts and scroll count end as if each character had been written; only the
+  change counters advance less. Styled or linked text, shell input, special character sets and a
+  pane whose output is being recorded take the ordinary path.
 - Changes to terminal cells mark affected rows in the same frame. This includes
   scrolling, reverse index, line insertion/deletion, erase, resize, and
   wide-cell repair.
@@ -527,10 +534,10 @@ Each exit reports a typed `PresentOutcome`, listed under Presentation outcomes i
 Grid geometry accounts for retained row allocations, not only visible
 `cols × rows`. A material column shrink compacts rows. Adjacent resize changes
 keep reusable capacity to avoid repeated allocation. Reducing the scrollback
-limit releases excess `VecDeque` capacity. Column shrink checks only each new
-right edge for a clipped `WIDE` lead and replaces it with the resize fill;
-complete pairs and compact storage survive. The same `Line` operation covers
-visible, history, and saved-primary rows without reflow or later resurrection.
+limit releases excess `VecDeque` capacity. A new width wraps the primary screen's
+lines again, history included. Rows whose line fits both widths keep their storage; the
+others are rebuilt one row at a time and packed at once. The alternate screen is clipped: each
+row's new right edge is checked for a clipped `WIDE` lead, which becomes the resize fill.
 
 Clipboard serialization keeps isolated or incomplete right-edge box drawing.
 It removes only a coherent multi-row side that ends in a lower-right frame
@@ -985,7 +992,7 @@ executable paths fall through the ranked candidates. Linux and Windows keep
 their own existing probe behavior.
 
 PTY resize is fallible and its cache is success-only. The callback holds the
-native call and the last applied `(cols, rows)` behind one lock, so native
+native call and the last applied size, in cells and pixels, behind one lock, so native
 resizes are serialized and the cache records the last successful native call. A
 zero axis is refused as an `InvalidInput` error before the native call and
 before the cache changes; a request equal to the last *applied* size is skipped;
@@ -995,9 +1002,9 @@ and the last successful size stays cached. The first request always reaches the
 native call, because the cache starts empty rather than seeded from the spawn
 dimensions.
 
-The host first resizes the grid through `resize_terminal_grid` (`pane_refresh.rs`), which
-calls `Parser::resize_terminal` off Windows and `Parser::resize` on Windows; the first
-keeps a live prompt's cursor row on a rows shrink and otherwise is `Parser::resize`. Grid
+The host first resizes the grid through `Parser::resize_for`, which wraps lines again and
+keeps the newest rows ([Terminal IO and VT](Terminal-IO-and-VT)), and moves what the window
+holds by row and column with it (`resize_anchors.rs`). Grid
 bounds apply, and an effective row or
 column change clears parser-owned scrolling margins without homing the cursor.
 Duplicate-size relayouts preserve partial margins. The grid is never rolled back

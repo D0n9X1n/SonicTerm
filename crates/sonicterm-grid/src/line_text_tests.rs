@@ -118,16 +118,16 @@ fn a_flood_reuses_its_row_buffers() {
         assert!(grid.scrollback_iter().all(packed), "{text}");
         assert_eq!(
             grid.rows_iter().filter(|row| packed(row)).count(),
-            7,
-            "{text}: all but the blank"
+            8,
+            "{text}: the blank at the bottom waits for text too"
         );
     }
 }
 
-/// Only the bottom row of a screen with history becomes text: a full-screen program keeps the
-/// cells it edits in place.
+/// Only the bottom row becomes text, with history or without: a full-screen program keeps the cells
+/// of the rows it edits in place.
 #[test]
-fn only_a_row_about_to_scroll_into_history_is_text() {
+fn only_a_row_about_to_scroll_away_is_text() {
     let is_text = |history: usize, row: u16, col: u16| {
         let mut grid = Grid::new(40, 4);
         grid.set_scrollback_limit(history);
@@ -138,7 +138,8 @@ fn only_a_row_about_to_scroll_into_history_is_text() {
     assert!(is_text(100, 3, 0));
     assert!(!is_text(100, 2, 0), "a row above the bottom");
     assert!(!is_text(100, 3, 5), "a run that starts inside the row");
-    assert!(!is_text(0, 3, 0), "a screen without history");
+    assert!(is_text(0, 3, 0), "a screen without history");
+    assert!(!is_text(0, 1, 0), "a row above the bottom of one");
 }
 
 /// Styled text, a link, an edit inside the row and a colored erase each turn the row into cells
@@ -322,5 +323,42 @@ fn a_budget_gives_up_the_same_lines_however_output_is_split() {
             (grid.scrollback_len(), grid.budget_trimmed_rows())
         });
         assert_eq!(retained[0], retained[1], "{views:?} with {tail} more characters");
+    }
+}
+
+/// A full history evicts one row for each new one, so text of marked letters must not free every
+/// letter's box and allocate it again. The boxes of an evicted row are kept in every form it can
+/// have, and never more of them than one row needs.
+#[test]
+fn an_evicted_row_lends_the_boxes_of_its_marks() {
+    let letters = |count: usize| {
+        Line::from_flat({
+            let mut cells = vec![Cell::default(); 120];
+            for (index, cell) in cells[..count].iter_mut().enumerate() {
+                cell.ch = char::from(b'a' + index as u8 % 26);
+                cell.push_extra('\u{301}');
+            }
+            cells
+        })
+    };
+    for (count, compact, kept) in [
+        (40, true, 40), // packed as it left the screen
+        (80, true, 80), // trimmed: more letters than a palette holds
+        (119, false, 119),
+    ] {
+        let mut line = letters(count);
+        if compact {
+            line.compact_for_history(&mut None, &mut RowBuffers::default())
+                .expect("the row has blanks to give up");
+        }
+        let mut buffers = RowBuffers::default();
+        line.take_emptied(&mut buffers);
+        assert_eq!(buffers.marked.len(), kept);
+        letters(119).take_emptied(&mut buffers);
+        assert_eq!(buffers.marked.len(), MAX_MARKED_CELLS);
+        let mut cell = Cell::plain('x', Color::Default, Color::Default, CellFlags::empty());
+        assert!(buffers.append_mark(&mut cell, '\u{302}'));
+        assert_eq!((cell.ch, cell.extras()), ('x', Some("\u{302}")));
+        assert_eq!(buffers.marked.len(), MAX_MARKED_CELLS - 1);
     }
 }

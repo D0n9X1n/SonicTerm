@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use super::{
     count_comparison, line_storage::cell_fat_bytes, refill_prefix, same_as_fill, Cell, CellFlags,
-    Ejected, Line, LineStorage,
+    Ejected, Line, LineStorage, RowBuffers,
 };
 use crate::grid::MAX_GRID_AXIS;
 use sonicterm_types::cell::Color;
@@ -88,10 +88,16 @@ impl PackedRow {
         self.codes.shrink_to_fit();
     }
 
+    /// Whether a buffer for `capacity` codes can hold `stored` without much waste.
+    #[inline]
+    pub(super) fn fits(capacity: usize, stored: usize) -> bool {
+        const SPARE_CODES: usize = 64;
+        (stored..=stored * 2 + SPARE_CODES).contains(&capacity)
+    }
+
     /// An empty row in `spare`'s buffers when they fit `stored` codes without much waste, else in
     /// new ones. Returns whether it allocated.
-    fn reuse(spare: &mut Option<LineStorage>, stored: usize) -> (Box<Self>, bool) {
-        const SPARE_CODES: usize = 64;
+    pub(super) fn reuse(spare: &mut Option<LineStorage>, stored: usize) -> (Box<Self>, bool) {
         let mut row = match spare.take() {
             Some(LineStorage::Packed { row, .. }) => row,
             other => {
@@ -103,16 +109,31 @@ impl PackedRow {
             }
         };
         row.restart();
-        let fits = (stored..=stored * 2 + SPARE_CODES).contains(&row.codes.capacity());
+        let fits = Self::fits(row.codes.capacity(), stored);
         if !fits {
             row.codes = Vec::with_capacity(stored);
         }
         (row, !fits)
     }
 
+    /// What the row stores beside its codes: its header, and its own cells with what they own.
+    pub(super) fn palette_bytes(&self) -> usize {
+        size_of::<Self>() + self.cells.len() * size_of::<Cell>() + self.fat_bytes()
+    }
+
     pub(super) fn fat_bytes(&self) -> usize {
         debug_assert_eq!(self.fat as usize, self.cells.iter().map(cell_fat_bytes).sum::<usize>());
         self.fat as usize
+    }
+
+    /// Drop the palette, and keep the boxes its cells owned in `buffers`.
+    pub(super) fn empty_palette(&mut self, buffers: &mut RowBuffers) {
+        if self.fat == 0 {
+            // When: `fat` is zero, no cell has a box, and the row that takes the buffers empties them.
+            return;
+        }
+        buffers.empty(&mut self.cells);
+        self.fat = 0;
     }
 
     /// Read what the palette owns after a change to it.
@@ -477,6 +498,15 @@ impl Line {
         unsafe { refill_prefix(&mut released, stored) };
         *self.row.storage_mut() = LineStorage::Packed { row, len };
         released
+    }
+
+    /// Whether the cold pass may store the row in less: any form but codes that own no cell.
+    pub(crate) fn wants_cold_pass(&self) -> bool {
+        match self.row.storage() {
+            LineStorage::Packed { row, .. } => !row.cells.is_empty(),
+            LineStorage::Colored(_) => false,
+            _ => true,
+        }
     }
 
     /// Keep each row separately addressable. A rejected encoding has not moved any cells.

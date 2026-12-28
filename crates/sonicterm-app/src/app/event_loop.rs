@@ -155,7 +155,6 @@ impl App {
             UserEvent::LocalViewReleased { pane_id, ticket } => {
                 self.handle_local_view_released(pane_id, ticket);
             }
-            UserEvent::ClearShapeCache => self.handle_clear_shape_cache(),
             UserEvent::FontFallbackReady { window_id, notice_id } => {
                 self.handle_font_fallback_ready(window_id, notice_id);
             }
@@ -185,6 +184,9 @@ impl App {
             }
             UserEvent::DefaultHandlerDeadline { request } => {
                 self.handle_default_handler_deadline(request);
+            }
+            UserEvent::SystemAppearanceChanged(appearance) => {
+                self.follow_system_appearance(appearance);
             }
             UserEvent::UpdateCheckFinished { level, message } => {
                 self.show_notification_for_kind(self.frontmost_kind(), level, message);
@@ -339,13 +341,6 @@ impl App {
         );
     }
 
-    /// Drain a `UserEvent::ClearShapeCache`:
-    /// an async font fallback family just landed in
-    /// [`sonicterm_text::async_fallback::AsyncFallbackLoader`]. Clear every
-    /// live renderer's shape / row / line caches (bumping `style_rev`)
-    /// and request a redraw on every live window. The next frame
-    /// re-walks the fallback chain and the user's tofu cells flip to
-    /// real glyphs.
     /// Handle a fallback wake: the window's renderer acknowledges its own current notice and
     /// says whether that generation still needs applying. A closed window, a replaced notice or an
     /// applied generation does nothing.
@@ -369,17 +364,6 @@ impl App {
         if due {
             // The window's renderer has not applied this generation, so one frame must.
             self.request_owner_redraw(window_id, super::redraw::RedrawCause::Chrome);
-        }
-    }
-
-    pub(super) fn handle_clear_shape_cache(&mut self) {
-        // main window lives in `self.registry.windows` with `renderer=Some`,
-        // so a single iteration covers main + all torn-out children.
-        for child in self.registry.windows.values_mut() {
-            if let Some(renderer) = child.renderer.as_mut() {
-                renderer.clear_shape_cache();
-                child.request_window_redraw();
-            }
         }
     }
 
@@ -512,6 +496,8 @@ impl App {
         if let Some(hook) = self.on_resumed.take() {
             hook();
         }
+        // The first pane's program can ask for the theme's colors, so the theme is settled first.
+        self.start_following_system(event_loop.system_theme());
         // The control server starts before the first pane, so its shell gets `SONICTERM_CONTROL`.
         self.reconcile_mcp();
         if self.services.runtime_smoke.is_none() {
@@ -600,7 +586,7 @@ impl App {
             event_loop,
             &self.theme,
             sonicterm_gpu::core::RendererSettings {
-                font_family: &self.config.font.family,
+                font_family: crate::app::live_font::font_choice(&self.config.font),
                 font_dirs: &self.fonts.font_dirs,
                 font_size: self.config.font.size,
                 line_height_mult: self.config.font.line_height,
@@ -746,7 +732,6 @@ impl App {
         self.registry.main_window_id = Some(main_id);
         let checks_started = std::time::Instant::now();
         self.record_startup_load_errors();
-        self.show_mcp_read_notice_if_due();
         self.note_startup(checks_started, |spans| &mut spans.load_checks_ns);
         // Both pacing clocks start at one instant, so neither paces a new window differently.
         let created_at = std::time::Instant::now();
@@ -805,6 +790,7 @@ impl App {
             sel_status: Default::default(),
             ime_discarded_at: None,
             alert_settings: None,
+            attention_asked: false,
             hover_detection: super::path_target::HoverDetectionCache::default(),
             notification: None,
             hidden: false,
@@ -832,6 +818,10 @@ impl App {
         let spawn_started = std::time::Instant::now();
         self.seed_initial_tabs();
         self.note_startup(spawn_started, |spans| &mut spans.pane_spawn_ns);
+        // A notification lives in its window, so both wait until the window is registered; a file
+        // that did not load matters more, so it is shown last.
+        self.show_mcp_read_notice_if_due();
+        self.show_load_problems();
         // The first tab now names the window, before it is shown or a smoke reads it back.
         let _ = self.sync_native_title(main_id, Instant::now(), true);
         if self.services.runtime_smoke.is_some()

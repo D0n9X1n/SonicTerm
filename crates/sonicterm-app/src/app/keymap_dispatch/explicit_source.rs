@@ -38,11 +38,17 @@ impl App {
             // When: source_window_id is a report window and the gate closed, consumed or redirected the action.
             return handled;
         }
+        if self.ask_before_close_action(action, Some(source_window_id)) {
+            // When: `ask_before_close_action` opened its page, only the answer there closes anything.
+            return true;
+        }
         match action {
             Action::CopyToClipboard => self.copy_selection_for_kind(source_kind),
             Action::EnterCopyMode => self.enter_copy_mode_for_kind(source_kind),
             Action::EnterQuickSelect => self.enter_quick_select_for_kind(source_kind),
             Action::PasteFromClipboard => self.paste_clipboard_for_kind(source_kind),
+            Action::SendText(text) => self.send_text_for_kind(source_kind, &text.0),
+            Action::ClearScrollback => self.clear_scrollback_for_kind(source_kind),
             Action::ReloadConfig => self.force_reload_config(),
             Action::SaveCurrentSettings => self.save_current_settings_for_kind(source_kind),
             Action::NewTab => {

@@ -107,6 +107,11 @@ impl App {
             self.handle_window_occlusion(win_id, *occluded);
             return;
         }
+        if let WindowEvent::ThemeChanged(theme) = &event {
+            // When: `ThemeChanged` arrives, the first window to report it switches every window.
+            self.follow_system_appearance(super::system_appearance::appearance_of(*theme));
+            return;
+        }
         // Main and child windows share one refresh, before the child dispatch below.
         self.refresh_monitor_for_event(win_id, &event);
         let mut pending_input = None;
@@ -252,20 +257,7 @@ impl App {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => {
-                // If child windows still own tabs, hide the main
-                // window instead of exiting the app — the children
-                // are independent live terminals and must keep
-                // running. When no child remains, closing the main
-                // leaves no active terminal window, so quit.
-                if self.child_window_count() == 0 {
-                    self.hide_main_window();
-                    event_loop.expect("native close event").exit();
-                } else {
-                    // When: child_window_count remains nonzero, hide main while child terminals stay live.
-                    self.hide_main_window();
-                }
-            }
+            WindowEvent::CloseRequested => self.request_window_close(win_id),
 
             WindowEvent::RedrawRequested => {
                 self.handle_main_redraw_requested(event_loop.expect("native redraw"), win_id)
@@ -309,9 +301,9 @@ impl App {
                         ],
                     )
                 });
-                if let (Some(((cell_w, cell_h), inset)), Some(panes)) = (metrics, self.main_panes())
+                if let (Some(((cell_w, cell_h), inset)), Some(window)) = (metrics, self.main_mut())
                 {
-                    crate::app::resize_panes_to_rects(panes, &rects, cell_w, cell_h, inset);
+                    crate::app::resize_panes_to_rects(window, &rects, cell_w, cell_h, inset);
                 }
                 super::mcp::resize::applied(self, win_id, size);
                 // Cell geometry changed — force the next render to

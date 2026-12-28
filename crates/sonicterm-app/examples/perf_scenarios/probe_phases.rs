@@ -549,7 +549,7 @@ impl Probe {
                 let seconds = seen.saturating_duration_since(go_at).as_secs_f64();
                 self.throughput = Some(Throughput { bytes, seconds });
             }
-            // A flood asking for more history than the cell budget holds records the depth kept.
+            // A flood asking for a deep history records the depth kept, which the memory budget may cut.
             if self.plan.scrollback_rows > 1_000 && self.scrollback_rows_retained.is_none() {
                 self.scrollback_rows_retained =
                     self.sentinel_roles.first().and_then(|role| self.retained_history(*role));

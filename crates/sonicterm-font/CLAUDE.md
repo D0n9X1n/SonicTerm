@@ -14,10 +14,11 @@ keys. New font behavior should land here instead of depending on
 - `rasterizer/` - FreeType, HarfBuzz, and COLR raster support.
 - `parser.rs`, `rangeset.rs`, `units.rs`, `color.rs` - shared font helpers.
 - `loaded_font.rs` - loaded-face shaping, fallback adoption and rasterizer lookup;
-  `font_resolution.rs` resolves configured chains and entity/style/size faces.
+  `font_resolution.rs` resolves configured chains and style/size faces.
 - `fcwrap.rs`, `ftwrap.rs`, `hbwrap.rs` - FFI-safe wrappers. FreeType face names,
   metrics and library/stream operations live in private `ftwrap_names.rs`,
-  `ftwrap_metrics.rs` and `ftwrap_library.rs`; `hbwrap_paint.rs` owns paint callbacks.
+  `ftwrap_metrics.rs` and `ftwrap_library.rs`; `hbwrap_paint.rs` owns paint callbacks and
+  `hbwrap_extents.rs` the bounded glyph sizes `Font::shape` places marks by.
 - `rasterizer/freetype_surface.rs` - COLR recording bounds, clip boxes and Cairo replay.
 - `font_bytes.rs` - one shared, immutable buffer per generation of an on-disk font whose face
   lists `SVG `, `COLR` or `hvgl`; its FreeType memory streams and HarfBuzz blobs hold it.

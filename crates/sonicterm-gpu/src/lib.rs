@@ -3,16 +3,15 @@
 //! This crate owns the wgpu-touching primitives that the terminal renderer
 //! composes per frame:
 //!
-//!   * [`quad`] — the WGSL quad pipeline + `QuadInstance` (cursor, selection,
+//!   * [`quad`] — `QuadInstance` and its color helpers (cursor, selection,
 //!     rounded-rect chrome, panel backgrounds, underlines).
 //!   * [`wezterm_pipeline`] — the production presentation pipeline that consumes
 //!     `sonicterm_text::GlyphInstance` and preserves atlas coverage modes.
-//!   * [`text_pipeline`] — a legacy alpha-only compatibility pipeline.
 //!   * [`atlas_upload`] — wgpu-side wrapper around `sonicterm_text::glyph_atlas`
 //!     that owns the texture/view/sampler/bind-group and syncs dirty tiles.
 //!   * [`chrome_text`] — WezTerm-driven helper that batches chrome strings
 //!     (tab titles, palette, search bar, IME, drag chip) into the shared
-//!     atlas and text pipeline.
+//!     atlas and presentation pipeline.
 //!
 //! [`core::GpuRenderer`] owns frame assembly and dispatches its private GPU or Windows GDI presenter.
 //!
@@ -50,7 +49,7 @@ pub mod field_geometry;
 /// Requested GPU bytes per renderer, by resource class: requests, not driver residency.
 pub mod graphics_ledger;
 mod mapped_upload;
-/// Quad pipeline (`QuadInstance` + WGSL): cursor blocks, selection tint,
+/// `QuadInstance` and its color helpers: cursor blocks, selection tint,
 /// rounded chrome, underlines, focus borders.
 pub mod quad;
 /// Pure recovery coordinator for the shared GPU device: when to rebuild a lost
@@ -63,8 +62,6 @@ pub(crate) mod software_frame;
 #[cfg(target_os = "windows")]
 pub(crate) mod software_windows;
 pub mod status_strip;
-/// Legacy alpha-only text pipeline retained for source compatibility.
-pub mod text_pipeline;
 /// WezTerm-style final presentation pipeline. This is the single wgpu draw
 /// path for atlas glyphs and colored geometry.
 pub mod wezterm_pipeline;

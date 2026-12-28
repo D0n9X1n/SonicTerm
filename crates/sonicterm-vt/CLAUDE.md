@@ -7,8 +7,12 @@ grid through the terminal model.
 
 ## Key files
 - `vt.rs` - parser, control sequence handling, terminal state mutation.
+- `vt_charset.rs`, `vt_cursor_modes.rs`, `vt_queries.rs` - G0/G1 and line drawing; origin mode, tab-stop
+  clearing and DECSTR; DECRQSS and the fixed XTGETTCAP table.
 - `vt/staging.rs` - media-capture staging pools (`CaptureStagingPool`) and
   per-capture reservations.
+- `vt_media.rs` - media events and `ImageErase`: the cells an ED, RIS or kitty delete-all cleared,
+  sent to the host once and only in a pane that has received an image. The host owns the images.
 - `vt_kitty_clipboard.rs` - OSC 5522 metadata grammar (strict Base64 fields, Ghostty's bounds,
   sanitized ids, overflow classification from complete metadata only), status replies, and the
   raw collector that holds one whole `5522;` packet (1 MiB wire cap) until BEL/ST, queues a valid
@@ -24,13 +28,16 @@ cargo test -p sonicterm-vt
 ## Guardrails
 - Preserve the whole-unit paths in `Parser::consume_ground` when changing parser hot loops. From
   ground state it takes printable runs, valid UTF-8 text, BS to CR and whole CSI sequences (at most
-  64 bytes, all of them in the chunk) without the per-byte path; plain digit-and-semicolon SGR skips
-  `vte` too. A CSI other than a plain SGR ends the span, so its reply is delivered before later
-  bytes. Everything else, and any unit the chunk's end cuts, goes through `feed_vte_byte`.
+  64 bytes, all of them in the chunk) without the per-byte path; a plain SGR and the functions of
+  `Performer::edit_screen` skip `vte` too. Any other CSI ends the span, so its reply is delivered before
+  later bytes. `Parser::consume_body` takes the inside of an open OSC, APC or Sixel string in slices.
+  Everything else, and any unit the chunk's end cuts, goes through `feed_vte_byte`.
 - Where a stream is cut never shows: a whole-unit path must leave exactly what the per-byte path
   leaves (cells, REP's character, pending wrap, tap, change counters, `fast_path_ready`). It must not
   run while `vte` holds a partial character, and it must look ahead a bounded distance, so parsing
   stays linear. `vt_stream_chunks_tests.rs` compares both; add new sequences to its lists.
+- An active graphics set and insert mode print one character at a time through `print_graphic`. Both bulk
+  writers must test for them, and must stay in use while neither is active.
 - Do not flatten styled rows in ways that lose per-cell foreground,
   background, inverse, underline, or hyperlink data.
 - Parser changes affect rendering and input semantics; add targeted tests

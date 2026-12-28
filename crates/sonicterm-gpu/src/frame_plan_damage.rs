@@ -214,6 +214,8 @@ fn visit_changed_selection_slots(
                     (0.0, 0.0),
                     (1.0, 1.0),
                     &[],
+                    // Damage is whole rows, and a row whose wide characters change is dirty itself.
+                    |_, first, last| (first, last),
                 )
             })
             .into_iter()

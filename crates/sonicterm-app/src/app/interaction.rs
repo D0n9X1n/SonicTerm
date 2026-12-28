@@ -18,6 +18,8 @@ pub(in crate::app) struct InteractionState {
     pub(in crate::app) window_rename_target: Option<sonicterm_types::WindowKey>,
     /// The disconnect the Agents confirm page shows, until Apply or Cancel closes it.
     pub(in crate::app) agent_disconnect: Option<overlays::AgentDisconnect>,
+    /// The close the open confirm page asks about, until its answer; any other page voids it.
+    pub(in crate::app) pending_close: Option<super::close_confirm::PendingClose>,
     /// Tab captured when a rename or color editor opened; submit edits only that live tab.
     pub(in crate::app) tab_edit_target: Option<overlays::TabEditTarget>,
     /// The client window the pointer is over (its last enter or move, until it leaves that window);
@@ -27,6 +29,8 @@ pub(in crate::app) struct InteractionState {
     pub(in crate::app) wheel: super::wheel_plan::WheelMotion,
     /// A terminal gesture supplied by an agent cannot activate a host link or path.
     pub(in crate::app) synthesizing_pointer: bool,
+    /// A selection to copy once its parser is free; a newer copy of the user's replaces it.
+    pub(in crate::app) select_copy: Option<super::selection_clipboard::SelectCopy>,
     /// One modal press retains its source and target until release or an intervening input change.
     pub(in crate::app) palette_pointer_capture: Option<overlays::PalettePointerCapture>,
     /// Left-button gesture inside a palette or search query, bound to its source window and field.

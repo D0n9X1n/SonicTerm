@@ -93,6 +93,21 @@ fn selection_is_counted_once_per_identity() {
     assert!(status.counted.is_none(), "a selection of another pane is not this grid's");
 }
 
+/// A block counts its own columns, and is a different selection from the text between the same
+/// two corners.
+#[test]
+fn a_block_selection_is_counted_by_its_columns() {
+    let grid = three_rows();
+    let block =
+        Selection::block((0, 0), (1, 1)).with_content_state(7, grid.content_seq(), false, 0);
+    let mut status = SelStatus::default();
+    assert_eq!(refresh_sel_status(&mut status, Some(&block), None, 7, &grid), Some(4));
+    let extent = status.counted.unwrap().1;
+    assert_eq!((extent.lines, extent.chars), (2, 5), "`ab\\nde`");
+    let text = Selection { block: false, ..block };
+    assert!(refresh_sel_status(&mut status, Some(&text), None, 7, &grid).is_some(), "recounted");
+}
+
 /// Copy mode's range has no content check of its own, so rewriting a row inside a stationary
 /// range changes its stamp and recounts it.
 #[test]

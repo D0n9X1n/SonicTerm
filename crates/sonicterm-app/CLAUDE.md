@@ -61,6 +61,9 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/child_window_pointer.rs` - child pointer chrome, hover, selection, left-button and wheel routing.
 - `src/app/child_tabs.rs` - child tab and pane operations and child PTY/VT wiring.
 - `src/app/config_apply.rs` - explicit reload of `~/.sonicterm/sonicterm.toml`.
+- `src/app/load_problems.rs` - the notification for config, theme and keymap files that did not load.
+- `src/app/system_appearance.rs`, `system_appearance_linux.rs` - the theme of a light and dark `theme` pair:
+  winit's `ThemeChanged` on macOS and Windows, the settings portal on Linux.
 - `src/app/tab_icon_reload.rs` - publishes icon overrides and refreshes generated terminal-tab labels without changing raw/report titles or activation.
 - `src/app/live_font.rs` - live font size and family changes in every window and the
   `LiveFontRequest` each renderer receives.
@@ -92,7 +95,14 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/frame_projection.rs` - draw-time media, scrollbar geometry and the shared snapshot lend.
 - `src/app/viewport_anchor.rs` - scrolled-back viewport anchor rebased across history eviction.
 - `src/app/selection_gesture.rs` - local selection gestures bound to their press pane and anchor, click counting, and
-  the pointer-gesture types.
+  the pointer-gesture types. Shift extends the selection from its own anchor, Alt selects a block.
+- `src/app/selection_drag.rs` - the drag both window roles share, and its scroll past the pane's edge. The step is a
+  deadline inside the gesture's anchor, so whatever drops the gesture drops the wake; never keep it elsewhere.
+- `src/app/selection_clipboard.rs` - `copy_on_select` and the Linux middle-button paste of the primary selection.
+  The release only tries the parser; a busy one is tried again at `DueCause::SelectionCopy`, for the same pane and epoch.
+- `src/app/close_confirm.rs` - the `confirm_close` question before the user's own closes and Quit. New ways for the
+  user to close something call `ask_before_close`; an exited pane and an agent's `close_pane` never do.
+  Only evidence of an idle interactive shell suppresses it (`PaneState::interactive_shell`, `interactive_shell.rs`).
 - `src/shell.rs` - shared shell runner with thin macOS, Windows, and Linux builders.
 - `src/launch_cli.rs` - the frozen launcher grammar (`-e`/`--command`/`--`, `-T`, `--dir=`,
   `--hold`, `--open-script`) shared by the Linux, macOS and

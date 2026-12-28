@@ -1,5 +1,10 @@
 use super::*;
 
+/// The value of each parameter, without what a colon ties to it.
+fn first_values(params: &Params) -> impl Iterator<Item = u16> + '_ {
+    params.iter().map(|values| values.first().copied().unwrap_or(0))
+}
+
 impl Perform for Performer {
     fn print(&mut self, character: char) {
         self.print_graphic(character);
@@ -21,6 +26,7 @@ impl Perform for Performer {
                 self.advance_hard_line(self.erase_fill_cell(), self.newline_mode);
             }
             0x0D => self.grid.carriage_return(),
+            0x0E | 0x0F => self.charsets.shift(byte == 0x0E),
             _ => {
                 // When: byte is an unhandled C0 control, leave cells unchanged while keeping the parser outside ground.
             }
@@ -57,12 +63,12 @@ impl Perform for Performer {
             match action {
                 'h' => {
                     // When: action requests DECSET, apply private modes and finish this CSI before normal dispatch.
-                    self.handle_dec_private_mode(params, true);
+                    self.handle_dec_private_mode(first_values(params), true);
                     return;
                 }
                 'l' => {
                     // When: action requests DECRST, clear private modes and finish this CSI before normal dispatch.
-                    self.handle_dec_private_mode(params, false);
+                    self.handle_dec_private_mode(first_values(params), false);
                     return;
                 }
                 'u' => {
@@ -189,215 +195,70 @@ impl Perform for Performer {
             }
             return;
         }
+        if inter == b"$" && action == 'p' {
+            // When: inter is `$` for DECRQM, one ANSI mode is answered; several stay silent.
+            let mut modes = params.iter();
+            if let (Some([mode]), None) = (modes.next(), modes.next()) {
+                let state = self.ansi_mode_state(*mode);
+                self.reply(format!("\x1b[{mode};{state}$y").as_bytes());
+            }
+            return;
+        }
+        if inter == b"!" && action == 'p' {
+            // When: inter is `!` for DECSTR, the soft reset is the whole sequence.
+            self.soft_reset();
+            return;
+        }
         if !inter.is_empty() {
             // When: inter still holds bytes, they name a function this terminal lacks. The plain
             // action with the same final byte is a different function, so nothing runs.
+            return;
+        }
+        if self.edit_screen(action, first_param(), second_param()) {
+            // When: edit_screen knows the action, it is done.
             return;
         }
         match action {
             'h' | 'l' => {
                 let set = action == 'h';
                 for slice in params.iter() {
-                    if slice.first().copied().unwrap_or(0) == 20 {
-                        self.newline_mode = set;
+                    match slice.first() {
+                        Some(4) => self.grid.set_insert_mode(set),
+                        Some(20) => self.newline_mode = set,
+                        _ => {
+                            // When: slice names an ANSI mode this terminal lacks, nothing changes.
+                        }
                     }
                 }
             }
-            'A' => {
-                let row = self.row_above(first_param().max(1));
-                let col = self.grid.cursor.col;
-                self.grid.goto(row, col);
-            }
-            'B' => {
-                let row = self.row_below(first_param().max(1));
-                let col = self.grid.cursor.col;
-                self.grid.goto(row, col);
-            }
-            'C' => {
-                let count = first_param().max(1);
-                let row = self.grid.cursor.row;
-                let last_col = self.grid.cols.saturating_sub(1);
-                let col = self.grid.cursor.col.saturating_add(count).min(last_col);
-                self.grid.goto(row, col);
-            }
-            'D' => {
-                let count = first_param().max(1);
-                let row = self.grid.cursor.row;
-                let col = self.grid.physical_cursor_col().saturating_sub(count);
-                self.grid.goto(row, col);
-            }
-            'E' => {
-                let row = self.row_below(first_param().max(1));
-                self.grid.goto(row, 0);
-            }
-            'F' => {
-                let row = self.row_above(first_param().max(1));
-                self.grid.goto(row, 0);
-            }
-            'H' | 'f' => {
-                let row = first_param().saturating_sub(1);
-                let col = second_param().saturating_sub(1);
-                self.grid.goto(row, col);
-            }
-            'J' => {
-                let mode = first_param();
-                let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
-                let (rows, cols) = (self.grid.rows, self.grid.cols);
-                let is_alt = self.grid.is_alt();
-                // Called only inside the log macro, so a disabled log builds no text.
-                let will_blank = || match mode {
-                    0 => format!(
-                        "rows ({cursor_row},{cursor_col})..({cursor_row},{}) + ({},0)..({},{})",
-                        cols.saturating_sub(1),
-                        cursor_row + 1,
-                        rows.saturating_sub(1),
-                        cols.saturating_sub(1)
-                    ),
-                    1 => format!("(0,0)..({cursor_row},{cursor_col}) inclusive"),
-                    2 => "entire screen".to_string(),
-                    3 if is_alt => "<alternate screen, no-op>".to_string(),
-                    3 => "saved history only".to_string(),
-                    _ => "<unknown mode, no-op>".to_string(),
-                };
-                tracing::debug!(
-                    target: "sonicterm_vt::erase",
-                    "CSI {mode}J: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={}",
-                    will_blank()
-                );
-                match mode {
-                    0 => self.grid.erase_below_with(self.erase_fill_cell()),
-                    1 => self.grid.erase_above_with(self.erase_fill_cell()),
-                    2 => self.grid.erase_screen_with(self.erase_fill_cell()),
-                    3 => self.grid.clear_scrollback(),
-                    _ => {
-                        // When: mode is not a defined ED operation, preserve every cell instead of erasing an unintended region.
-                    }
-                }
-            }
-            'K' => {
-                let mode = first_param();
-                let (cursor_row, cursor_col) = (self.grid.cursor.row, self.grid.cursor.col);
-                let (rows, cols) = (self.grid.rows, self.grid.cols);
-                // Called only inside the log macro, so a disabled log builds no text.
-                let will_blank = || match mode {
-                    0 => format!(
-                        "cells ({cursor_row},{cursor_col})..({cursor_row},{})",
-                        cols.saturating_sub(1)
-                    ),
-                    1 => format!("cells ({cursor_row},0)..({cursor_row},{cursor_col}) inclusive"),
-                    2 => {
-                        format!("cells ({cursor_row},0)..({cursor_row},{})", cols.saturating_sub(1))
-                    }
-                    _ => "<unknown mode, no-op>".to_string(),
-                };
-                tracing::debug!(
-                    target: "sonicterm_vt::erase",
-                    "CSI {mode}K: cursor=({cursor_row},{cursor_col}), grid_size=({rows},{cols}), will_blank={}",
-                    will_blank()
-                );
-                match mode {
-                    0 => self.grid.erase_line_to_end_with(self.erase_fill_cell()),
-                    1 => self.grid.erase_line_to_start_with(self.erase_fill_cell()),
-                    2 => self.grid.erase_line_with(self.erase_fill_cell()),
-                    _ => {
-                        // When: mode is not a defined EL operation, preserve the row instead of blanking cells the sender did not select.
-                    }
-                }
-            }
-            'L' => {
-                // CSI Ps L — IL (Insert Line). Insert `count` blank lines at the
-                // cursor row, pushing the rest of the scroll region down.
-                // ECMA-48: no-op when cursor is outside the active region.
-                // xterm behaviour: cursor moves to column 0.
-                let count = first_param().max(1);
-                let (top, bot) = self.effective_scroll_region();
-                let cur = self.grid.cursor.row;
-                if cur >= top && cur <= bot {
-                    self.grid.scroll_region_down_with(cur, bot, count, self.erase_fill_cell());
-                    self.grid.cursor.col = 0;
-                }
-            }
-            'M' => {
-                // CSI Ps M — DL (Delete Line). Delete `count` lines starting at
-                // the cursor row, pulling the region below up. Cursor->col 0.
-                let count = first_param().max(1);
-                let (top, bot) = self.effective_scroll_region();
-                let cur = self.grid.cursor.row;
-                if cur >= top && cur <= bot {
-                    self.grid.scroll_region_up_with(cur, bot, count, self.erase_fill_cell());
-                    self.grid.cursor.col = 0;
-                }
-            }
+            'I' => self.grid.tab_forward(first_param()),
+            'Z' => self.grid.tab_back(first_param()),
+            'g' => self.clear_tab_stops(first_param()),
+            // SCOSC and SCORC. A `CSI u` with a prefix is the kitty keyboard protocol, handled above.
+            's' => self.save_cursor(),
+            'u' => self.restore_cursor(),
             'm' => self.apply_sgr(params.iter()),
-            '@' => {
-                // ICH — Insert `count` blank cells at the cursor on the current
-                // row, shifting trailing cells right and dropping overflow.
-                let count = first_param().max(1) as usize;
-                let cur = self.grid.settle_cursor();
-                self.grid.insert_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
-            }
-            'P' => {
-                // DCH — Delete `count` cells at the cursor, shifting trailing
-                // cells left and filling the right edge with blanks.
-                let count = first_param().max(1) as usize;
-                let cur = self.grid.settle_cursor();
-                self.grid.delete_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
-            }
-            'X' => {
-                // ECH — Erase `count` cells starting at the cursor's cell with the
-                // current SGR blank cell. The cursor stays on that cell. neo-tree's
-                // per-row tail-clear pattern depends on this.
-                let count = first_param().max(1) as usize;
-                let cur = self.grid.settle_cursor();
-                self.grid.erase_cells_with(cur.row, cur.col, count, self.erase_fill_cell());
-            }
-            'G' | '`' => {
-                // CHA (G) / HPA (`) — Cursor to column first_param() (1-based) on the
-                // current row.
-                let col_1 = first_param().max(1);
-                let row = self.grid.cursor.row;
-                self.grid.goto(row, col_1.saturating_sub(1));
-            }
-            'd' => {
-                // VPA — Cursor to row `first_param()` (1-based), column unchanged.
-                let row_1 = first_param().max(1);
-                let col = self.grid.cursor.col;
-                self.grid.goto(row_1.saturating_sub(1), col);
-            }
-            'b' => {
-                // REP — Repeat last printable character `count` times at cursor.
-                let count = first_param().max(1) as usize;
-                if let Some(character) = self.last_printed_char {
-                    for _ in 0..count {
-                        self.print_graphic(character);
-                    }
-                }
-            }
             'n' => {
                 // When: action requests DSR, answer only supported first_param() queries so no terminal status is fabricated.
                 match first_param() {
                     5 => self.reply(b"\x1b[0n"),
-                    6 => {
-                        let row = self.grid.cursor.row.saturating_add(1);
-                        let col = self.grid.physical_cursor_col().saturating_add(1);
-                        self.reply(format!("\x1b[{row};{col}R").as_bytes());
-                    }
+                    6 => self.report_cursor_position(),
                     _ => {}
                 }
             }
             't' => {
-                // Only the one-parameter cell-size request `CSI 16 t` is answered; no window is
-                // ever moved, resized or iconified.
+                // Only the one-parameter size requests are answered; no window is ever moved,
+                // resized or iconified.
                 let mut operations = params.iter();
-                if let (Some([16]), None) = (operations.next(), operations.next()) {
-                    self.report_cell_size();
+                if let (Some([operation]), None) = (operations.next(), operations.next()) {
+                    self.report_size(*operation);
                 }
             }
             'c' => {
-                // Primary DA — VT220 with 132-columns (62) + printer port (c).
+                // Primary DA — a VT220 (62) with Sixel graphics (4).
                 let parameter = first_param();
                 if parameter == 0 {
-                    self.reply(b"\x1b[?62;c");
+                    self.reply(b"\x1b[?62;4c");
                 }
             }
             'S' => {
@@ -420,7 +281,7 @@ impl Perform for Performer {
                 // An omitted or 0 margin is the screen edge and a bottom past the
                 // screen is its last row, so a program may send a large number for
                 // "to the end". A pair still not in order resets to the full screen.
-                // Cursor moves to home as per spec.
+                // Cursor moves to home, which is the new top margin in origin mode.
                 let rows = self.grid.rows;
                 let top_p = first_param();
                 let bot_p = second_param();
@@ -448,11 +309,12 @@ impl Perform for Performer {
                     self.scroll_bottom = None;
                     (0, last_row)
                 };
-                self.grid.goto(0, 0);
+                self.goto_addressed(0, 0);
                 tracing::debug!(
                     target: "sonicterm_vt::stbm",
-                    "CSI {top_p};{bot_p}r DECSTBM: parsed=({new_top},{new_bot}), applied=({applied_top},{applied_bot}), grid_rows={rows}, cursor {:?}→(0,0)",
-                    cur_before
+                    "CSI {top_p};{bot_p}r DECSTBM: parsed=({new_top},{new_bot}), applied=({applied_top},{applied_bot}), grid_rows={rows}, cursor {:?}→({},0)",
+                    cur_before,
+                    self.grid.cursor.row
                 );
             }
             _ => {
@@ -632,16 +494,9 @@ impl Perform for Performer {
         // Entering DCS passthrough — stay out of the fast-path until unhook.
         self.fast_path_ready = false;
         self.clear_decrqss();
-        if action == 'q' && intermediates == b"$" && !ignore {
-            // Classify status selectors independently of media capture.
-            let mut header = params.iter();
-            let default_params =
-                header.next().is_none_or(|value| value == [0]) && header.next().is_none();
-            self.decrqss = Some(if default_params {
-                DecrqssRequest::Empty
-            } else {
-                DecrqssRequest::Unsupported
-            });
+        if action == 'q' && !ignore {
+            // A status query is read independently of media capture.
+            self.begin_status_query(params, intermediates);
         }
         // `q` ends three unrelated DCS sequences, told apart only by their
         // intermediate byte:
@@ -672,13 +527,7 @@ impl Perform for Performer {
     }
     fn put(&mut self, byte: u8) {
         self.fast_path_ready = false;
-        if let Some(request) = self.decrqss.as_mut() {
-            // Only exactly one m selects the SGR response; other payloads stay unsupported.
-            *request = match (*request, byte) {
-                (DecrqssRequest::Empty, b'm') => DecrqssRequest::Sgr,
-                _ => DecrqssRequest::Unsupported,
-            };
-        }
+        self.put_status_query(byte);
         if let Some(capture) = self.dcs_capture.as_mut() {
             capture.append_byte(byte);
         }
@@ -695,9 +544,14 @@ impl Perform for Performer {
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
         self.fast_path_ready = false;
         self.reset_last_printed_char();
-        if ignore || !intermediates.is_empty() {
-            // When: ignore or intermediates name a function this terminal lacks, such as DECALN
-            // (`ESC # 8`) or a character set (`ESC ( B`), the plain final byte must not run.
+        if ignore {
+            // When: ignore marks a cut view of a longer sequence, nothing it asks for runs.
+            return;
+        }
+        if !intermediates.is_empty() {
+            // When: intermediates are present, the sequence designates a character set or is a
+            // function this terminal lacks, such as DECALN (`ESC # 8`), never the plain final byte.
+            self.charsets.designate(intermediates, byte);
             return;
         }
         match byte {
@@ -726,6 +580,7 @@ impl Perform for Performer {
             b'>' => {
                 self.app_keypad = false;
             }
+            b'H' => self.grid.set_tab_stop(true),
             b'D' => self.advance_hard_line(Cell::default(), false),
             b'M' => {
                 // RI — Reverse Index. Move cursor up; if at top
@@ -758,6 +613,21 @@ fn join_osc_params(params: &[&[u8]]) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[path = "vt_charset.rs"]
+mod vt_charset;
+pub(super) use vt_charset::Charsets;
+
+#[path = "vt_cursor_modes.rs"]
+mod vt_cursor_modes;
+
+#[path = "vt_queries.rs"]
+mod vt_queries;
+pub(super) use vt_queries::StatusQuery;
+
+#[cfg(test)]
+#[path = "vt_dispatch_attributes_tests.rs"]
+mod vt_dispatch_attributes_tests;
 
 #[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]

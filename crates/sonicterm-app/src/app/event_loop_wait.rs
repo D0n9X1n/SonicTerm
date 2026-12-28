@@ -382,6 +382,9 @@ impl App {
         if let Some(deadline) = self.quit_hold.deadline() {
             due.push(DueWork { owner: None, cause: DueCause::QuitHold, deadline });
         }
+        if let Some(deadline) = self.select_copy_deadline() {
+            due.push(DueWork { owner: None, cause: DueCause::SelectionCopy, deadline });
+        }
         #[cfg(windows)]
         if let Some(deadline) = self.services.foreground_schedule.next_deadline() {
             due.push(DueWork { owner: None, cause: DueCause::Foreground, deadline });
@@ -427,6 +430,9 @@ impl App {
                 window.notification.as_ref().and_then(|bubble| bubble.expires_at)
             {
                 due.push(DueWork { owner: Some(*id), cause: DueCause::Notification, deadline });
+            }
+            if let Some(deadline) = window.selection_scroll_deadline() {
+                due.push(DueWork { owner: Some(*id), cause: DueCause::SelectionScroll, deadline });
             }
             // Snap and Fade both settle until one idle deadline; this owner alone services it.
             if let Some(deadline) = super::super::scrollbar_visibility::next_idle_deadline(

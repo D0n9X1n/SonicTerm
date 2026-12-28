@@ -119,9 +119,12 @@ impl App {
                 pane.resolved_viewport(grid),
             ) as usize;
             let mut state = sonicterm_ui::copy_mode::CopyModeState::new_at((0, view_top));
-            // The scan stops at the 27th URL, so it reports the rows it actually read.
             let (quick_select, rows_visited) =
-                sonicterm_ui::copy_mode::QuickSelectState::scan_viewport(grid, view_top);
+                sonicterm_ui::copy_mode::QuickSelectState::scan_viewport(
+                    grid,
+                    view_top,
+                    sonicterm_cfg::url_scan::PathStyle::native(),
+                );
             state.quick_select = Some(quick_select);
             (state, rows_visited)
         };
@@ -135,6 +138,44 @@ impl App {
             window.request_window_redraw();
         }
     }
+
+    /// Drop the scrollback of the active pane in the window `kind` names, with the images in it. Its
+    /// screen stays, with every image that shows a row there, and a view scrolled into the dropped
+    /// rows returns to the live ones. The alternate screen keeps no scrollback, so there it does
+    /// nothing.
+    // Lock order: parser is released first, then inline_images, with inline_media_charge inside it.
+    pub(super) fn clear_scrollback_for_kind(&mut self, kind: FrontmostKind) {
+        let Some(pane_id) = self.active_pane_id_for_kind(kind) else {
+            // When: active_pane_id_for_kind is None, no pane has history to drop.
+            return;
+        };
+        let Some(pane) = self.registry.pane_mut(pane_id) else {
+            // When: pane_id closed, its history went with it.
+            return;
+        };
+        let parser = pane.parser.clone();
+        let mut parser = crate::app::frame_counters::lock_parser(&parser);
+        let erase = parser.clear_scrollback();
+        pane.reconcile_viewport(parser.grid());
+        drop(parser);
+        if let Some(erase) = erase {
+            let mut images = pane.inline_images.lock();
+            let mut removed =
+                super::media::erase_images(&mut images, &erase, super::media::anchor_of);
+            // The trim also returns the freed bytes to the pane's charge.
+            removed.extend(super::media::trim_inline_images_charged(
+                &mut images,
+                &pane.inline_media_charge,
+            ));
+            // The pixels are freed outside the lock, which a frame may be probing.
+            drop(images);
+            drop(removed);
+        }
+        pane.display_changed();
+        pane.adopt_display_view();
+        self.redraw_window_of_pane(pane_id);
+    }
+
     pub(super) fn scroll_to_prompt(&mut self, forward: bool) {
         let updated = {
             let Some(main) = self.main_mut() else {
@@ -261,10 +302,6 @@ impl App {
     }
 
     pub(super) fn drain_os_drag(&mut self) {
-        for payload in crate::os_drag_bridge::drain_tab_payloads() {
-            let idx = self.new_tab_from_payload(&payload);
-            tracing::info!(idx, "spawned tab from OS-drag payload");
-        }
         self.drain_pending_os_drag_payloads();
         let drops = crate::os_drag_bridge::drain_file_drops();
         if drops.is_empty() {
@@ -423,54 +460,11 @@ impl App {
                 id
             }
         };
-        let (text, clear_after_copy, copied_selection) = {
-            let Some(window) = self.registry.windows.get_mut(&window_id) else {
-                // When: windows no longer holds window_id; the window closed before
-                // the copy ran, so there is no selection left to read.
-                return;
-            };
-            let Some(pane_id) =
-                window.tab_states.get(window.tabs.active_index()).map(|state| state.active_pane)
-            else {
-                // When: tab_states has no entry at the active index; without a tab
-                // there is no active pane whose grid could supply the text.
-                return;
-            };
-            let Some(pane) = window.panes.get(&pane_id) else {
-                // When: panes no longer holds pane_id; the pane closed between the
-                // selection and the copy, so there is no grid to read text from.
-                return;
-            };
-            let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-            let grid = parser.grid();
-
-            // PTY output can arrive after the user selects text but before the
-            // queued redraw gets a turn. Validate here too so Cmd+C cannot copy
-            // replacement content during that window. This mutates only the
-            // normal window selection; copy-mode and search overlays are
-            // independent state.
-            if invalidate_selection_for_content(
-                &mut window.selection,
-                &mut window.select_anchor,
-                pane_id,
-                grid,
-            ) {
-                // When: invalidate_selection_for_content cleared the selection; the
-                // rows it covered no longer hold the text the user chose.
-                return;
-            }
-            let Some(selection) = window.selection else {
-                // When: window.selection is None; nothing is selected, so there is
-                // no text to place on the clipboard.
-                return;
-            };
-            if selection.is_empty() {
-                // When: selection is empty; a bare click leaves a zero-width range,
-                // and copying it would clear the clipboard.
-                return;
-            }
-            (selection.as_text(grid), selection.on_alt_screen, selection)
+        let Some((text, copied_selection)) = self.selected_text_in(window_id) else {
+            // When: `selected_text_in` finds no live selection, there is nothing to copy.
+            return;
         };
+        let clear_after_copy = copied_selection.on_alt_screen;
         let _ = self.copy_text_then(text, move |app, copied| {
             app.note_copy_result(window_id, copied);
             if !(copied && clear_after_copy) {
@@ -488,11 +482,49 @@ impl App {
             }
         });
     }
+
+    /// The text `window_id`'s selection covers in its active pane, and the selection; `None` with
+    /// no selection there, a bare click, or one whose rows no longer hold what the user chose.
+    pub(super) fn selected_text_in(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(String, sonicterm_ui::selection::Selection)> {
+        let window = self.registry.windows.get(&window_id)?;
+        let pane_id = window.tab_states.get(window.tabs.active_index())?.active_pane;
+        let parser = window.panes.get(&pane_id)?.parser.clone();
+        let parser = crate::app::frame_counters::lock_parser(&parser);
+        self.selected_text_under(window_id, pane_id, parser.grid())
+    }
+
+    /// [`Self::selected_text_in`] for `pane_id`, the active pane, whose locked `grid` the caller holds.
+    pub(super) fn selected_text_under(
+        &mut self,
+        window_id: WindowId,
+        pane_id: u64,
+        grid: &sonicterm_grid::grid::Grid,
+    ) -> Option<(String, sonicterm_ui::selection::Selection)> {
+        let window = self.registry.windows.get_mut(&window_id)?;
+        // PTY output can arrive after the user selects text but before the queued redraw gets a
+        // turn, so the selection is validated here too: a copy never takes replacement content.
+        // Only the normal window selection changes; copy mode and search own separate state.
+        if invalidate_selection_for_content(
+            &mut window.selection,
+            &mut window.select_anchor,
+            pane_id,
+            grid,
+        ) {
+            // When: invalidate_selection_for_content cleared the selection, its text is gone.
+            return None;
+        }
+        // A bare click leaves an empty range, and copying it would clear the clipboard.
+        let selection = window.selection.filter(|selection| !selection.is_empty())?;
+        Some((selection.as_text(grid), selection))
+    }
 }
 
 impl App {
     /// Encode each live admitted target, returning the attempted destination count and payload-free refusals.
-    fn paste_payload_to_destinations(
+    pub(super) fn paste_payload_to_destinations(
         &mut self,
         source_pane: u64,
         payload: &UserPayload,

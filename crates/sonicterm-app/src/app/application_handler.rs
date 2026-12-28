@@ -1,14 +1,30 @@
 //! Native ApplicationHandler callbacks and dispatch-scoped forwarding.
 
+use winit::event_loop::ControlFlow;
+
 use super::*;
+
+/// Whether the wait armed at the end of the last turn still holds at `now`: this turn brought no event,
+/// and no deadline passed. The system wakes an application for its own reasons too, as macOS does while it
+/// measures a launch, and such a turn has nothing to read, draw or arm again.
+pub(in crate::app) fn wait_stands(had_event: bool, armed: ControlFlow, now: Instant) -> bool {
+    !had_event
+        && match armed {
+            ControlFlow::Wait => true,
+            ControlFlow::WaitUntil(deadline) => now < deadline,
+            ControlFlow::Poll => false,
+        }
+}
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.turn_had_event = true;
         let _dispatch = self.frame_dispatch_scope();
         self.do_resumed(event_loop);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.turn_had_event = true;
         let _dispatch = self.frame_dispatch_scope();
         self.note_frame_user_wake();
         let started = self.frame_clock_start();
@@ -30,6 +46,7 @@ impl ApplicationHandler<UserEvent> for App {
             matches!(event, WindowEvent::RedrawRequested).then(invariants::projecting);
         let _dispatch = self.frame_dispatch_scope();
         let started = self.frame_clock_start();
+        self.turn_had_event = true;
         let drawing = matches!(event, WindowEvent::RedrawRequested);
         let redraw = started.is_some() && drawing;
         if redraw {
@@ -79,6 +96,13 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let had_event = std::mem::take(&mut self.turn_had_event)
+            || self.pending_exit
+            || !self.pending_caption_close.is_empty();
+        if wait_stands(had_event, event_loop.control_flow(), self.dispatch_now()) {
+            // When: wait_stands is true, nothing changed since the wait was armed.
+            return;
+        }
         let _dispatch = self.frame_dispatch_scope();
         let started = self.frame_clock_start();
         for window_id in std::mem::take(&mut self.pending_caption_close) {
@@ -94,6 +118,8 @@ impl ApplicationHandler<UserEvent> for App {
         // decided once and written only when it changed.
         self.sync_window_cursors();
         self.after_dispatch();
+        // An event this turn sent to itself was handled in it.
+        self.turn_had_event = false;
         self.note_frame_dispatch(frame_counters::DispatchKind::AboutToWait, started);
     }
 
@@ -108,3 +134,7 @@ impl ApplicationHandler<UserEvent> for App {
         sonicterm_logging::record_loop_exiting();
     }
 }
+
+#[cfg(test)]
+#[path = "application_handler_tests.rs"]
+mod application_handler_tests;

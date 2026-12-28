@@ -20,6 +20,7 @@ fn install_alt_selection(app: &mut App, window: WindowId, pane_id: u64, row: u64
         Selection {
             start: (row, 0),
             end: (row, 3),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: grid.content_seq(),
@@ -43,6 +44,7 @@ fn install_primary_selection(app: &mut App, window: WindowId, pane_id: u64, row:
     app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
         start: (row, 0),
         end: (row, 3),
+        block: false,
         anchored: true,
         pane_id: Some(pane_id),
         content_seq: seq,
@@ -353,6 +355,7 @@ fn main_and_child_continue_dragging_from_rebased_anchor_after_history_eviction()
             Selection {
                 start: (1, 0),
                 end: (1, 0),
+                block: false,
                 anchored: true,
                 pane_id: Some(pane_id),
                 content_seq: grid.content_seq(),
@@ -379,14 +382,6 @@ fn main_and_child_continue_dragging_from_rebased_anchor_after_history_eviction()
         assert!(!run_invalidation(&mut app, window, pane_id));
         let anchor = app.registry.windows.get(&window).unwrap().select_anchor;
         assert_eq!(anchor, (0, 0));
-        let continued = app
-            .registry
-            .windows
-            .get(&window)
-            .unwrap()
-            .cell_drag_selection(anchor, 0, 1)
-            .expect("continued drag selection");
-        assert_eq!(continued.normalized().0, (0, 0));
     }
 }
 
@@ -415,6 +410,7 @@ fn main_and_child_rebase_primary_selection_after_history_eviction() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (1, 0),
             end: (1, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
@@ -464,6 +460,7 @@ fn copy_before_redraw_uses_rebased_primary_text() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (1, 0),
             end: (1, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
@@ -504,6 +501,7 @@ fn copy_before_redraw_rejects_a_selected_primary_row_rewritten_then_scrolled() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (0, 0),
             end: (0, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
@@ -720,15 +718,18 @@ fn a_resize_records_its_parser_hold_only_with_counters() {
         });
         pane
     };
-    let panes: HashMap<u64, PaneState> = [(1, pane_with(true)), (2, pane_with(false))].into();
+    let (mut app, ..) = app_with_main_and_child();
+    let window = app.main_mut().unwrap();
+    window.panes.insert_for_test(1, pane_with(true));
+    window.panes.insert_for_test(2, pane_with(false));
     let rect = sonicterm_ui::pane::Rect::new(0.0, 0.0, 200.0, 100.0);
     for width_px in [200.0, 160.0] {
         let rects = [(1, sonicterm_ui::pane::Rect { w: width_px, ..rect }), (2, rect)];
-        resize_panes_to_rects(&panes, &rects, 10.0, 20.0, [0.0; 4]);
+        resize_panes_to_rects(window, &rects, 10.0, 20.0, [0.0; 4]);
     }
     // Two resizes of the counted pane; the uncounted pane shares the stats and adds nothing.
     assert_eq!(stats.resize_hold.snapshot().count(), 2);
-    assert_eq!(panes[&1].parser.lock().grid().cols, 16);
+    assert_eq!(window.panes[&1].parser.lock().grid().cols, 16);
 }
 
 use crate::app::{overlays::FieldImeAnchor, redraw::FrameSettlement, visible_frame::DisplayFrame};

@@ -6,6 +6,8 @@ use crate::app::pane_signal::InputFlush;
 use crate::app::redraw::redraw_dispatch_tests::{at_ms, paced_owners, test_base};
 use crate::app::redraw::{FrameSettlement, RedrawCause};
 use crate::app::window_state::window_redraw_requests;
+use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+use winit::event::Ime;
 
 /// The headless seeder changes the active tab directly. Give it the same display ownership
 /// and redraw target as a completed topology change before handing off the sole producer.
@@ -749,7 +751,7 @@ fn old_idle_wake_accepts_only_the_current_geometry_once() {
         let mut events = Vec::new();
         for cols in [60, 40] {
             handles.parser.lock().resize(cols, 12);
-            pane.resize_pty(pane_id, cols, 12);
+            pane.resize_pty(pane_id, cols, 12, (0, 0));
             assert!(!pane.adopt_display_view());
             assert!(!pane.publication.has_ready());
             if cols == 60 || coalesced {
@@ -913,7 +915,7 @@ fn changed_surface_during_sync_publishes_one_replacement_for_the_resize() {
         window.redraw.resize_pending = true;
         let pane = &window.panes[&pane_id];
         pane.parser.lock().resize(43, 12);
-        pane.resize_pty(pane_id, 43, 12);
+        pane.resize_pty(pane_id, 43, 12, (0, 0));
         window.adopt_display_changes();
         let (_output, receiver) = crossbeam_channel::bounded::<u8>(1);
         let (_policy, policy) = crossbeam_channel::bounded(1);

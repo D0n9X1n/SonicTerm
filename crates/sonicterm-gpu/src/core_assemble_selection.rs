@@ -76,7 +76,7 @@ impl GpuRenderer {
             if !sel.is_empty() {
                 push_selection_quads(
                     &mut *quads,
-                    sel,
+                    SelectedCells { selection: sel, grid: Some(grid) },
                     &geometry,
                     active_snapped_cell_x,
                     pane_colors.selection_rgba(self.selection_color),
@@ -88,7 +88,7 @@ impl GpuRenderer {
                         &mut *glyph_instances,
                         &mut *row_spans,
                         active_rows.clone(),
-                        sel,
+                        SelectedCells { selection: sel, grid: Some(grid) },
                         &geometry,
                         active_snapped_cell_x,
                         selected,

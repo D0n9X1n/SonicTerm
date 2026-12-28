@@ -100,8 +100,9 @@ fn run_windows_runtime_smoke() -> Result<i32> {
     sonicterm_logging::cleanup_log_files(spec.log_dir(), &log_cfg);
     let _log_guard = sonicterm_logging::init_in(&log_cfg, spec.log_dir()).ok();
     let assets = asset_dir();
-    let theme =
-        Theme::load_or_default(&assets.join("themes").join(format!("{}.toml", config.theme)));
+    let theme = Theme::load_or_default(
+        &assets.join("themes").join(format!("{}.toml", config.theme.startup_name())),
+    );
     let keymap =
         Keymap::load_or_default(&assets.join("keymaps").join(format!("{}.toml", config.keymap)));
     let backdrop_kind = config.appearance.backdrop;
@@ -354,7 +355,7 @@ fn main() -> Result<std::process::ExitCode> {
         .unwrap_or_else(|error| tracing::warn!("failed to spawn artifact cleanup: {error}"));
     #[cfg(target_os = "windows")]
     let tearout_payload = parsed_cli.tearout;
-    let (theme, theme_error) = load_theme(&config.theme);
+    let (theme, theme_error) = load_theme(config.theme.startup_name());
     let (keymap, keymap_error) = load_keymap(&config.keymap);
     let startup_loads = sonicterm_app::StartupLoads {
         config: config_error,
@@ -365,7 +366,7 @@ fn main() -> Result<std::process::ExitCode> {
     // strict variants so user-visible errors are surfaced after startup.
     let theme_loader: sonicterm_app::ThemeLoader =
         Box::new(|name: &str| Theme::load_name_or_path(name, &asset_dir()));
-    let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_strict);
+    let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_reporting);
     #[cfg(target_os = "windows")]
     {
         use sonicterm_app::menu::{PlatformMenu, Sender};

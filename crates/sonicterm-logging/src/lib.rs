@@ -46,10 +46,7 @@ pub mod process_report;
 pub mod session_state;
 pub mod sinks;
 
-pub use cleanup::{
-    cleanup_artifacts, cleanup_log_files, cleanup_old_files, cleanup_old_files_async,
-    clear_all_rotated,
-};
+pub use cleanup::{cleanup_artifacts, cleanup_log_files, cleanup_old_files, clear_all_rotated};
 pub use config::{LogLevel, LoggingConfig};
 pub use crash::install_panic_hook;
 pub use exit_trace::{exit_with, install_exit_logging, record_loop_exiting, ExitGuard, ExitReason};
@@ -250,8 +247,6 @@ mod lib_tests;
 /// Scoped tracing captures that remain observable after uncaptured call-site registration.
 #[doc(hidden)]
 pub mod test_capture;
-
-pub mod snapshot_format;
 
 #[cfg(test)]
 #[path = "lib_redaction_tests.rs"]

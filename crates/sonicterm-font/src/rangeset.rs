@@ -158,18 +158,6 @@ impl<T: Integer + Copy + Debug + ToPrimitive> RangeSet<T> {
         result
     }
 
-    pub fn intersection_with_range(&self, range: Range<T>) -> Self {
-        let mut result = Self::new();
-
-        for own_range in &self.ranges {
-            if let Some(overlap) = range_intersection(own_range, &range) {
-                result.add_range(overlap);
-            }
-        }
-
-        result
-    }
-
     /// Remove a single integer from the set
     pub fn remove(&mut self, value: T) {
         self.remove_range(value..value + num::one());
@@ -204,13 +192,6 @@ impl<T: Integer + Copy + Debug + ToPrimitive> RangeSet<T> {
 
         for remainder in to_add {
             self.add_range(remainder);
-        }
-    }
-
-    /// Remove a set of ranges from this set
-    pub fn remove_set(&mut self, set: &Self) {
-        for range in set.iter() {
-            self.remove_range(range.clone());
         }
     }
 
@@ -258,13 +239,6 @@ impl<T: Integer + Copy + Debug + ToPrimitive> RangeSet<T> {
     pub fn add_range_unchecked(&mut self, range: Range<T>) {
         self.ranges.push(range);
         self.needs_sort = true;
-    }
-
-    /// Add a set of ranges to this set
-    pub fn add_set(&mut self, set: &Self) {
-        for range in set.iter() {
-            self.add_range(range.clone());
-        }
     }
 
     fn merge_into_range(&mut self, idx: usize, range: Range<T>) {

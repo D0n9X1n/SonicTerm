@@ -8,9 +8,6 @@ pub(crate) fn identity_config_normalizer() -> ConfigNormalizer {
     Box::new(|config| (config, Vec::new()))
 }
 
-/// Compatibility no-op; FontStack owns fallback discovery and this helper sends no events.
-pub fn build_async_fallback_loader_for_proxy(_proxy: EventLoopProxy<UserEvent>) {}
-
 fn init_tracing() {
     use tracing_subscriber::{fmt, EnvFilter};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("sonic=info"));
@@ -153,9 +150,11 @@ impl App {
                 window_rename_target: None,
                 tab_edit_target: None,
                 agent_disconnect: None,
+                pending_close: None,
                 pointer_window: None,
                 wheel: Default::default(),
                 synthesizing_pointer: false,
+                select_copy: None,
                 palette_pointer_capture: None,
                 field_pointer_capture: None,
                 field_owed_releases: Vec::new(),
@@ -210,6 +209,10 @@ impl App {
                 keymap_loader: None,
                 runtime_config_path: None,
                 startup_loads: None,
+                system_appearance: sonicterm_cfg::theme::Appearance::Dark,
+                #[cfg(target_os = "linux")]
+                watching_appearance: false,
+                load_problems: Default::default(),
                 theme_picker: None,
             },
             fonts: super::font_state::FontState {
@@ -248,6 +251,7 @@ impl App {
             dispatch_redraws: super::redraw::DispatchRedraws::default(),
             pending_caption_close: Vec::new(),
             band_check: Default::default(),
+            turn_had_event: true,
             accessibility: Default::default(),
             event_loop_proxy,
             path_workers,
@@ -367,22 +371,6 @@ impl App {
         recorder: sonicterm_logging::breadcrumbs::BreadcrumbRecorder,
     ) {
         self.diagnostics.breadcrumb_recorder = Some(recorder);
-    }
-
-    /// Reports [`Config::quit_on_last_window_close`] on macOS and `true`
-    /// elsewhere. No exit path consults it: SonicTerm exits when its last
-    /// window closes on every platform. It remains for source compatibility.
-    #[doc(hidden)]
-    pub fn should_exit_on_last_window_close(config: &Config) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            config.quit_on_last_window_close
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = config;
-            true
-        }
     }
 
     /// Install a one-shot callback fired at the top of the first

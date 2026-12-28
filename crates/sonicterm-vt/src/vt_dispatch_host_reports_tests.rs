@@ -23,7 +23,8 @@ fn reply_to(parser: &mut Parser, query: &[u8]) -> Vec<u8> {
 /// stores, checked across a set then a reset of the mode itself.
 #[test]
 fn decrqm_reports_every_stored_private_mode() {
-    for mode in [1u16, 7, 47, 67, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026, 2031, 9001]
+    for mode in
+        [1u16, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026, 2031, 9001]
     {
         let mut parser = Parser::new(Grid::new(8, 2));
         parser.advance(format!("\x1b[?{mode}h").as_bytes());
@@ -80,7 +81,7 @@ fn decrqm_reports_the_active_mouse_encoding() {
 #[test]
 fn decrqm_answers_zero_for_modes_it_does_not_store() {
     let mut parser = Parser::new(Grid::new(8, 2));
-    for mode in [6u16, 12, 25, 66, 1048, 2048, 4242] {
+    for mode in [12u16, 25, 66, 1048, 2048, 4242] {
         let query = format!("\x1b[?{mode}$p");
         assert_eq!(reply_to(&mut parser, query.as_bytes()), format!("\x1b[?{mode};0$y").as_bytes());
     }
@@ -176,14 +177,14 @@ fn osc4_answers_the_whole_256_color_palette() {
 }
 
 /// `CSI 16 t` reports the cell size in whole physical pixels, height first; it stays silent until
-/// the host reports a cell size, and other window-manipulation requests are never answered.
+/// the host reports a cell size, and a request with a further parameter is never answered.
 #[test]
 fn cell_size_report_uses_the_host_cell_size() {
     let mut parser = Parser::new(Grid::new(8, 2));
     assert_eq!(reply_to(&mut parser, b"\x1b[16t"), b"", "no cell size yet");
     parser.set_cell_pixel_size(9.6, 20.4);
     assert_eq!(reply_to(&mut parser, b"\x1b[16t"), b"\x1b[6;20;10t");
-    for ignored in [&b"\x1b[14t"[..], b"\x1b[18t", b"\x1b[14;2t", b"\x1b[16;1t"] {
+    for ignored in [&b"\x1b[14;2t"[..], b"\x1b[16;1t", b"\x1b[11t"] {
         assert_eq!(reply_to(&mut parser, ignored), b"", "{ignored:?}");
     }
 }
@@ -226,4 +227,44 @@ fn paste_events_snapshot_counts_each_reset() {
     assert_ne!(after_ris >> 1, again >> 1, "RIS of a set mode counts a reset");
     parser.advance(b"\x1b[?5522l\x1bc");
     assert_eq!(parser.paste_events_snapshot(), after_ris, "no transition while reset");
+}
+
+/// DECSET 2027 joins a grapheme cluster into one cell pair, in bulk text too and across chunks, and
+/// DECRQM reports it. Without it, and after RIS, each character keeps a cell of its own.
+#[test]
+fn grapheme_clusters_join_only_while_the_program_asks() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("中文{family}界\u{2764}\u{fe0f}x");
+    let mut parser = Parser::new(Grid::new(40, 4));
+    assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;2$y");
+    parser.advance(text.as_bytes());
+    assert_eq!(parser.grid().cursor.col, 14);
+    for reset in ["\x1b[?2027l", "\x1bc"] {
+        parser.advance(b"\r\n\x1b[?2027h");
+        assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;1$y");
+        for byte in text.as_bytes() {
+            parser.advance(std::slice::from_ref(byte));
+        }
+        assert_eq!(parser.grid().cursor.col, 11, "one byte at a time");
+        parser.advance(b"\r");
+        parser.advance(text.as_bytes());
+        let grid = parser.grid();
+        assert_eq!(grid.cursor.col, 11);
+        let row = grid.row(grid.cursor.row);
+        assert_eq!((row[4].ch, row[4].extras()), ('\u{1f468}', Some(&family[4..])));
+        assert_eq!((row[6].ch, row[8].ch, row[10].ch), ('界', '\u{2764}', 'x'));
+        parser.advance(reset.as_bytes());
+        assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;2$y");
+    }
+}
+
+/// A cluster that ends in the last column is still joined there, and a function between two
+/// characters keeps them apart.
+#[test]
+fn a_cluster_joins_at_the_margin_but_not_over_a_function() {
+    let mut parser = Parser::new(Grid::new(6, 2));
+    parser.advance("\x1b[?2027habcd\u{1f468}\u{200d}\u{1f469}".as_bytes());
+    assert_eq!((parser.grid().cursor.row, parser.grid().cursor.col), (0, 6));
+    parser.advance("\x1b[2;1H\u{1f1fa}\x1b[1m\u{1f1f8}".as_bytes());
+    assert_eq!(parser.grid().cursor.col, 2);
 }

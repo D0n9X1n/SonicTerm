@@ -42,6 +42,8 @@ pub(super) const GRID_SOURCE: &str = concat!(
     "\n",
     include_str!("grid_scroll.rs"),
     "\n",
+    include_str!("grid_flood.rs"),
+    "\n",
     include_str!("grid_erase.rs"),
     "\n",
     include_str!("grid_history.rs"),

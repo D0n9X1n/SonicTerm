@@ -1,5 +1,5 @@
 use super::*;
-use crate::pty::{CommandSpawn, PtyHandle, ShellSpawnOpts};
+use crate::pty::{window_size, CommandSpawn, PtyHandle, ShellSpawnOpts};
 use std::time::{Duration, Instant};
 
 /// Write `body` to `path` with mode `mode`.
@@ -321,7 +321,7 @@ fn marking_sets_close_on_exec_and_passes_over_a_free_number() {
 /// from the master alone, and is created with both ends close-on-exec.
 #[test]
 fn the_direct_master_resizes_and_reports_its_size() {
-    let pty = DirectPty::open(80, 24).expect("open the pair");
+    let pty = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair");
     for descriptor in [pty.master.as_raw_fd(), pty.slave.as_raw_fd()] {
         let flags =
             // SAFETY: `F_GETFD` only reads the flags of a descriptor the pair owns.
@@ -462,7 +462,7 @@ fn child_setup_probe() {
     assert_eq!(cleared, 0);
     let try_close_range = std::env::var_os("SONICTERM_CHILD_SETUP_PROBE_LISTING").is_none();
     let plan = SweepPlan { try_close_range };
-    let pty = DirectPty::open(80, 24).expect("open the pair");
+    let pty = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair");
     let exec = ExecArgs::new(&program, &[], &ChildEnvironment::default()).expect("exec args");
     let error =
         // SAFETY: this process exists only to run the setup; it keeps the pair open throughout,
@@ -527,9 +527,9 @@ fn the_child_setup_leads_a_session_owns_the_terminal_and_returns_the_exec_error(
 /// leader, owns the terminal, and none while nothing does.
 #[test]
 fn the_master_reports_the_foreground_group_of_its_session() {
-    let idle = DirectPty::open(80, 24).expect("open the pair").into_master();
+    let idle = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair").into_master();
     assert_eq!(idle.process_group_leader(), None, "no session owns the terminal");
-    let pty = DirectPty::open(80, 24).expect("open the pair");
+    let pty = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair");
     let root = tempfile::tempdir().expect("tempdir");
     let mut child = spawn_direct(
         &pty,
@@ -555,7 +555,7 @@ fn the_master_reports_the_foreground_group_of_its_session() {
 /// of file, and passes other results through.
 #[test]
 fn the_master_reader_ends_at_eio_and_passes_data_through() {
-    let pty = DirectPty::open(80, 24).expect("open the pair");
+    let pty = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair");
     let mut slave = std::fs::File::from(pty.slave.try_clone().expect("a slave copy"));
     let master = pty.into_master();
     let mut reader = master.try_clone_reader().expect("a reader");
@@ -610,7 +610,7 @@ fn exec_args_refuse_an_interior_nul() {
 /// anything is forked.
 #[test]
 fn spawn_direct_reports_an_unbuildable_program_without_forking() {
-    let pty = DirectPty::open(80, 24).expect("open the pair");
+    let pty = DirectPty::open(window_size(80, 24, (0, 0))).expect("open the pair");
     let root = tempfile::tempdir().expect("tempdir");
     let result = spawn_direct(
         &pty,
@@ -621,4 +621,40 @@ fn spawn_direct_reports_an_unbuildable_program_without_forking() {
         SweepPlan::current(),
     );
     assert_eq!(result.err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
+}
+
+/// Configured shell arguments reach the shell one by one as they were written: no other shell
+/// splits, expands or unquotes them. A direct launch runs its own program and never sees them.
+#[test]
+fn shell_args_reach_the_shell_unchanged_and_no_direct_launch() {
+    let read_all = |pty: &PtyHandle| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        loop {
+            match pty.out_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => output.extend_from_slice(&chunk),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    assert!(Instant::now() < deadline, "the output never ended: {output:?}");
+                }
+            }
+        }
+        String::from_utf8_lossy(&output).into_owned()
+    };
+    let shell_args = ["-c", "printf '<%s>' \"$@\"", "sh", "a b", "$HOME; echo no", "\"q\" 'r'", ""]
+        .map(String::from)
+        .to_vec();
+    let opts =
+        ShellSpawnOpts { shell: Some("/bin/sh".into()), shell_args, ..ShellSpawnOpts::default() };
+    let shell = PtyHandle::spawn_default_shell(120, 24, opts.clone()).expect("spawn the shell");
+    assert_eq!(read_all(&shell), "<a b><$HOME; echo no><\"q\" 'r'><>");
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "printf '%s' \"$#\"".into()],
+        cwd: root.path().into(),
+    };
+    let direct = PtyHandle::spawn_command(&spawn, 80, 24, &opts).expect("spawn the command");
+    assert_eq!(read_all(&direct), "0");
 }

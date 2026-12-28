@@ -5,15 +5,17 @@
 is installed. `run` opens each terminal in turn with the same grid, font and requested history, runs
 `probe` inside it, and records the terminal's own CPU time and memory from outside. `report` turns the
 records into a Markdown table, and with `--require-lead` applies the rules of
-`terminal_compare_release.py` for a release. A block is one run of every terminal; the order rotates from block to
-block, so no terminal always goes first. The first word of an app's name says which terminal it is, so
+`terminal_compare_release.py` for a release. A block is one run of every terminal; the order changes from block to
+block, so no terminal always goes first. When the blocks suspect that SonicTerm got worse since its previous
+release, `run` adds blocks of only those two builds. The first word of an app's name says which terminal it is, so
 two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 
 What the numbers mean: a probe time ends when the terminal answers a cursor-position query sent after
 the output, so it covers reading and interpreting that output. It is not the time until the picture is
 on the screen, and no key is pressed.
 
-What only Windows does differently is in `terminal_compare_windows.py`; see `host`.
+What only Windows does differently is in `terminal_compare_windows.py`; see `host`. The output itself is in
+`terminal_compare_workload.py`, and the table in `terminal_compare_report.py`.
 """
 import argparse
 import ctypes
@@ -30,14 +32,13 @@ import select
 import shlex
 import shutil
 import signal
-import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
-SCHEMA = "terminal-compare-2"
+SCHEMA = "terminal-compare-4"
 SYSTEM = "macOS"
 PINS = Path(__file__).with_suffix(".json")
 RELEASES = "https://github.com/D0n9X1n/SonicTerm/releases/download"
@@ -49,7 +50,6 @@ FONT_LABELS = {"macOS": f"{FONT} {FONT_PT}", "Windows": "Consolas 14 px"}
 GHOSTTY_HISTORY_BYTES = 20_000_000
 QUERY = b"\x1b[6n"
 REPLY = re.compile(rb"\x1b\[(\d+);(\d+)R")
-CASES = ("plain", "color", "unicode", "wrapped", "screen")
 # The newest SonicTerm for macOS that takes no command and opens another grid than its config asks for.
 LAST_SONICTERM_WITHOUT_COMMAND = (1, 6, 3)
 REPLY_TIMEOUT_S, MARK_TIMEOUT_S, HELPER_TIMEOUT_S = 60, 5, 120
@@ -69,6 +69,12 @@ def release_rules():
     return sibling("terminal_compare_release")
 
 
+@functools.lru_cache(maxsize=None)
+def table():
+    """The module that checks a comparison's file and prints its table."""
+    return sibling("terminal_compare_report")
+
+
 def sibling(name):
     """A module beside this script, which an isolated interpreter does not find by itself."""
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(f"{name}.py"))
@@ -76,6 +82,9 @@ def sibling(name):
     spec.loader.exec_module(module)
     module.core = sys.modules[__name__]
     return module
+
+
+workload = sibling("terminal_compare_workload")
 
 
 @functools.lru_cache(maxsize=None)
@@ -102,31 +111,10 @@ def helper(argv, timeout_s=HELPER_TIMEOUT_S):
         raise Failed(f"{Path(argv[0]).name} failed: {error}") from error
 
 
-def workload(case, size_bytes):
-    """About `size_bytes` of output: the same bytes for every terminal."""
-    lines = []
-    for number in range(512):
-        text = f"{number:04} task {number % 17:02} total={number * 173:06} log data 0123456789 abcdef"
-        if case == "color":
-            text = "".join(f"\x1b[38;5;{(number + word) % 216 + 16}m{part} " for word, part in
-                           enumerate(text.split())) + "\x1b[0m"
-        elif case == "unicode":
-            text += " 中文界面 日本語 e\u0301 ─│┌ 🚀"
-        elif case == "wrapped":
-            text = (text + " ") * 9
-        if case == "screen":
-            text = f"\x1b[{number % ROWS + 1};1H\x1b[2K{text}"
-        else:
-            text += "\r\n"
-        lines.append(text.encode())
-    block = b"".join(lines)
-    return block * max(1, math.ceil(size_bytes / len(block)))
-
-
 @functools.lru_cache(maxsize=None)
 def payload_facts(case, mib):
     """The size and hash a valid run of `case` must report."""
-    data = workload(case, mib << 20)
+    data = workload.payload(case, workload.size_bytes(case, mib))
     return len(data), hashlib.sha256(data).hexdigest()
 
 
@@ -255,19 +243,20 @@ def measure(args, console):
     check_grid(console)
     cases = {}
     # The order differs between blocks and is the same for every terminal in one.
-    turn = args.block % len(CASES)
-    for case in CASES[turn:] + CASES[:turn]:
-        data = workload(case, args.mib << 20)
-        alternate = case == "screen"
-        console.write(b"\x1b[?1049h" if alternate else b"\x1b[2J\x1b[H")
-        queries.answered(workload(case, 1))
-        console.write(b"\x1b[H")
+    turn = args.block % len(workload.CASES)
+    for case in workload.CASES[turn:] + workload.CASES[:turn]:
+        data = workload.payload(case, workload.size_bytes(case, args.mib))
+        console.write(workload.enter(case))
+        queries.answered(workload.payload(case, 1))
         mark(args.out, f"{case}-start")
-        elapsed_ns = queries.answered(data)
+        writes_ns = []
+        for _ in range(workload.WRITES):
+            console.write(b"\x1b[H")
+            writes_ns.append(queries.answered(data))
         mark(args.out, f"{case}-end")
-        console.write(b"\x1b[?1049l" if alternate else b"\x1b[0m")
+        console.write(workload.leave(case))
         check_grid(console)
-        cases[case] = {"bytes": len(data), "elapsed_ns": elapsed_ns,
+        cases[case] = {"bytes": len(data), "writes_ns": writes_ns,
                        "sha256": hashlib.sha256(data).hexdigest()}
         time.sleep(args.settle_s * 0.4)
     time.sleep(args.settle_s)
@@ -693,7 +682,7 @@ def check_record(record, samples, mib):
             (record["grid"] != [COLS, ROWS], f"its grid is {record['grid']}"),
             (len(record["replies_ns"]) != samples or not all(number(value, 1) for value in record["replies_ns"]),
              "it lacks replies"),
-            (sorted(record["cases"]) != sorted(CASES), "it lacks a case"),
+            (sorted(record["cases"]) != sorted(workload.CASES), "it lacks a case"),
             (not number(record["startup_ms"], 1) or not number(record["idle_cpu_percent"]), "a time is not valid"),
             (not number(record["end_footprint_bytes"], 1)
              or not number(record["peak_footprint_bytes"], record["end_footprint_bytes"]), "its memory is not valid"),
@@ -701,7 +690,9 @@ def check_record(record, samples, mib):
         for case, entry in record["cases"].items():
             if (entry["bytes"], entry["sha256"]) != payload_facts(case, mib):
                 problems.append(f"{case} sent other bytes")
-            if not number(entry["elapsed_ns"], 1) or not number(entry["cpu_s"]):
+            writes_ns = entry["writes_ns"]
+            if len(writes_ns) != workload.WRITES or not all(number(value, 1) for value in writes_ns) \
+                    or not number(entry["cpu_s"]):
                 problems.append(f"{case} has no valid time")
     except (KeyError, TypeError) as error:
         problems = [f"it lacks {error}"]
@@ -738,11 +729,23 @@ def run(args):
             "system": host().system_version(), "terminals": names, "blocks": args.blocks,
             "setup": setup_of(args.samples, args.mib, host().SYSTEM), "wezterm_front_end": args.wezterm_front_end,
             "left_out": left_out(args.left_out, names),
-            "records": [], "problems": []}
+            "records": [], "problems": [], "added_blocks": 0, "suspected": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
     args.out.write_text(json.dumps(data, indent=1))
-    for block in range(args.blocks):
-        for name in order_of(names, block):
+    run_blocks(range(args.blocks), apps, args, data)
+    rules = release_rules()
+    data["suspected"] = rules.suspected(data)
+    if data["suspected"]:
+        print("A loss is suspected in", ", ".join(data["suspected"]), flush=True)
+        data["added_blocks"] = rules.ADDED_BLOCKS
+        run_blocks(range(args.blocks, args.blocks + rules.ADDED_BLOCKS),
+                   {name: apps[name] for name in ("SonicTerm", PREVIOUS)}, args, data)
+
+
+def run_blocks(blocks, apps, args, data):
+    """Run every app of `apps` once in each of `blocks`, and add what came of it to `data` and its file."""
+    for block in blocks:
+        for name in order_of(list(apps), block):
             try:
                 data["records"].append(run_one(name, apps[name], block, args))
                 print(block, name, "ok", flush=True)
@@ -756,10 +759,13 @@ def run(args):
 
 
 def order_of(names, block):
-    """The order the terminals run in. Each starts a block in turn, and every second time around the order is
-    turned back to front, so that no terminal always runs right after another one."""
+    """The order the terminals run in. It steps to and fro through the names from another one in each block, so
+    after as many blocks as terminals each had every place once and each two of them ran next to each other
+    twice. The next blocks turn that back to front, because five orders cannot also balance which of two goes
+    first."""
     turn, backwards = block % len(names), block // len(names) % 2 == 1
-    order = names[turn:] + names[:turn]
+    steps = [(place + 1) // 2 * (1 if place % 2 else -1) for place in range(len(names))]
+    order = [names[(turn + step) % len(names)] for step in steps]
     return order[::-1] if backwards else order
 
 
@@ -771,120 +777,7 @@ def system_version():
     return platform.mac_ver()[0]
 
 
-# --- the table -----------------------------------------------------------------------------------
-
-
-def check_document(data):
-    """Refuse a file that is not the whole requested comparison; return each terminal's version."""
-    try:
-        samples, mib = data["setup"]["samples"], data["setup"]["mib"]
-        if data["setup"] != setup_of(samples, mib, data.get("os", "macOS")) or samples < MIN_SAMPLES or mib < 1:
-            raise Failed("the file states another setup than this version measures")
-        if len(data["terminals"]) != len(set(data["terminals"])):
-            raise Failed("the file lists a terminal twice")
-        wanted = {(name, block) for name in data["terminals"] for block in range(data["blocks"])}
-        for record in data["records"]:
-            check_record(record, samples, mib)
-        listed = [(entry["terminal"], entry["block"]) for entry in data["records"] + data["problems"]]
-        versions = {(record["terminal"], record["version"]) for record in data["records"]}
-    except (KeyError, TypeError) as error:
-        raise Failed(f"not a comparison file: {error}") from error
-    if data.get("schema") != SCHEMA or not wanted or len(listed) != len(set(listed)) or set(listed) != wanted:
-        raise Failed("the file does not hold each requested run exactly once")
-    if len(versions) != len({name for name, _ in versions}):
-        raise Failed("a terminal's version changed during the comparison")
-    return dict(versions)
-
-
-def figures(record):
-    """The compared numbers of one record, and whether a smaller one is better."""
-    result = {"Start to program running (ms)": (record["startup_ms"], True)}
-    for percent in (50, 99):
-        value = percentile(record["replies_ns"], percent) / 1e6
-        result[f"Idle query reply, p{percent} (ms)"] = (value, True)
-    for case in CASES:
-        entry = record["cases"][case]
-        result[f"Output speed, {case} (MiB/s)"] = (entry["bytes"] / 1048576 * 1e9 / entry["elapsed_ns"], False)
-    total_mib = sum(entry["bytes"] for entry in record["cases"].values()) / 1048576
-    cpu_ms = 1000 * sum(entry["cpu_s"] for entry in record["cases"].values())
-    result["CPU per MiB of output (ms)"] = (cpu_ms / total_mib, True)
-    result["Idle CPU (%)"] = (record["idle_cpu_percent"], True)
-    result["Memory after the run (MiB)"] = (record["end_footprint_bytes"] / 1048576, True)
-    result["Lifetime peak memory (MiB)"] = (record["peak_footprint_bytes"] / 1048576, True)
-    return result
-
-
-def shared_blocks(data):
-    """The blocks in which every terminal has a valid run: only there did they meet the same conditions."""
-    finished = {}
-    for record in data["records"]:
-        finished.setdefault(record["block"], set()).add(record["terminal"])
-    return {block for block, names in finished.items() if names == set(data["terminals"])}
-
-
-def report(args):
-    data = json.loads(args.file.read_text())
-    versions = check_document(data)
-    shared = shared_blocks(data)
-    # Only terminals with a valid run have columns; the others are named below the table.
-    names = [name for name in data["terminals"] if name in versions]
-    groups = {}
-    for record in data["records"]:
-        if record["block"] not in shared:
-            continue
-        for label, (value, smaller) in figures(record).items():
-            groups.setdefault((label, smaller), {}).setdefault(record["terminal"], []).append(value)
-    setup = data["setup"]
-    ghostty = (f"; Ghostty, which counts bytes, for {GHOSTTY_HISTORY_BYTES}"
-               if any(kind_of(name) == "Ghostty" for name in names) else "")
-    if len(shared) == data["blocks"]:
-        basis = "Median of all blocks, with the range."
-    elif shared:
-        basis = (f"Median of the {len(shared)} of {data['blocks']} blocks in which every terminal finished, "
-                 "with the range.")
-    else:
-        basis = "No block has a valid run of every terminal, so there is nothing to compare."
-    print(f"{data['machine']}, {data.get('os', 'macOS')} {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
-          f"{setup['font']}, {setup['mib']} MiB per output case. Each terminal was asked for "
-          f"{setup['history_rows']} history rows{ghostty}. "
-          f"{basis}\n")
-    if shared:
-        print("| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |")
-        print("|---" * (len(names) + 1) + "|")
-    rows = {}
-    for (label, smaller), values in groups.items():
-        medians = {name: statistics.median(numbers) for name, numbers in values.items()}
-        ranked = {name: median for name, median in medians.items() if name != PREVIOUS}
-        best = (min if smaller else max)(ranked.values())
-        rows[label] = ranked, [name for name in ranked if ranked[name] == best]
-        cells = []
-        for name in names:
-            text = f"{medians[name]:.3g}"
-            text = f"**{text}**" if name in rows[label][1] else text
-            cells.append(f"{text} ({min(values[name]):.3g}–{max(values[name]):.3g})")
-        print(f"| {label} | " + " | ".join(cells) + " |")
-    scripted = [f"{name} {versions[name]}" for name in names
-                if kind_of(name) == "SonicTerm" and not takes_command(versions[name])]
-    if scripted:
-        print(f"\n{', '.join(scripted)} takes no command, so a shell script starts its program; "
-              "its start time includes that.")
-    if data.get("wezterm_front_end") and any(kind_of(name) == "WezTerm" for name in names):
-        print(f"\nWezTerm drew with its {data['wezterm_front_end']} front end, not its default one.")
-    counts = {name: sum(record["terminal"] == name for record in data["records"]) for name in data["terminals"]}
-    print(f"\nValid runs out of {data['blocks']}: "
-          + ", ".join(f"{name} {count}" for name, count in counts.items())
-          + f". Failed runs: {len(data['problems'])}.")
-    for problem in data["problems"]:
-        print(f"- {problem['terminal']}, block {problem['block']}: {problem['error']}")
-    for name, reason in data.get("left_out", {}).items():
-        print(f"- {name} was left out: {reason}")
-    absent = [name for name, count in counts.items() if count == 0]
-    if absent:
-        raise Failed("no valid run of " + ", ".join(absent))
-    if not shared:
-        raise Failed("no block has a valid run of every terminal")
-    if args.require_lead:
-        release_rules().require(data, rows, shared, versions, args.require_lead)
+# --- the command line -----------------------------------------------------------------------------
 
 
 def at_least(least):
@@ -926,9 +819,9 @@ def main():
                          help="name a terminal that cannot run here and why, for the report")
     outside.add_argument("--wezterm-front-end", choices=("WebGpu", "OpenGL", "Software"),
                          help="replace WezTerm's default, which needs a Mac with accelerated OpenGL")
-    outside.add_argument("--blocks", type=at_least(1), default=10)
+    outside.add_argument("--blocks", type=at_least(1), default=5)
     outside.add_argument("--pause-s", type=float, default=2.0)
-    outside.add_argument("--timeout-s", type=positive, default=180.0)
+    outside.add_argument("--timeout-s", type=positive, default=300.0)
     pinned = commands.add_parser("fetch", help="download and unpack the pinned terminals")
     pinned.add_argument("--into", type=Path, required=True)
     pinned.add_argument("--release", metavar="TAG", help="also fetch this SonicTerm version")
@@ -939,14 +832,18 @@ def main():
     source.add_argument("--release-sha256", metavar="HASH", help="the hash its Apple Silicon DMG, or on Windows its MSI, must have")
     newest = commands.add_parser("previous", help="check that the pinned previous release is the newest published one")
     newest.add_argument("--tag", required=True)
-    table = commands.add_parser("report", help="print the Markdown table of a `run` file")
-    table.add_argument("file", type=Path)
-    table.add_argument("--require-lead", metavar="TAG",
+    printed = commands.add_parser("report", help="print the Markdown table of a `run` file")
+    printed.add_argument("file", type=Path)
+    printed.add_argument("--require-lead", metavar="TAG",
                        help="fail unless SonicTerm is that release, every terminal it is compared with took part, it is best in "
                             "more rows than each of them, and no row got clearly worse than in its previous release")
     args = parser.parse_args()
     try:
-        {"probe": probe, "run": run, "report": report, "fetch": fetch, "previous": previous}[args.command](args)
+        if args.command == "report":
+            # Loaded only here: the probe's own start is part of what is measured.
+            table().report(args)
+        else:
+            {"probe": probe, "run": run, "fetch": fetch, "previous": previous}[args.command](args)
     except Failed as error:
         sys.exit(f"terminal-compare: {error}")
 

@@ -794,6 +794,16 @@ fn default_handlers_command_is_registered_and_translated() {
             "default-handlers-apply",
             "default-handlers-open-settings",
             "default-handlers-cancel",
+            "close-confirm-title-pane",
+            "close-confirm-title-tab",
+            "close-confirm-title-window",
+            "close-confirm-title-quit",
+            "close-confirm-apply",
+            "close-confirm-quit",
+            "close-confirm-cancel",
+            "close-confirm-running",
+            "close-confirm-running-unnamed",
+            "close-confirm-more",
         ] {
             assert!(i18n.active_bundle.get_message(key).is_some(), "{locale}: {key}");
         }

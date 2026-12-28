@@ -10,6 +10,9 @@ GitHub-hosted Mac. On each machine every terminal got the same bytes, the same g
 🟢 marks the best median in a row. The range of all runs is in brackets. Compare numbers within one
 table only, because the machines differ.
 
+Both tables come from ten rounds of twelve rows. The comparison now runs five rounds and has six more output
+rows, which these tables do not show; [What the rows mean](#what-the-rows-mean) describes them.
+
 ### On Windows, without a GPU
 
 | | SonicTerm 1.6.6 | Windows Terminal 1.25 | WezTerm 20240203 | Rio 0.6.0 |
@@ -69,9 +72,13 @@ the least CPU for it, gives the quickest answers, and has the lowest peak memory
 - **Output speed:** how fast a program can print. `plain` is short lines of text, `color` has many
   colors and styles, `unicode` mixes scripts, wide characters and accents, `wrapped` has lines
   longer than the window, and `screen` rewrites a full screen in place, as an editor does.
+- **Output speed, not in the tables above:** `fullscreen` scrolls the whole screen of a full-screen program,
+  and `region` a part of it. `controls` moves, erases, styles and repeats characters, `combining` puts one to
+  three accents on each letter, `strings` sends messages that no terminal shows, and `images` uploads and
+  deletes small images. A terminal without kitty graphics only skips those images.
 - **CPU per MiB of output:** the work behind that speed, which costs battery.
 - **Idle CPU:** an open window with nothing happening.
-- **Memory:** what the app's own process holds after 80 MiB of output, and the most it ever held.
+- **Memory:** what the app's own process holds after the whole run, and the most it ever held.
 
 ## Why it is fast
 
@@ -99,9 +106,9 @@ the least CPU for it, gives the quickest answers, and has the lowest peak memory
   and a GitHub-hosted Windows Server 2025 machine with 4 processors and no GPU.
 - **Setup:** 120×32 cells, Menlo 13 with the font's own line height on the Mac and Consolas at 14 pixels
   on Windows, 8,000 history rows, and each terminal's defaults otherwise.
-- **Work:** 300 questions, 4 seconds of idling (20 on Windows) and five kinds of output of 16 MiB each. Every
+- **Work for these tables:** 300 questions, 4 seconds of idling (20 on Windows) and five kinds of output of 16 MiB each. Every
   terminal got the same bytes.
-- **Runs:** 10 rounds in one session on each machine. Every terminal ran once in each round, and the
+- **Runs for these tables:** 10 rounds in one session on each machine. Every terminal ran once in each round, and the
   order rotated. SonicTerm is the published release and the others are their official builds. A run
   counts only if the grid never changed and every question was answered; all did.
 - **Drawing on the Mac:** WezTerm drew through Metal instead of its default, OpenGL. A hosted Mac has no
@@ -116,7 +123,7 @@ and the exact setup.
 ## What it does not show
 
 - **A key press to the screen.** A result ends when the terminal answers a program. It covers
-  reading and interpreting output, not drawing it.
+  reading and interpreting output, not drawing it. The answer proves the output was consumed, not shown.
 - **Other computers.** The order can differ on another machine, most of all on one with a real GPU.
   Linux is not covered here.
 - **Equal history.** Each terminal was asked for 8,000 rows. Ghostty counts bytes, so it can keep more.

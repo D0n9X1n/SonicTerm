@@ -159,6 +159,28 @@ fn default_terminal_term_program_is_sonicterm() {
     assert_eq!(cfg.terminal.term_program, "SonicTerm");
 }
 
+/// Nothing is listed by default, both lists keep the user's order, and the starter's commented
+/// examples are valid values.
+#[test]
+fn font_fallback_and_features_default_to_none_and_keep_their_order() {
+    let defaults = Config::default().font;
+    assert!(defaults.fallback.is_empty() && defaults.features.is_empty());
+    let font = |text: &str| toml::from_str::<Config>(text).expect("valid font table").font;
+    assert_eq!(font("[font]\nsize = 13.0\n"), defaults);
+    let listed = font("[font]\nfallback = [\"B\", \"A\"]\nfeatures = [\"-calt\", \"ss01\"]\n");
+    assert_eq!(listed.fallback, ["B", "A"]);
+    assert_eq!(listed.features, ["-calt", "ss01"]);
+    let template = default_config_template();
+    let examples: Vec<_> = template
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|line| line.starts_with("fallback = ") || line.starts_with("features = "))
+        .collect();
+    assert_eq!(examples.len(), 2);
+    let shown = font(&format!("[font]\n{}\n", examples.join("\n")));
+    assert!(!shown.fallback.is_empty() && !shown.features.is_empty());
+}
+
 #[test]
 fn font_weight_scale_defaults_to_identity_and_is_documented() {
     let cfg = Config::default();
@@ -267,6 +289,13 @@ fn cursor_animation_defaults_to_none_and_parses_smooth() {
     let parsed: Config = toml::from_str("[terminal]\ncursor_animation = \"smooth\"\n").unwrap();
     assert_eq!(parsed.terminal.cursor_animation, CursorAnimation::Smooth);
     assert!(toml::from_str::<Config>("[terminal]\ncursor_animation = \"bounce\"\n").is_err());
+}
+
+/// Both the built-in default and the generated file keep ten thousand rows of history.
+#[test]
+fn default_scrollback_is_ten_thousand_rows() {
+    assert_eq!(Config::default().terminal.scrollback, 10_000);
+    assert!(default_config_template().contains("\nscrollback = 10000\n"));
 }
 
 #[test]
@@ -592,6 +621,41 @@ fn click_to_move_defaults_to_any_prompt_and_parses_each_mode() {
     assert!(crate::config::default_config_template().contains("click_to_move = \"any-prompt\""));
 }
 
+/// `[terminal] confirm_close` asks about running programs by default, loads each policy, refuses
+/// any other value, and the template names the default.
+#[test]
+fn confirm_close_defaults_to_running_and_parses_each_policy() {
+    use crate::config::ConfirmClose;
+    assert_eq!(Config::default().terminal.confirm_close, ConfirmClose::Running);
+    for (text, policy) in [
+        ("running", ConfirmClose::Running),
+        ("never", ConfirmClose::Never),
+        ("always", ConfirmClose::Always),
+    ] {
+        let parsed: Config =
+            toml::from_str(&format!("[terminal]\nconfirm_close = \"{text}\"\n")).unwrap();
+        assert_eq!(parsed.terminal.confirm_close, policy, "{text}");
+    }
+    assert!(toml::from_str::<Config>("[terminal]\nconfirm_close = \"ask\"\n").is_err());
+    let template = crate::config::default_config_template();
+    assert!(template.contains("\nconfirm_close = \"running\"\n"));
+}
+
+/// `[terminal] copy_on_select` is on only where it writes a primary selection, both values load,
+/// and the template names this platform's default.
+#[test]
+fn copy_on_select_defaults_to_the_platforms_habit() {
+    let default = Config::default().terminal.copy_on_select;
+    assert_eq!(default, cfg!(target_os = "linux"));
+    for value in [true, false] {
+        let parsed: Config =
+            toml::from_str(&format!("[terminal]\ncopy_on_select = {value}\n")).unwrap();
+        assert_eq!(parsed.terminal.copy_on_select, value);
+    }
+    let documented = format!("\ncopy_on_select = {default}\n");
+    assert!(crate::config::default_config_template().contains(&documented));
+}
+
 /// `clipboard_write_limit_bytes` defaults to 64 MiB, the template documents it, and values clamp
 /// to at most 512 MiB, so one program write can never stage more than that in memory.
 #[test]
@@ -609,4 +673,17 @@ fn clipboard_write_limit_defaults_and_clamps() {
         assert_eq!(cfg.terminal.effective_clipboard_write_limit_bytes(), effective);
     }
     assert_eq!(MAX_CLIPBOARD_WRITE_LIMIT_BYTES, 512 * 1024 * 1024);
+}
+
+/// `[terminal] shell_args` is a list of strings beside `shell`. A file without it loads with none,
+/// and a single string, which would have to be split somewhere, fails the load.
+#[test]
+fn shell_args_parse_as_a_list_and_default_to_none() {
+    let load = |text: &str| toml::from_str::<Config>(text);
+    let config =
+        load("[terminal]\nshell = \"wsl.exe\"\nshell_args = [\"-d\", \"Ubuntu\"]\n").unwrap();
+    assert_eq!(config.terminal.shell_args, ["-d", "Ubuntu"]);
+    let old = load("[terminal]\nshell = \"zsh\"\n").unwrap();
+    assert!(old.terminal.shell_args.is_empty());
+    assert!(load("[terminal]\nshell_args = \"-d Ubuntu\"\n").is_err());
 }

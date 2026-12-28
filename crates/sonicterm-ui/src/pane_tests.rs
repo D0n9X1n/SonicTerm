@@ -125,7 +125,18 @@ fn successful_split_exits_zoom_for_every_direction_and_tree_depth() {
             assert_eq!(tree.leaves(), expected.leaves());
             assert_eq!(tree.layout(outer), expected.layout(outer));
             assert_eq!(tree.layout(outer).iter().filter(|(id, _)| *id == 4).count(), 1);
-            assert!(!tree.splitter_rects(outer, 1.0).is_empty());
+            // The new pane's divider lies on one of its edges and can be grabbed again.
+            let added = tree.layout(outer).into_iter().find(|(id, _)| *id == 4).unwrap().1;
+            let (middle_x, middle_y) = added.center();
+            let on_edges = [
+                (added.x, middle_y),
+                (added.x + added.w, middle_y),
+                (middle_x, added.y),
+                (middle_x, added.y + added.h),
+            ];
+            assert!(on_edges.iter().any(|&(point_x, point_y)| {
+                tree.hit_splitter(outer, 1.0, point_x, point_y).is_some()
+            }));
         }
     }
 }

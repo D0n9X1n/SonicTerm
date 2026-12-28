@@ -121,8 +121,8 @@ fn kitty_integer(field: &[u8]) -> Option<u32> {
 }
 
 impl Parser {
-    /// The colors the program set for this pane with OSC 4, 10-12, 17, 19 and 21; `None` while it
-    /// has set none, so a pane draws with its theme alone.
+    /// The colors the program set for this pane with OSC 4, 10-12, 17, 19 and 21, and its reverse
+    /// video; `None` while it has set none, so a pane draws with its theme alone.
     #[must_use]
     pub fn color_overrides(&self) -> Option<&ColorOverrides> {
         Some(&self.performer.color_overrides).filter(|overrides| !overrides.is_empty())
@@ -179,6 +179,14 @@ impl Performer {
         };
         if drawn_changed {
             // The request changed a drawn color, so the generation moves once for all of it.
+            self.color_overrides.advance_generation();
+        }
+    }
+
+    /// Swap the drawn default colors while DECSCNM is set. The colors a query reports stay.
+    pub(super) fn set_reverse_video(&mut self, reversed: bool) {
+        if self.color_overrides.set_reversed(reversed) {
+            // Every default-colored cell draws differently, so the pane repaints once.
             self.color_overrides.advance_generation();
         }
     }

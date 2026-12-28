@@ -479,8 +479,9 @@ pub struct PtyHandle {
     sensitive_tx: Sender<SensitiveReply>,
     /// Distinct for every PTY the process spawns; see [`PtyHandle::incarnation`].
     incarnation: u64,
-    /// Closure that resizes the pty to `(cols, rows)`, reporting native failure.
-    pub resize: Box<dyn Fn(u16, u16) -> Result<()> + Send + Sync>,
+    /// Closure that resizes the pty to `(cols, rows, cell_px)`, reporting native failure. `cell_px` is
+    /// a cell's width and height in pixels, zero while unknown.
+    pub resize: Box<ResizePty>,
     teardown: Option<PtyTeardown>,
     /// Resolved shell program path (the command we actually spawned).
     shell_program_path: String,
@@ -525,20 +526,19 @@ impl PtyExitObserved {
 /// banner, prompt). E2E gates / examples that need deterministic output
 /// pass `clean_e2e: true` to suppress profile/logo and emit shell-family-
 /// specific clean-startup args.
-///
 #[derive(Clone, Debug)]
 pub struct ShellSpawnOpts {
-    /// Suppress shell startup banner/profile and emit clean-mode args
-    /// (PowerShell `-NoLogo -NoProfile`, bash `--norc --noprofile`,
-    /// zsh `-f`). For e2e gates only — production app keeps default.
+    /// Suppress shell startup banner/profile and emit clean-mode args (PowerShell `-NoLogo
+    /// -NoProfile`, bash `--norc --noprofile`, zsh `-f`). E2E gates only; the app keeps the default.
     pub clean_e2e: bool,
-    /// `TERM_PROGRAM` value injected into the child PTY environment.
-    /// Defaults to `SonicTerm` to preserve existing terminal identity.
+    /// `TERM_PROGRAM` value in the child PTY environment; defaults to `SonicTerm`.
     pub term_program: String,
-    /// Explicit shell program override from `[terminal] shell`. When
-    /// `Some(non-empty)`, this is spawned verbatim instead of the
-    /// platform default. `None` / empty → auto-detect.
+    /// Explicit shell program from `[terminal] shell`, spawned verbatim when `Some(non-empty)`
+    /// instead of the platform default. `None` / empty → auto-detect.
     pub shell: Option<String>,
+    /// Arguments from `[terminal] shell_args`, passed to the shell one by one. When any are set,
+    /// they replace the automatic login and integration arguments; clean startup ignores them.
+    pub shell_args: Vec<String>,
     /// Working-directory override. `None` preserves the existing `$HOME` fallback.
     pub cwd: Option<PathBuf>,
     /// Stamp each output chunk with the instant its native read returned
@@ -552,6 +552,9 @@ pub struct ShellSpawnOpts {
     /// or a [`PtyInputSender`]; [`PtyHandle::send_draft_nonblocking`] and parser replies never set
     /// it. The pane's parser reads it to stop trusting a shell token once anyone could have typed.
     pub input_seen: Option<Arc<AtomicBool>>,
+    /// A cell's width and height in pixels, from which the child reads the terminal's pixel size.
+    /// Zero, the default, is unknown.
+    pub cell_px: (u16, u16),
 }
 
 impl ShellSpawnOpts {
@@ -565,10 +568,12 @@ impl Default for ShellSpawnOpts {
             clean_e2e: false,
             term_program: Self::DEFAULT_TERM_PROGRAM.to_string(),
             shell: None,
+            shell_args: Vec::new(),
             cwd: None,
             diagnostic_timestamps: false,
             extra_env: Vec::new(),
             input_seen: None,
+            cell_px: (0, 0),
         }
     }
 }
@@ -621,7 +626,7 @@ impl PtyHandle {
         self.writer_progress.closing.store(true, Ordering::SeqCst);
         let mut teardown = self.teardown.take().expect("live PTY custody");
         teardown.replies.close();
-        teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _| Ok(()))));
+        teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _, _| Ok(()))));
         teardown
     }
 
@@ -747,7 +752,7 @@ impl Drop for PtyHandle {
             // A dropped handle stops its child: publish before inline teardown closes the handle.
             publish_exit(&teardown.exit_observed);
             // Direct fixture callers retain bounded inline cleanup while native custody remains attached.
-            teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _| Ok(()))));
+            teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _, _| Ok(()))));
             drop(teardown);
         }
     }
@@ -822,26 +827,13 @@ pub struct PtyTeardown {
     cancel_targets: [Arc<Mutex<Option<NativeValue<std::os::windows::io::OwnedHandle>>>>; 2],
     permit_slots: Vec<PermitSlot>,
     permits_installed: bool,
-    resize: Option<Box<dyn Fn(u16, u16) -> Result<()> + Send + Sync>>,
+    resize: Option<Box<ResizePty>>,
     completion: PtyCompletion,
     spawner: Arc<dyn sonicterm_types::lifecycle::NativeWorkerSpawner>,
     fallback_duplicate:
         Option<Arc<dyn Fn() -> sonicterm_types::lifecycle::NativePermit + Send + Sync>>,
     direct_drop: bool,
     pass_failed: bool,
-}
-
-/// A program a launcher asked SonicTerm to run directly, with no shell.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CommandSpawn {
-    /// The program as the launcher spelled it. A name without a separator is
-    /// searched on SonicTerm's own `PATH` (absolute entries only); a path is
-    /// used as given, and a relative one resolves against `cwd`.
-    pub program: std::ffi::OsString,
-    /// The program's arguments, passed verbatim.
-    pub args: Vec<std::ffi::OsString>,
-    /// The child's working directory: absolute and existing, or the spawn fails.
-    pub cwd: PathBuf,
 }
 
 #[cfg(test)]
@@ -868,6 +860,7 @@ mod pty_teardown;
 
 #[path = "pty_resize.rs"]
 mod pty_resize;
+pub use pty_resize::ResizePty;
 
 #[path = "pty_writer_file.rs"]
 mod pty_writer_file;
@@ -883,6 +876,7 @@ mod pty_console;
 mod pty_direct;
 #[path = "pty_spawn.rs"]
 mod pty_spawn;
+pub use pty_spawn::CommandSpawn;
 
 #[path = "pty_reader.rs"]
 mod pty_reader;
@@ -909,13 +903,12 @@ use pty_input::{pty_input_channel, try_queue_pty_input};
 use pty_native::{cancel_io_within, cancel_owned_target};
 use pty_output::pty_output_channel;
 pub use pty_output::{
-    max_queued_output_ring_bytes, queued_output_bytes, queued_output_payload_bytes, PtyOutputProbe,
-    PTY_READ_RING_BYTES,
+    max_queued_output_ring_bytes, queued_output_bytes, PtyOutputProbe, PTY_READ_RING_BYTES,
 };
 #[cfg(test)]
 use pty_reader::send_pty_output;
 use pty_reader::{spawn_reader_thread, ReadStamp};
-use pty_resize::resize_callback;
+use pty_resize::{resize_callback, window_size};
 use pty_sensitive_reply::next_pty_incarnation;
 pub(crate) use pty_sensitive_reply::sensitive_reply_channel;
 pub use pty_sensitive_reply::{SensitiveReply, SensitiveReplyError};

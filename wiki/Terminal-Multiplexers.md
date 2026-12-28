@@ -56,7 +56,7 @@ editing a file does not reconfigure a running server.
 
 ```tmux
 set -g default-terminal "tmux-256color"
-set -as terminal-features ",xterm-256color:RGB:extkeys:osc7:hyperlinks:usstyle"
+set -as terminal-features ",xterm-256color:RGB:extkeys:osc7:hyperlinks:overline:usstyle"
 set -g set-titles on
 set -g mouse on
 set -s extended-keys on
@@ -71,6 +71,7 @@ set -s copy-command ''
 | `osc7` | With `set-titles on`, the multiplexer sends the active pane's working directory, so new SonicTerm tabs and splits start there. Without either one, no directory is sent. |
 | `RGB` | 24-bit color. |
 | `extkeys` | tmux requests `modifyOtherKeys` from SonicTerm, so keys such as Shift+Enter reach programs that ask for them. rmux requests it without this feature. |
+| `overline` | Overlined text (SGR 53). |
 | `usstyle` | Curly, dotted and dashed underlines and underline colors, which editors use for diagnostics. rmux forwards them without it. |
 
 Leave these features out:
@@ -78,8 +79,8 @@ Leave these features out:
 - `margins` and `rectfill`: SonicTerm does not implement DECSLRM or DECFRA, so
   a multiplexer that uses them to scroll or clear a split pane would draw it
   wrongly.
-- `overline` and `progressbar`: SonicTerm draws no overline and ignores OSC 9;4
-  progress, so they do nothing.
+- `progressbar`: SonicTerm shows the OSC 9;4 progress that reaches it, but how a
+  multiplexer forwards it has not been checked.
 - `sync`: SonicTerm accepts synchronized output but still paints immediately, so
   it changes nothing.
 

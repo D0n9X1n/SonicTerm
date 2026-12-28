@@ -29,11 +29,12 @@ fn row_lookup_returns_home_relative_path_with_cell_span() {
 #[test]
 fn row_lookup_returns_contextual_bare_name_span() {
     let row = ascii_row("drwxr-xr-x user 18 Aug 12:30 sonicterm");
-    let found = bare_target_at_row_cell(&row, 34, PathStyle::Posix)
+    let candidates = row_target_candidates_at_cell(&row, 34, PathStyle::Posix, true);
+    let found = candidates
+        .iter()
+        .find(|found| found.matched.target == DetectedTarget::BareName("sonicterm".into()))
         .expect("bare directory name under column");
-    assert_eq!(found.start_col, 29);
-    assert_eq!(found.end_col, 38);
-    assert_eq!(found.matched.target, DetectedTarget::BareName("sonicterm".into()));
+    assert_eq!((found.start_col, found.end_col), (29, 38));
 }
 
 /// Contextual bare names require the exact pane's trusted local OSC 7 directory.
@@ -491,4 +492,24 @@ fn logical_path_scan_never_joins_hard_newlines() {
         false,
     )
     .is_none());
+}
+
+/// The blank column before a wide character that wrapped does not cut a path, and points at nothing.
+#[test]
+fn a_padding_column_does_not_split_a_path() {
+    let mut grid = Grid::new(7, 4);
+    for character in "./abc/文件.txt".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    assert!(grid.row(1).wrap_padded());
+    let scan = |row, col| {
+        let pointed = AbsoluteCell { row, col };
+        logical_path_scan_at_cell(&grid, 0, pointed, PathStyle::Posix, false)
+    };
+    for (row, col) in [(0, 0), (0, 5), (1, 0), (1, 5)] {
+        let found = scan(row, col).expect("the whole path");
+        let target = DetectedTarget::PathCandidate("./abc/文件.txt".into());
+        assert!(found.candidates.iter().any(|candidate| candidate.target == target), "{row} {col}");
+    }
+    assert!(scan(0, 6).is_none());
 }

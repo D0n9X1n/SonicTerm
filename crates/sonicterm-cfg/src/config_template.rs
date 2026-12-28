@@ -20,6 +20,8 @@ pub fn default_config_template() -> String {
 
 # Active color theme. Bundled themes live in assets/themes/.
 theme = "{theme}"
+# To follow the system's light and dark mode, name one theme for each:
+# theme = {{ light = "github-light", dark = "{theme}" }}
 
 # Active keymap. The default is platform-specific:
 #   macOS   -> sonicterm-macos
@@ -54,6 +56,12 @@ tab_max_width = {tab_max_width}
 # Menlo on macOS, Cascadia Mono (or Consolas) on Windows, fontconfig's monospace on Linux.
 # Name another installed monospace family to use it instead.
 # family = "{font_family}"
+# Fonts for characters the family lacks, tried in this order before the built-in fallbacks.
+# A font that is not installed is skipped and reported once.
+# fallback = ["PingFang SC", "Hiragino Sans"]
+# OpenType features for every font: a name turns one on, a leading "-" turns it off.
+# "-calt" and "-liga" turn ligatures off.
+# features = ["-calt", "ss01"]
 # Font size in logical pixels.
 size = {font_size}
 # Line-height multiplier. 1.1 is close to WezTerm's default terminal spacing.
@@ -96,7 +104,7 @@ padding_right = {padding_right}
 padding_top = {padding_top}
 padding_bottom = {padding_bottom}
 
-# Native OS window decorations. Changing this usually requires restart.
+# Accepted so existing files load, but nothing reads it. Choose the titlebar below.
 decorations = true
 # Titlebar: "integrated" paints one band with the window name centred beside the
 # window buttons, and a top status line shares it; "native" keeps the system
@@ -120,6 +128,10 @@ warm_window_pool = 1
 # PowerShell then cmd.exe; macOS/Linux: $SHELL). Set an explicit path/name to
 # override, e.g. shell = "pwsh.exe" or shell = "powershell.exe".
 # shell = "pwsh.exe"
+# Arguments for the shell, one string each; no other shell splits or expands
+# them. They replace the login arguments SonicTerm adds by itself. For example,
+# with shell = "wsl.exe":
+# shell_args = ["-d", "Ubuntu"]
 
 # TERM_PROGRAM passed to child PTYs. Some tools, such as Copilot, do not
 # recognize SonicTerm yet; setting term_program = "WezTerm" can bypass their
@@ -162,6 +174,12 @@ clipboard_write_limit_bytes = {clipboard_write_limit_bytes}
 # A plain click in a shell prompt moves its cursor there: "any-prompt" (every
 # OSC 133 prompt), "declared" (only prompts that ask for it) or "off".
 click_to_move = "any-prompt"
+# Copy a selection when the mouse button is released: to the primary selection on
+# Linux (middle-click pastes it), to the clipboard on macOS and Windows.
+copy_on_select = {copy_on_select}
+# Ask before closing a pane, tab or window, or quitting: "running" (only when a
+# program would end with it), "never" or "always".
+confirm_close = "running"
 
 [logging]
 # Logs are written to {config_dir}/logs/sonicterm.log.
@@ -203,7 +221,7 @@ panel_padding = {panel_padding}
 software_render_mode = "auto"
 
 [render]
-# Reserved compatibility key; the current renderer does not read it.
+# Accepted so existing files load (v1 or v2), but nothing reads it.
 alt_screen_bg_fill = "v2"
 
 [accessibility]
@@ -268,7 +286,7 @@ program_status_text = false
         config_dir = default_config_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_else(|| "<config-dir>".to_string()),
-        theme = cfg.theme,
+        theme = cfg.theme.startup_name(),
         keymap = cfg.keymap,
         font_family = cfg.font.family,
         font_size = cfg.font.size,
@@ -290,6 +308,7 @@ program_status_text = false
         scrollback = cfg.terminal.scrollback,
         clickable_path_max_chars = cfg.terminal.clickable_path_max_chars,
         clipboard_write_limit_bytes = cfg.terminal.clipboard_write_limit_bytes,
+        copy_on_select = cfg.terminal.copy_on_select,
         tab_min_width = cfg.tab_min_width,
         tab_max_width = cfg.tab_max_width,
     )

@@ -9,6 +9,7 @@ use crate::app::{
         RedrawCause,
     },
 };
+use winit::event::Ime;
 
 // The flush installs the new revision of the old query. The IME edit arrives before its draw.
 // Only vary whether the native callback beats the worker's replacement publication.

@@ -58,6 +58,13 @@ pub fn foreground_processes_info(pids: &[u32]) -> Vec<Option<ForegroundProcess>>
         .collect()
 }
 
+/// Whether macOS process `pid` has its terminal's foreground: its own process group holds it, or
+/// no group does. `None` when the process is gone or cannot be read.
+#[cfg(target_os = "macos")]
+pub(crate) fn owns_foreground(pid: u32) -> Option<bool> {
+    macos::owns_foreground(pid)
+}
+
 /// Best-effort foreground process for the deepest Windows shell descendant.
 #[cfg(windows)]
 pub fn foreground_process_info(pid: u32) -> Option<ForegroundProcess> {

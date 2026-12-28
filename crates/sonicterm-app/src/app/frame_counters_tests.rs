@@ -336,7 +336,6 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // Posting, draining, and the look at what waits before the first window exists.
     ("launch_queue.rs", "queue()", 3),
     ("os_drag_bridge.rs", "proxy_slot()", 2),
-    ("os_drag_bridge.rs", "tab_queue()", 2),
     ("os_drag_bridge.rs", "file_queue()", 2),
     ("taskbar_progress.rs", "slot", 2),
     ("taskbar_progress.rs", "thread_slot", 1),
@@ -411,9 +410,13 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/frame_counters.rs", "native", 8),
     ("app/echo_watch.rs", "slot", 1),
     // The VT worker's media helpers, after the parser section: the pane's image store, not a parser.
-    ("app/spawn_pane_media.rs", "inline_images", 2),
+    ("app/spawn_pane_media.rs", "inline_images", 4),
     // The image store's own lock and snapshot: its mutex guards image entries, never a parser.
     ("app/media_store.rs", "images", 1),
+    // The same store, whose images in history Clear Scrollback removes after it frees the parser.
+    ("app/misc.rs", "inline_images", 1),
+    // The same store, whose anchors a resize moves while it holds the parser.
+    ("app/resize_anchors.rs", "images", 1),
     // A pane's change signal: its mutex guards a counter and the closed flag, never a parser.
     ("mcp-server/pane_signal.rs", "state", 5),
     // A test's per-signal park notifier, read while a wait parks; never a parser.
@@ -425,8 +428,6 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // SearchJobs.state and its upgraded weak owner protect cancellation, handoff and wake state.
     ("app/history_search.rs", "state", 15),
     ("app/history_search.rs", "owner", 6),
-    ("bin/pty_multi_round_helper.rs", "stdin", 1),
-    ("bin/pty_multi_round_helper.rs", "stdout", 1),
 ];
 
 /// Every pane-parser lock the event-loop thread takes, by file; each goes through lock_parser or
@@ -435,12 +436,11 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // The About pane's column count, read for its layout and for the resize check, and its text feed.
     ("app/about_window.rs", 3),
     ("app/child_tabs.rs", 1),
-    ("app/child_window.rs", 1),
     ("app/config_apply.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.
     ("app/memory_report_window.rs", 2),
-    ("app/misc.rs", 5),
+    ("app/misc.rs", 6),
     ("app/overlays.rs", 2),
     // The local status line a held pane or a failed command launch writes into its own grid.
     ("app/pane_exit.rs", 1),
@@ -455,6 +455,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // Handing a new pane's parser the shell token its shell was given.
     ("app/shell_token.rs", 1),
     ("app/search_handle.rs", 1),
+    // Copy on select, which only tries: a busy parser is tried again at a later turn.
+    ("app/selection_clipboard.rs", 1),
     // Workers borrow one immutable segment and recheck the local result's revision before publication.
     ("app/history_search.rs", 2),
     // The pane spawn, and the worker latch reading the parser once before its first batch.

@@ -1,158 +1,38 @@
-//! Configured font-chain matching, entity fonts and style/size-specific face construction.
+//! Configured font-chain matching and style/size-specific face construction.
 
 use super::*;
 
-impl FontConfigInner {
-    pub(super) fn compute_title_font(
-        &self,
-        config: &ConfigHandle,
-        make_bold: bool,
-    ) -> (TextStyle, f64) {
-        fn bold(family: &str) -> FontAttributes {
-            FontAttributes {
-                family: family.to_string(),
-                weight: FontWeight::BOLD,
-                ..Default::default()
-            }
-        }
-
-        let mut fonts =
-            vec![if make_bold { bold("Roboto") } else { FontAttributes::new("Roboto") }];
-
-        // Fallback to their main font selection, so that we can pick up
-        // any fallback fonts they might have configured in the main
-        // config and so that they don't have to replicate that list for
-        // the title font.
-        for font in &config.font.font {
-            let mut font = font.clone();
-            font.is_fallback = true;
-            fonts.push(font);
-        }
-
-        let font_size = if cfg!(windows) {
-            // When: `cfg!(windows)` is true, use the Windows chrome font size.
-            10.
-        } else {
-            // When: `cfg!(windows)` is false, use the non-Windows chrome font size.
-            12.
-        };
-
-        (TextStyle { foreground: None, font: fonts }, font_size)
-    }
-
-    pub(super) fn make_entity_font_impl(
-        &self,
-        myself: &Rc<Self>,
-        entity: Entity,
-    ) -> anyhow::Result<Rc<LoadedFont>> {
-        let config = self.config.borrow();
-        let make_bold = entity != Entity::CommandPalette;
-        let (sys_font, sys_size) = self.compute_title_font(&config, make_bold);
-
-        let (font_size, text_style) = match entity {
-            Entity::Title => (config.window_frame.font_size.unwrap_or(sys_size), None),
-            Entity::CommandPalette => {
-                (config.command_palette_font_size, config.command_palette_font.as_ref())
-            }
-            Entity::CharSelect => (config.char_select_font_size, config.char_select_font.as_ref()),
-            Entity::PaneSelect => (config.pane_select_font_size, config.pane_select_font.as_ref()),
-        };
-
-        let text_style =
-            text_style.unwrap_or(config.window_frame.font.as_ref().unwrap_or(&sys_font));
-
-        let dpi = *self.dpi.borrow() as u32;
-        let pixel_size = (font_size * dpi as f64 / 72.0) as u16;
-
-        let attributes = text_style.font_with_fallback();
-        let (handles, _loaded) = self.resolve_font_helper_impl(&attributes, pixel_size)?;
-
-        let shaper = new_shaper(&config, &handles, handles.len())?;
-
-        let metrics = shaper.metrics(font_size, dpi).with_context(|| {
-            format!("obtaining metrics for font_size={} @ dpi {}", font_size, dpi)
-        })?;
-
-        let configured_handle_count = handles.len();
-        let loaded = Rc::new(LoadedFont {
-            rasterizers: RefCell::new(HashMap::new()),
-            handles: RefCell::new(handles),
-            configured_handle_count,
-            shaper: RefCell::new(shaper),
-            metrics,
-            font_size,
-            dpi,
-            font_config: Rc::downgrade(myself),
-            pending_fallback: Arc::new(Mutex::new(vec![])),
-            text_style: text_style.clone(),
-            id: alloc_font_id(),
-            tried_glyphs: RefCell::new(HashSet::new()),
-            pixel_geometry: config.display_pixel_geometry,
+/// The order to try `fallbacks` in. A missing primary takes the platform's own text face, whose cells
+/// a terminal needs, before the families the user `listed` for other characters.
+pub(crate) fn fallback_order<'attr>(
+    fallbacks: &'attr [FontAttributes],
+    primary_loaded: bool,
+    listed: &[String],
+) -> Vec<&'attr FontAttributes> {
+    let mut order: Vec<_> = fallbacks.iter().collect();
+    let starts_listed = order.first().is_some_and(|attr| listed.contains(&attr.family));
+    if !primary_loaded && starts_listed {
+        // The sort is stable, so every other family keeps its place.
+        order.sort_by_key(|attr| {
+            !config::DEFAULT_MONOSPACE_FAMILIES.contains(&attr.family.as_str())
         });
-
-        Ok(loaded)
     }
+    order
+}
 
-    pub(super) fn title_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
-        let mut title_font = self.title_font.borrow_mut();
+/// Whether `face` is what fontconfig offers in place of `attr`, a family the user `listed` that is not
+/// installed. It would take characters from the fallbacks behind it, so it is not used.
+pub(crate) fn is_stand_in_for_listed(
+    attr: &FontAttributes,
+    face: &ParsedFont,
+    listed: &[String],
+) -> bool {
+    attr.is_fallback
+        && listed.contains(&attr.family)
+        && fontconfig_substitute(attr, std::slice::from_ref(face)).is_some()
+}
 
-        if let Some(entry) = title_font.as_ref() {
-            // When: `title_font` is cached, return its shared handle without resolving again.
-            return Ok(Rc::clone(entry));
-        }
-
-        let loaded = self.make_entity_font_impl(myself, Entity::Title)?;
-
-        title_font.replace(Rc::clone(&loaded));
-
-        Ok(loaded)
-    }
-
-    pub(super) fn command_palette_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
-        let mut command_palette_font = self.command_palette_font.borrow_mut();
-
-        if let Some(entry) = command_palette_font.as_ref() {
-            // When: `command_palette_font` is cached, reuse it without resolving again.
-            return Ok(Rc::clone(entry));
-        }
-
-        let loaded = self.make_entity_font_impl(myself, Entity::CommandPalette)?;
-
-        command_palette_font.replace(Rc::clone(&loaded));
-
-        Ok(loaded)
-    }
-
-    pub(super) fn char_select_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
-        let mut char_select_font = self.char_select_font.borrow_mut();
-
-        if let Some(entry) = char_select_font.as_ref() {
-            // When: `char_select_font` is cached, reuse it without resolving again.
-            return Ok(Rc::clone(entry));
-        }
-
-        let loaded = self.make_entity_font_impl(myself, Entity::CharSelect)?;
-
-        char_select_font.replace(Rc::clone(&loaded));
-
-        Ok(loaded)
-    }
-
-    pub(super) fn pane_select_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
-        let mut pane_select_font = self.pane_select_font.borrow_mut();
-
-        if let Some(entry) = pane_select_font.as_ref() {
-            // When: `pane_select_font` is cached, reuse it without resolving again.
-            return Ok(Rc::clone(entry));
-        }
-
-        let loaded = self.make_entity_font_impl(myself, Entity::PaneSelect)?;
-
-        pane_select_font.replace(Rc::clone(&loaded));
-
-        Ok(loaded)
-    }
-
+impl FontConfigInner {
     pub(super) fn resolve_font_helper_impl(
         &self,
         attributes: &[FontAttributes],
@@ -185,8 +65,9 @@ impl FontConfigInner {
             }
 
             let mut is_fallback = false;
+            let listed = self.config.borrow().configured_fallbacks.clone();
 
-            for attr in attrs {
+            for attr in fallback_order(attrs, !handles.is_empty(), &listed) {
                 if attr.is_fallback {
                     is_fallback = true;
                 }
@@ -210,8 +91,11 @@ impl FontConfigInner {
                     ParsedFont::best_matching_index(attr, &named_candidates, pixel_size)
                 {
                     if let Some(&p) = named_candidates.get(idx) {
-                        loaded.insert(attr.clone());
-                        handles.push(p.clone().synthesize(attr));
+                        if !is_stand_in_for_listed(attr, p, &listed) {
+                            // A stand-in is left out, so the family stays missing and is reported.
+                            loaded.insert(attr.clone());
+                            handles.push(p.clone().synthesize(attr));
+                        }
                     }
                 }
             }
@@ -258,7 +142,17 @@ impl FontConfigInner {
 
         for attr in &attributes {
             if attr.is_synthetic || attr.is_fallback {
-                // When: `attr` is synthetic or a fallback, a miss there is expected and never reported.
+                // When: `attr` is synthetic or a built-in fallback, a miss there is expected and never reported.
+                let listed =
+                    !attr.is_synthetic && config.configured_fallbacks.contains(&attr.family);
+                if listed && !loaded.contains(attr) {
+                    report_once(&format!(
+                        "Fallback font {:?} is not installed, so its characters use the next fallback. \
+                         Check [font].fallback in sonicterm.toml. See \
+                         https://github.com/D0n9X1n/SonicTerm/wiki/Configuration for font configuration.",
+                        attr.family
+                    ));
+                }
                 continue;
             }
             let using = if !loaded.contains(attr) {
@@ -304,9 +198,7 @@ impl FontConfigInner {
                      to SonicTerm. See \
                      https://github.com/D0n9X1n/SonicTerm/wiki/Configuration for font configuration."
                 );
-            if first_report(&message) {
-                config::show_error(&message);
-            }
+            report_once(&message);
         }
 
         Ok((new_shaper(config, &handles, handles.len())?, handles))

@@ -34,6 +34,8 @@ pub fn action_display_name(action: &Action) -> String {
         Action::EnterCopyMode => "EnterCopyMode".into(),
         Action::EnterQuickSelect => "EnterQuickSelect".into(),
         Action::PasteFromClipboard => "PasteFromClipboard".into(),
+        Action::SendText(_) => "SendText".into(),
+        Action::ClearScrollback => "ClearScrollback".into(),
         Action::IncreaseFontSize => "IncreaseFontSize".into(),
         Action::DecreaseFontSize => "DecreaseFontSize".into(),
         Action::ResetFontSize => "ResetFontSize".into(),
@@ -102,6 +104,7 @@ fn dir_name(direction: Direction) -> &'static str {
 pub fn all_actions() -> Vec<Action> {
     let mut actions = palette_actions();
     actions.push(Action::ApplyTheme("wezterm".into()));
+    actions.push(Action::SendText(sonicterm_types::TypedText("text".into())));
     // The palette lists the titlebar toggle only on macOS; it is bindable everywhere.
     if !actions.contains(&Action::ToggleIntegratedTitlebar) {
         actions.push(Action::ToggleIntegratedTitlebar);
@@ -193,6 +196,7 @@ pub fn palette_actions() -> Vec<Action> {
         Action::Scroll(ScrollAction::PageDown),
         Action::Scroll(ScrollAction::ToTop),
         Action::Scroll(ScrollAction::ToBottom),
+        Action::ClearScrollback,
         // Shell integration
         Action::ScrollToPrevPrompt,
         Action::ScrollToNextPrompt,

@@ -172,6 +172,13 @@ fn descriptor_with(
     }
 }
 
+/// Whether `pid`'s process group holds its terminal's foreground, or no group does; one read.
+pub(super) fn owns_foreground(pid: u32) -> Option<bool> {
+    let row = process_row(pid)?;
+    let (_, foreground) = row.terminal?;
+    Some(foreground == 0 || foreground == row.group)
+}
+
 /// Resolve one root through the same batch selector used for several panes.
 pub(super) fn foreground_process(pid: u32) -> Option<String> {
     foreground_processes(&[pid]).pop().flatten()

@@ -125,7 +125,8 @@ pub(super) fn footprint() -> ProcessFootprint {
             .map_or(MemoryMetric::Unsupported, |info| MemoryMetric::Bytes(info.ri_phys_footprint)),
         current_label: "physical footprint",
         peak: info.map_or(MemoryMetric::Unsupported, |info| {
-            MemoryMetric::Bytes(info.ri_lifetime_max_phys_footprint)
+            // The kernel raises the peak a little after the footprint itself.
+            MemoryMetric::Bytes(info.ri_lifetime_max_phys_footprint.max(info.ri_phys_footprint))
         }),
         peak_label: "lifetime peak footprint",
     }

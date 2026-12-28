@@ -89,6 +89,8 @@ impl GpuRenderer {
 
         // ASCII fast path: every cell is printable ASCII with no cluster extras and no ligature
         // trigger, so the shaper would map 1:1 anyway; the atlas is driven from each cell's key.
+        // shortcut: a listed font feature that joins such characters (`dlig`, `frac`) has no effect
+        // here; one that replaces a single character has, because each key is shaped on its own.
         // These codepoints never overlap the `BlockKey` ranges, so block dispatch is skipped.
         if run_is_ascii_fast(cells) {
             // When: `run_is_ascii_fast` — every cell is 0x20..=0x7E, which

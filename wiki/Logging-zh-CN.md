@@ -86,8 +86,9 @@ max_breadcrumb_bytes = 1048576    # 1 MiB
 配置的字体无法匹配时，会在 `config` target 输出 `error`，注明字体族、字重、字宽和样式。
 SonicTerm 会使用回退字体，因此窗口仍能运行并不能证明请求的字体已经加载。请检查
 `sonicterm.toml` 中的 `[font].family` 以及该字体是否可被 SonicTerm 使用；诊断中的链接指向
-带语言切换入口的英文配置页面，中文说明见[配置](Configuration-zh-CN)。合成的粗体/斜体请求和
-仅用作回退的条目不会额外输出缺失字体错误。
+带语言切换入口的英文配置页面，中文说明见[配置](Configuration-zh-CN)。`[font].fallback` 中列出但未安装的字体，
+以及 `[font].features` 中不是 OpenType 特性的条目，也在同一 target 上输出错误。合成的粗体/斜体请求和
+内置回退字体不会额外输出缺失字体错误。
 
 使用配置提供的 `warn`、`info` 或 `debug` 过滤器时，`config` 错误会进入 stderr，但不进入
 日志文件或崩溃历史。`RUST_LOG` 会替换配置的过滤器，而不是扩展它。以下采集设置保留默认告警
@@ -98,7 +99,7 @@ RUST_LOG=config=error,sonic_exit=warn,sonic=warn,sonicterm=warn,sonicterm_vt=war
 ```
 
 若要保留已有的自定义过滤器，应在其完整值后追加 `config=error`。配置的 `error` 过滤器也会
-放行这些错误。重复错误可能来自分别进行的字体解析；这些错误没有去重策略。
+放行这些错误。同一错误在每个进程中只报告一次，与解析该字体的窗口和字号数量无关。
 
 缺失字形警告则报告未解析码点的数量及占位字形状态，不包含请求的文本。它建议安装覆盖相应字符的
 字体或修改 `[font].family`，并链接到相同的 SonicTerm 配置页面。既有的按配置代次/小时限制警告
@@ -134,7 +135,8 @@ pending 不是文件不存在的证据。事件包含可能敏感的路径，但
 
 默认 `warn` 级别会报告被拒绝的输入，包括终端解析器回复。生产者直接指定 `source`：
 `Keyboard`、`Paste`、`FileDrop`、`Ime`、`PointerButton`、`PointerMotion`、`Wheel`、
-`FocusReport`、`TerminalReply`、`ScriptDraft`、`Agent` 或 `AgentRun`；不会从负载字节猜测来源。
+`FocusReport`、`TerminalReply`、`ScriptDraft`、`Agent` 或 `AgentRun`；`Ime` 也用于 `send_text`
+按键绑定。不会从负载字节猜测来源。
 
 | 字段 | 含义 |
 | --- | --- |
@@ -194,6 +196,13 @@ UI 队列饱和不会丢弃回复、产生拒绝 warning 或停止输出处理�
 每个窗格仅记录首次 resize 失败，直到成功重置告警闩锁，避免切换标签页或拖动窗口时按输入
 频率写日志。尝试仍会执行：IO 边界只跳过无效尺寸和成功的重复请求。网格保留请求尺寸，
 没有回滚、重试定时器或失败心跳。
+
+## 历史内存诊断
+
+窗格的历史所需内存第一次超过上限而丢弃回滚行时，target `sonicterm_vt` 以 `warn` 记录
+`scrollback is cut to fit its memory budget; a higher [terminal] scrollback keeps no more rows`。
+`kept_rows` 是当时的历史深度，`dropped_rows` 是丢弃的行数。同一窗格之后的丢弃不再记录，由状态栏的
+`history` 段（[配置](Configuration-zh-CN)）显示。
 
 ## 启动诊断
 
@@ -461,7 +470,7 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `hover_cache_hits` | 次数 | 其中由窗口检测缓存直接给出、未运行检测的查找 |
 | `hover_rows_read` | 次数 | 检测读取的行数，同一行重复读取每次都计入 |
 | `path_probes_submitted` | 次数 | 悬停提交给探测 worker 的可打开性探测 |
-| `quick_select_rows_scanned` | 次数 | quick select 为查找 URL 扫描的行数 |
+| `quick_select_rows_scanned` | 次数 | quick select 为查找 URL、路径和哈希扫描的行数 |
 | `fg_worker_probe` | 微秒直方图 | 每个批次的耗时 |
 
 这些数据来自 `sonicterm-fg-probe` worker 线程；事件循环线程从不探测。每个批次为其所有窗格做一次
@@ -508,7 +517,7 @@ VT 字段输出在 `window=app` 行上。它们是 App 范围的单一汇总，�
 | `media_decode_under_8ms` | 次数 | 耗时低于 8 ms 的尝试。当它小于 `ceil(0.95 × media_decode_attempts)` 时，解码 p95 恰好至少为 8 ms |
 | `media_decoded`、`media_decode_failed`、`media_refused_after_decode` | 次数 | 每次尝试的结果：被保留（或查询回答 `OK`）、无法解码，或解码后被存储拒绝 |
 | `resize_hold` | 微秒直方图（perf 结果中为 `resize_hold_us`） | 事件循环为调整窗格网格尺寸而持有其解析器锁的时间，每次调整每个窗格一个样本 |
-| `kitty_store_hold` | 微秒直方图（perf 结果中为 `kitty_store_hold_us`） | 工作线程为应用一条 kitty 命令并裁剪而持有窗格图片存储的时间，每次 kitty transmit、place 或 delete 一个样本 |
+| `kitty_store_hold` | 微秒直方图（perf 结果中为 `kitty_store_hold_us`） | 工作线程为应用一条 kitty 命令并裁剪而持有窗格图片存储的时间，每次 kitty transmit、place 或按 ID、编号的 delete 一个样本 |
 
 `flushes`、`flushes_untargeted`、`flushes_coalesced` 与 `flush_to_redraw` 的计数之间没有恒等关系。
 关闭的窗格会丢弃其待处理时间戳，而且各计数器并非作为一次快照读取，因此要分别解读。

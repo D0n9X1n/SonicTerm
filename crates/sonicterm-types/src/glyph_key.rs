@@ -1,9 +1,6 @@
 //! Stable per-glyph identity used by the GPU glyph atlas.
 //!
-//! See `sonicterm-core::glyph_key` for the full design discussion (kept in the
-//! original module for historical link continuity). The type itself lives
-//! here so non-engine crates can carry a `GlyphKey` without depending on
-//! `sonicterm-core`.
+//! It lives here so non-engine crates can carry a `GlyphKey`.
 
 use crate::cell::{Cell, CellFlags};
 

@@ -94,7 +94,7 @@ fn real_pty_search_paste_menubar_target_matrix() {
     }
 }
 
-/// A broadcast receiver's DECSET 2004 mode, not the source mode, controls its clipboard guards.
+/// A receiver's own DECSET 2004 mode, not the source's, controls its guards and its line ends.
 #[cfg(any(windows, unix))]
 #[test]
 fn real_pty_paste_keeps_mixed_bracketed_destinations() {
@@ -114,7 +114,7 @@ fn real_pty_paste_keeps_mixed_bracketed_destinations() {
     app.pane_by_id(receiver).unwrap().parser.lock().advance(b"\x1b[?2004h");
     app.interaction.broadcast =
         BroadcastState::On { scope: BroadcastScope::AllTabs, source_pane: source };
-    app.__test_set_memory_clipboard("paste");
+    app.__test_set_memory_clipboard("paste\r\n");
     app.wait_for_input_queues();
     let submitted = PtySubmissions::start();
     let kind = app.kind_for(source_window);
@@ -122,9 +122,9 @@ fn real_pty_paste_keeps_mixed_bracketed_destinations() {
     assert_eq!(
         submitted.take(),
         vec![
-            (source, b"paste".to_vec()),
-            (receiver, b"\x1b[200~paste\x1b[201~".to_vec()),
-            (peer, b"paste".to_vec()),
+            (source, b"paste\r".to_vec()),
+            (receiver, b"\x1b[200~paste\n\x1b[201~".to_vec()),
+            (peer, b"paste\r".to_vec()),
         ]
     );
 
@@ -134,7 +134,7 @@ fn real_pty_paste_keeps_mixed_bracketed_destinations() {
     app.__test_set_memory_clipboard(text);
     app.wait_for_input_queues();
     app.paste_clipboard_for_kind(kind);
-    let expected = [source, peer].map(|pane| (pane, text.as_bytes().to_vec()));
+    let expected = [source, peer].map(|pane| (pane, b"secret\x1b[201~\rrun".to_vec()));
     assert_eq!(submitted.take(), expected);
     assert_eq!(
         app.registry.windows[&source_window].notification.as_ref().unwrap().message,
@@ -985,8 +985,8 @@ fn scrolled_view_keeps_its_text_when_full_history_evicts_a_row() {
     app.scroll_pane(pane_id, -6);
     let top_text = |app: &App| {
         let window = app.main().expect("main window");
-        let (view_top, ..) = window.viewport_row_selection_state(0).expect("active pane");
         let guard = parser.lock();
+        let view_top = window.panes[&pane_id].resolved_view_top(guard.grid());
         let row = guard.grid().row_at_abs(view_top).expect("top row");
         let text: String = row.iter().map(|cell| cell.ch).collect();
         (view_top, text.trim_end_matches([' ', '\0']).to_owned())

@@ -181,26 +181,49 @@ fn run_after_acknowledge_hook() {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the windows a ring asked the system to point out, in order.
+    static ATTENTION_REQUESTS: std::cell::RefCell<Vec<WindowId>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl App {
-    /// Mark the tab of `pane_id` in `owner` when the pane rang since its tab was last visited and
-    /// that tab is not active. Service never acknowledges, so the mark stays until a visit. Returns
-    /// whether the tab's mark appeared.
-    // Ordering: bells is Relaxed; it is compared only with this pane's own acknowledgement.
+    /// Give the bells `pane_id` rang since its output was last serviced their signs. A window
+    /// without focus asks the system for attention, once until it gets focus. The pane's tab, when
+    /// it is not the active one, draws a bell in every configuration, and is marked as an alert
+    /// where those are listed. Service never acknowledges, so both stay until a visit. Returns
+    /// whether the tab bar changed.
+    // Ordering: bells is Relaxed; it is compared only with this pane's own earlier readings.
     fn mark_bell(&mut self, owner: WindowId, pane_id: u64) -> bool {
+        let frontmost = self.registry.frontmost_window;
+        // The Dock belongs to the whole app, and AppKit ignores a request while any of its windows
+        // has focus, so there the request waits for a ring after the app loses it.
+        let attended =
+            frontmost == Some(owner) || (cfg!(target_os = "macos") && frontmost.is_some());
         let Some(window) = self.registry.windows.get_mut(&owner) else {
             // When: no window has owner, there is no tab to mark.
             return false;
         };
-        if !window.alert_settings.is_some_and(|settings| settings.bell) {
-            // When: alert_settings has no bell source, bells mark nothing.
-            return false;
-        }
-        let Some(pane) = window.panes.get(&pane_id) else {
+        let Some(pane) = window.panes.get_mut(&pane_id) else {
             // When: the window no longer holds pane_id, nothing rang there.
             return false;
         };
-        if pane.bells.load(Ordering::Relaxed) <= pane.acked_bells {
-            // When: bells is not past acked_bells, every ring was seen.
+        let bells = pane.bells.load(Ordering::Relaxed);
+        let unvisited = bells > pane.acked_bells;
+        let rang = bells > std::mem::replace(&mut pane.heard_bells, bells);
+        if rang && !attended && !std::mem::replace(&mut window.attention_asked, true) {
+            // The first ring since the window lost focus asks; a program that rings in a loop
+            // would otherwise keep the Dock or taskbar moving.
+            #[cfg(test)]
+            ATTENTION_REQUESTS.with(|requests| requests.borrow_mut().push(owner));
+            if let Some(native) = window.window.as_ref() {
+                native
+                    .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            }
+        }
+        if !unvisited {
+            // When: unvisited is false, a visit to the tab already covers every ring.
             return false;
         }
         let Some(tab_idx) =
@@ -209,7 +232,9 @@ impl App {
             // When: no tab holds pane_id, it is between tabs.
             return false;
         };
-        window.tabs.mark(tab_idx, |marks| marks.bell = true)
+        let listed = window.alert_settings.is_some_and(|settings| settings.bell);
+        let marked = listed && window.tabs.mark(tab_idx, |marks| marks.bell = true);
+        window.tabs.ring(tab_idx) || marked
     }
 
     /// Acknowledge every tab each window activated or left since the last call: its panes' bells
@@ -280,6 +305,9 @@ impl App {
     }
 }
 
+#[cfg(test)]
+#[path = "output_event_bell_tests.rs"]
+mod output_event_bell_tests;
 #[cfg(test)]
 #[path = "output_event_tests.rs"]
 mod output_event_tests;

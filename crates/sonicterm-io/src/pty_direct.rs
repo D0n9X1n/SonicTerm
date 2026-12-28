@@ -52,10 +52,10 @@ pub(super) struct DirectPty {
 }
 
 impl DirectPty {
-    /// Open a pair at `cols` x `rows`. Each end is created close-on-exec by the call that opens
+    /// Open a pair at `size`. Each end is created close-on-exec by the call that opens
     /// it (`O_CLOEXEC`), so a child another thread spawns meanwhile never inherits either; the slave
     /// is opened `O_NOCTTY`, so it never becomes SonicTerm's own controlling terminal.
-    pub(super) fn open(cols: u16, rows: u16) -> io::Result<Self> {
+    pub(super) fn open(size: PtySize) -> io::Result<Self> {
         let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
         let raw_master =
             // SAFETY: `posix_openpt` takes only open flags and returns a new descriptor or -1.
@@ -77,7 +77,6 @@ impl DirectPty {
             return Err(io::Error::last_os_error());
         }
         let slave = open_slave(&master, flags)?;
-        let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
         set_window_size(master.as_raw_fd(), size)?;
         Ok(Self { master, slave })
     }

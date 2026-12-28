@@ -384,8 +384,9 @@ fn retain_visible_panes(
 /// `mouse_near_right_edge` from the current cursor, tick the alpha,
 /// and return a map of `(pane_id -> alpha)` for `PaneRender`. Closed
 /// panes are pruned from `vis` in-place.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub fn update_and_collect(
+pub(crate) fn update_and_collect(
     vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
     panes: &[(u64, f32, f32, f32, f32)],
     cursor: (f32, f32),
@@ -409,7 +410,7 @@ pub fn update_and_collect(
 }
 
 /// Clone only the traversal for pruning. Tick every rectangle in captured order, not set order.
-#[allow(clippy::too_many_arguments, reason = "Mirror the public slice API for both redraw paths")]
+#[allow(clippy::too_many_arguments, reason = "Both redraw paths pass every input")]
 pub(super) fn update_and_collect_iter(
     vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
     panes: impl ExactSizeIterator<Item = (u64, f32, f32, f32, f32)> + Clone,
@@ -456,7 +457,8 @@ pub(super) fn recycle_alpha(
 /// Update only the right-edge hover flags from a cursor move, retargeting
 /// each pane whose flag changed. Returns `true` if any pane crossed the
 /// proximity threshold and therefore needs a redraw to start its fade.
-pub fn update_hover_states(
+#[cfg(test)]
+pub(crate) fn update_hover_states(
     vis: &mut std::collections::HashMap<u64, ScrollbarVisState>,
     panes: &[(u64, f32, f32, f32, f32)],
     cursor: (f32, f32),

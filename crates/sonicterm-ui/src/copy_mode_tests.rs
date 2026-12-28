@@ -31,7 +31,7 @@ fn from_grid_finds_ascii_url_with_grid_columns() {
     let quick_select = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
     assert_eq!(quick_select.hints.len(), 1);
     let entry = &quick_select.hints[0];
-    assert_eq!(entry.hint, 'a');
+    assert_eq!(entry.hint, "a");
     assert_eq!(entry.row, 0);
     assert_eq!(entry.col_start, 4);
     assert_eq!(entry.col_end, 14);
@@ -39,20 +39,20 @@ fn from_grid_finds_ascii_url_with_grid_columns() {
 }
 
 #[test]
-fn from_grid_assigns_sequential_hints_in_visible_order() {
+fn hints_are_listed_in_order_and_lettered_from_the_cursors_row() {
     let mut grid = Grid::new(40, 2);
     write(&mut grid, "http://a.com x https://b.org");
     grid.goto(1, 0);
     write(&mut grid, "mailto:c@d.io");
     let quick_select = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
-    let seen: Vec<(char, usize, &str)> = quick_select
+    let seen: Vec<(&str, usize, &str)> = quick_select
         .hints
         .iter()
-        .map(|entry| (entry.hint, entry.row, entry.text.as_str()))
+        .map(|entry| (entry.hint.as_str(), entry.row, entry.text.as_str()))
         .collect();
     assert_eq!(
         seen,
-        vec![('a', 0, "http://a.com"), ('b', 0, "https://b.org"), ('c', 1, "mailto:c@d.io"),]
+        vec![("b", 0, "http://a.com"), ("c", 0, "https://b.org"), ("a", 1, "mailto:c@d.io"),]
     );
 }
 
@@ -93,35 +93,76 @@ fn from_grid_scans_absolute_rows_with_scrollback_offset() {
     assert_eq!(quick_select.hints[0].row, grid.scrollback_len());
 }
 
+/// Past 26 matches the farthest rows get two letters and the nearest keep one, and typing the
+/// first of two letters leaves only the hints it starts.
 #[test]
-fn from_grid_caps_at_26_hints() {
-    let mut grid = Grid::new(12, 30);
+fn many_matches_take_two_letters_nearest_first() {
+    let mut grid = Grid::new(16, 30);
     for row in 0..30u16 {
         grid.goto(row, 0);
-        write(&mut grid, "http://a.com");
+        write(&mut grid, &format!("http://a.co/{row:02}"));
     }
-    let quick_select = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
-    assert_eq!(quick_select.hints.len(), 26);
-    assert_eq!(quick_select.hints.first().unwrap().hint, 'a');
-    assert_eq!(quick_select.hints.last().unwrap().hint, 'z');
+    let mut quick_select = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
+    assert_eq!(quick_select.hints.len(), 30);
+    assert_eq!(quick_select.text_for_hint("a"), Some("http://a.co/29"), "the cursor's row");
+    assert_eq!(quick_select.text_for_hint("y"), Some("http://a.co/05"));
+    assert_eq!(quick_select.text_for_hint("za"), Some("http://a.co/04"));
+    assert_eq!(quick_select.text_for_hint("ze"), Some("http://a.co/00"));
+    assert_eq!(quick_select.type_letter('Z'), None);
+    let left: Vec<&str> = quick_select.remaining().map(|(_, letters)| letters).collect();
+    assert_eq!(left, ["e", "d", "c", "b", "a"], "only the last letter is left to type");
+    assert_eq!(quick_select.type_letter('q'), None, "no hint is `zq`");
+    assert_eq!(quick_select.typed, "z");
+    assert_eq!(quick_select.type_letter('b'), Some("http://a.co/03"));
+    quick_select.untype();
+    assert_eq!(quick_select.remaining().count(), 30);
+    assert_eq!(quick_select.type_letter('b'), Some("http://a.co/28"));
 }
 
-/// The scan reports the rows it read, not the viewport's height: it stops at the row holding the
-/// 27th URL, so the rows after it are never visited and never counted.
+/// With more matches than two letters can name, the nearest ones are labelled and the scan still
+/// reads each displayed row once.
 #[test]
-fn scan_viewport_counts_only_the_rows_it_visited() {
-    let mut grid = Grid::new(12, 40);
-    for row in 0..30u16 {
+fn the_farthest_matches_past_the_last_label_get_none() {
+    let mut grid = Grid::new(80, 100);
+    for row in 0..100u16 {
         grid.goto(row, 0);
-        write(&mut grid, "http://a.com");
+        write(&mut grid, "a/b c/d e/f g/h i/j k/l m/n o/p");
     }
-    let (quick_select, rows_visited) =
-        QuickSelectState::scan_viewport(&grid, grid.scrollback_len());
-    assert_eq!(quick_select.hints.len(), 26);
-    assert_eq!(rows_visited, 27, "rows 0..=26 were read; the 27th URL's row ends the scan");
-    // A viewport with fewer URLs than hints reads every displayed row.
-    let (_, short_rows) = QuickSelectState::scan_viewport(&blank_grid(12, 5), 0);
-    assert_eq!(short_rows, 5);
+    let (quick_select, rows_visited) = QuickSelectState::scan_viewport(&grid, 0, PathStyle::Posix);
+    assert_eq!((quick_select.hints.len(), rows_visited), (676, 100));
+    assert_eq!(quick_select.hints[0].row, 15, "84 rows of 8, and 4 of the next");
+}
+
+/// Paths and hashes are labelled beside URLs, at their grid columns past wide text, and a wrapped
+/// one is copied whole.
+#[test]
+fn paths_and_hashes_get_hints_too() {
+    let mut grid = Grid::new(20, 4);
+    write(&mut grid, "\u{4f60}\u{597d} src/a.rs:7");
+    grid.goto(1, 0);
+    write(&mut grid, "d52bbcbe perf: \u{4f60} /a/long/path.txt x");
+    let (quick_select, _) = QuickSelectState::scan_viewport(&grid, 0, PathStyle::Posix);
+    let seen: Vec<_> = quick_select
+        .hints
+        .iter()
+        .map(|hint| (hint.row, hint.col_start, hint.text.as_str()))
+        .collect();
+    assert_eq!(seen, [(0, 5, "src/a.rs"), (1, 0, "d52bbcbe"), (1, 18, "/a/long/path.txt")]);
+}
+
+/// A path or hash the view cuts at either edge may be only a part, so it gets no hint; the next
+/// whole one on the same line does.
+#[test]
+fn a_path_cut_by_either_edge_of_the_view_gets_no_hint() {
+    let mut grid = Grid::new(16, 3);
+    write(&mut grid, "x /very/long/directory/a.txt b/c /another/long/one");
+    let hints_at = |view_top: usize| -> Vec<String> {
+        let (quick_select, _) = QuickSelectState::scan_viewport(&grid, view_top, PathStyle::Posix);
+        quick_select.hints.into_iter().map(|hint| hint.text).collect()
+    };
+    assert_eq!(grid.scrollback_len(), 1);
+    assert_eq!(hints_at(0), ["/very/long/directory/a.txt", "b/c"], "the last one goes on below");
+    assert_eq!(hints_at(1), ["b/c", "/another/long/one"], "the first one began above");
 }
 
 #[test]
@@ -157,9 +198,9 @@ fn from_grid_maps_columns_across_leading_combining_mark() {
 fn text_for_hint_is_case_insensitive_and_misses_are_none() {
     let grid = grid_with_line("http://a.co", 20);
     let quick_select = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
-    assert_eq!(quick_select.text_for_hint('a'), Some("http://a.co"));
-    assert_eq!(quick_select.text_for_hint('A'), Some("http://a.co"));
-    assert_eq!(quick_select.text_for_hint('b'), None);
+    assert_eq!(quick_select.text_for_hint("a"), Some("http://a.co"));
+    assert_eq!(quick_select.text_for_hint("A"), Some("http://a.co"));
+    assert_eq!(quick_select.text_for_hint("b"), None);
 }
 
 // --- cursor movement / clamping ------------------------------------------
@@ -319,7 +360,7 @@ fn quick_select_lifecycle_set_query_clear() {
     state.quick_select = Some(QuickSelectState::from_viewport(&grid, grid.scrollback_len()));
     let quick_select = state.quick_select.as_ref().unwrap();
     assert_eq!(quick_select.hints.len(), 1);
-    assert_eq!(quick_select.text_for_hint('a'), Some("http://a.co"));
+    assert_eq!(quick_select.text_for_hint("a"), Some("http://a.co"));
 
     state.quick_select = None;
     assert!(state.quick_select.is_none());
@@ -387,7 +428,7 @@ fn quick_select_shape_has_no_anchor_or_range() {
     assert_eq!(state.selected_range(), None);
 
     // A hint keypress copies hint text, and copying leaves the range absent.
-    assert_eq!(state.quick_select.as_ref().unwrap().text_for_hint('a'), Some("http://a.co"));
+    assert_eq!(state.quick_select.as_ref().unwrap().text_for_hint("a"), Some("http://a.co"));
     assert_eq!(state.selected_range(), None);
 }
 
@@ -395,7 +436,7 @@ fn quick_select_shape_has_no_anchor_or_range() {
 fn quick_select_text_is_a_snapshot_immune_to_later_grid_writes() {
     let mut grid = grid_with_line("http://a.co", 20);
     let captured = QuickSelectState::from_viewport(&grid, grid.scrollback_len());
-    assert_eq!(captured.text_for_hint('a'), Some("http://a.co"));
+    assert_eq!(captured.text_for_hint("a"), Some("http://a.co"));
 
     // The pane keeps producing output: overwrite the scanned row in place.
     grid.goto(0, 0);
@@ -403,11 +444,11 @@ fn quick_select_text_is_a_snapshot_immune_to_later_grid_writes() {
 
     // A fresh scan sees the new text, so the grid really did change...
     assert_eq!(
-        QuickSelectState::from_viewport(&grid, grid.scrollback_len()).text_for_hint('a'),
+        QuickSelectState::from_viewport(&grid, grid.scrollback_len()).text_for_hint("a"),
         Some("http://b.co")
     );
     // ...while the captured snapshot still yields what it scanned.
-    assert_eq!(captured.text_for_hint('a'), Some("http://a.co"));
+    assert_eq!(captured.text_for_hint("a"), Some("http://a.co"));
     assert_eq!(captured.hints[0].text, "http://a.co");
 }
 
@@ -424,7 +465,7 @@ fn quick_select_text_survives_scrollback_shift() {
 
     // The hint's row is stale now, but the text it copies is intact.
     assert!(QuickSelectState::from_viewport(&grid, grid.scrollback_len()).hints.is_empty());
-    assert_eq!(captured.text_for_hint('a'), Some("http://a.co"));
+    assert_eq!(captured.text_for_hint("a"), Some("http://a.co"));
 }
 
 /// On a scrolled-back view quick select labels only the URLs on the displayed rows, history ones
@@ -518,9 +559,11 @@ fn a_wrapped_url_gets_one_hint_with_its_whole_text() {
     write(&mut grid, &url[..16]);
     grid.carriage_return();
     grid.linefeed();
-    write(&mut grid, &url[16..]);
+    // Windows allows no question mark in a path.
+    write(&mut grid, url[16..].trim_end_matches("?query=1"));
     let hard_broken = QuickSelectState::from_viewport(&grid, 0);
-    assert_eq!(hard_broken.hints.len(), 1);
+    // The second row is a relative path of its own.
+    assert_eq!(hard_broken.hints.len(), 2);
     // The first row ends in a full stop, which a URL of its own never keeps.
     assert_eq!(hard_broken.hints[0].text, "https://example");
 }
@@ -563,23 +606,6 @@ fn a_url_cut_by_the_viewport_edge_gets_no_hint() {
     }
 }
 
-/// The label limit counts URLs, not rows, and a wrapped URL is read as a whole before it is judged.
-#[test]
-fn wrapped_urls_share_the_label_limit_and_row_count() {
-    let mut grid = Grid::new(10, 80);
-    for index in 0..30 {
-        // Each URL takes two rows of ten columns.
-        write(&mut grid, &format!("http://a.co/{index:03}"));
-        grid.carriage_return();
-        grid.linefeed();
-    }
-    let (quick_select, rows_visited) = QuickSelectState::scan_viewport(&grid, 0);
-    assert_eq!(quick_select.hints.len(), 26);
-    assert_eq!(quick_select.text_for_hint('z'), Some("http://a.co/025"));
-    assert_eq!(quick_select.hints[25].row, 50);
-    assert_eq!(rows_visited, 54, "the 27th URL's two rows end the scan");
-}
-
 /// `b` reaches the first character of a word whatever its characters' widths, across rows, and
 /// moves the same way while selecting.
 #[test]
@@ -619,4 +645,44 @@ fn a_height_change_keeps_a_wrapped_line_whole_when_copied() {
         let copied = crate::selection::plain_text_from_grid_range(&grid, (0, 0), (3, 1));
         assert_eq!(copied, "abcdef", "at {rows} rows");
     }
+}
+
+/// The blank column before a wide character that wrapped does not split a path.
+#[test]
+fn a_padding_column_does_not_split_a_quick_select_match() {
+    for (cols, text) in [(5, "abc/文件.txt"), (7, "/a/bc/文件.txt")] {
+        let mut grid = blank_grid(cols, 6);
+        write(&mut grid, text);
+        assert!(grid.row(1).wrap_padded());
+        let state = QuickSelectState::scan_viewport(&grid, 0, PathStyle::Posix).0;
+        let found: Vec<_> = state.hints.iter().map(|hint| hint.text.as_str()).collect();
+        assert_eq!(found, [text]);
+        // The match reaches the last column that has text.
+        assert_eq!((state.hints[0].col_start, state.hints[0].col_end), (0, usize::from(cols) - 2));
+    }
+}
+
+/// A match is shown only while each of its characters is in place, through the rows that continue it. The
+/// blank before a wide character that wrapped is no part of it.
+#[test]
+fn a_match_is_shown_only_as_a_whole() {
+    let hint = |text: &str| QuickSelectHint {
+        hint: String::new(),
+        row: 0,
+        col_start: 2,
+        col_end: 0,
+        text: text.into(),
+    };
+    let mut grid = grid_with_line("> /tmp/a中e\u{301}", 12);
+    assert_eq!(hint("/tmp/a中e\u{301}").shown_through(&grid, 0, 2), Some(10));
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 0, 2), Some(7), "a part of the row");
+    assert_eq!(hint("/tmp/b").shown_through(&grid, 0, 2), None);
+    assert_eq!(hint("/tmp/a中e").shown_through(&grid, 0, 2), None, "the accent is missing");
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 0, 40), None, "past the row");
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 9, 2), None, "below the screen");
+    grid.resize(9, grid.rows);
+    let row = grid.scrollback_len();
+    let first = (0..=row).find(|row| visible_row(&grid, *row).unwrap()[0].ch == '>').unwrap();
+    assert_eq!(hint("/tmp/a中e\u{301}").shown_through(&grid, first, 2), Some(7));
+    assert_eq!(hint("/tmp/a中e\u{301}!").shown_through(&grid, first, 2), None);
 }

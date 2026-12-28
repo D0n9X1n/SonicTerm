@@ -31,7 +31,6 @@ impl Grid {
             rows,
             visible: saved_visible,
             scrollback: saved_scrollback,
-            scrollback_requested_limit: self.scrollback_requested_limit,
             scrollback_limit: self.scrollback_limit,
             cursor: saved_cursor,
             default: self.default.clone(),
@@ -44,6 +43,7 @@ impl Grid {
                 &mut self.row_content_seq,
                 vec![self.content_seq; rows as usize].into(),
             ),
+            visible_may_wrap: std::mem::take(&mut self.visible_may_wrap),
             scrollback_evicted: 0,
             lines_scrolled: self.lines_scrolled,
             alt_scroll_floor: 0,
@@ -62,6 +62,9 @@ impl Grid {
             semantic: std::mem::take(&mut self.semantic),
             alt_semantic_floor: 0,
             autowrap: self.autowrap,
+            // Insert mode and the tab stops stay on the outer grid, for both screens.
+            insert_mode: false,
+            tab_stops: Default::default(),
             pending_wrap: false,
             wrote_last_column: false,
         };
@@ -76,7 +79,6 @@ impl Grid {
             .saturating_add(Self::ALT_SCREEN_SCROLL_GAP);
         self.screen_epoch = self.screen_epoch.saturating_add(1);
         self.scrollback_limit = 0;
-        self.enforce_alt_memory_budget();
         self.enforce_retained_capacity_budget();
         self.mark_all();
         self.content_changed_all();
@@ -109,116 +111,15 @@ impl Grid {
         self.alt_scroll_floor = self.lines_scrolled;
         self.lines_scrolled = saved.lines_scrolled;
         self.row_content_seq = saved.row_content_seq;
+        self.visible_may_wrap = saved.visible_may_wrap;
         self.content_seq = content_seq;
-        self.scrollback_requested_limit = saved.scrollback_requested_limit;
-        self.scrollback_limit =
-            bounded_scrollback_rows(self.cols, self.rows, self.scrollback_requested_limit);
-        if self.scrollback.len() > self.scrollback_limit {
-            let excess = self.scrollback.len() - self.scrollback_limit;
-            drop(self.drain_scrollback_prefix(excess));
-        }
-        compact_scrollback_capacity(&mut self.scrollback);
+        self.scrollback_limit = saved.scrollback_limit;
         self.cursor = saved.cursor;
-        if saved.cols != self.cols || saved.rows != self.rows {
-            let cols = self.cols;
-            let rows = self.rows;
-            for row in &mut self.visible {
-                row.resize_to_cols(cols);
-            }
-            if saved.cols != self.cols {
-                // One pass resizes and restamps history; no wrap is cleared here, so a pass that
-                // changed only the height leaves history untouched.
-                let seq = self.content_seq.saturating_add(1).min(MAX_LINE_CONTENT_SEQ);
-                Self::fused_history_pass(&mut self.scrollback, usize::from(cols), seq);
-                if !self.scrollback.is_empty() {
-                    // The pass stamped history with `seq`; claim it.
-                    self.content_seq = seq;
-                }
-            }
-            if (rows as usize) > self.visible.len() {
-                while self.visible.len() < rows as usize {
-                    self.visible.push_back(make_row(cols));
-                    self.row_content_seq.push_back(self.content_seq);
-                }
-            } else {
-                // When: the restored primary is tall enough, discard rows beyond the active height.
-                self.visible.truncate(rows as usize);
-                self.row_content_seq.truncate(rows as usize);
-            }
-            self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
-            self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
-        }
+        // Every resize also resizes the saved screen, so it still has this one's size.
+        debug_assert_eq!((saved.cols, saved.rows), (self.cols, self.rows));
         self.enforce_retained_capacity_budget();
         self.mark_all();
         self.content_changed_all();
-        self.bump();
-    }
-
-    /// Resize the grid to `cols × rows`. Existing rows are clipped or
-    /// padded with default cells.
-    pub fn resize(&mut self, cols: u16, rows: u16) {
-        let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
-        if cols == self.cols && rows == self.rows {
-            // When: `cols` and `rows` are unchanged, a pending wrap stands too: the next character still
-            // belongs on the next row, and a combining mark on the last one written.
-            return;
-        }
-        self.clear_pending_wrap();
-        self.invalidate_input_on_clip(cols, rows);
-        self.scrollback_limit = if self.is_alt() {
-            0
-        } else {
-            // When: `self.is_alt()` is false, bound history by the resized grid.
-            bounded_scrollback_rows(cols, rows, self.scrollback_requested_limit)
-        };
-        if self.scrollback.len() > self.scrollback_limit {
-            let excess = self.scrollback.len() - self.scrollback_limit;
-            drop(self.drain_scrollback_prefix(excess));
-        }
-        compact_scrollback_capacity(&mut self.scrollback);
-        // Drop rows that will not survive before widening columns. Otherwise
-        // a tall-to-wide resize can transiently expand thousands of rows only
-        // to discard them immediately afterward.
-        if rows < self.rows {
-            self.visible.truncate(rows as usize);
-        }
-        // Reflow: a very basic implementation — clip or pad.
-        for row in &mut self.visible {
-            row.resize_to_cols(cols);
-        }
-        let cols_changed = cols != self.cols;
-        if rows > self.rows {
-            for _ in self.rows..rows {
-                self.visible.push_back(make_row(cols));
-            }
-        }
-        self.cols = cols;
-        self.rows = rows;
-        self.size_generation = self.size_generation.saturating_add(1);
-        // Waiting buffers have the old width.
-        self.row_buffers = RowBuffers::default();
-        self.cursor.row = self.cursor.row.min(rows.saturating_sub(1));
-        self.cursor.col = self.cursor.col.min(cols.saturating_sub(1));
-        // Re-size the row metadata to the new row count, then mark everything:
-        // geometry and cell content both changed for the visible screen.
-        self.dirty_rows.resize(rows as usize, true);
-        self.dirty_stamps.resize(rows as usize, 0);
-        self.row_content_seq.resize(rows as usize, self.content_seq);
-        if cols_changed {
-            // One pass over history clears every wrap boundary, resizes each row and restamps it. It
-            // runs after the drain, so evicted rows are never walked, and after the row metadata
-            // matches the new height. Matching padding widens a trim in constant time; a different
-            // pad can keep a short prefix and its fill compact as runs. A new height moves no row
-            // away from the one above it, so every wrap boundary stands and history is not walked.
-            self.clear_soft_wraps_and_resize_history(usize::from(cols));
-        }
-        self.mark_all();
-        self.content_changed_all();
-        if let Some(alt) = self.alt_screen.as_mut() {
-            alt.resize(cols, rows);
-        }
-        self.enforce_alt_memory_budget();
-        self.enforce_retained_capacity_budget();
         self.bump();
     }
 }

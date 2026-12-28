@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use sonicterm_cfg::file_problem::FileProblem;
 use sonicterm_cfg::status_line::CpuScale;
 use sonicterm_cfg::status_line::{
     PasteWarning, ResolvedStatusLine, StatusLineConfig, StatusSegmentId,
@@ -23,7 +24,8 @@ use sonicterm_logging::graphics_memory::{GraphicsMemory, GraphicsSource};
 use sonicterm_logging::MemoryMetric;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::selection::{
-    selection_extent_counted, Selection, SelectionExtent, SELECTION_EXTENT_MAX_ROWS,
+    block_extent_counted, selection_extent_counted, Selection, SelectionExtent,
+    SELECTION_EXTENT_MAX_ROWS,
 };
 use sonicterm_ui::status_line::{
     build_view, sanitize_link_text, AlertsInput, ClipInput, ClipOutcome, ClipSource, FontInput,
@@ -291,6 +293,8 @@ pub(crate) struct SelIdentity {
     start: (usize, u64),
     /// Last selected cell.
     end: (usize, u64),
+    /// The cells are a block between two corners, not the text from the first to the last.
+    block: bool,
     /// The selection was made on the alternate screen.
     on_alt_screen: bool,
     /// Rows evicted from scrollback when the endpoints were taken.
@@ -359,6 +363,7 @@ impl App {
     /// Record a reload result for the config file; only its own success clears it.
     pub(super) fn set_config_reload_error(&mut self, error: Option<&anyhow::Error>) {
         self.status_line.config_error = error.map(reload_failure);
+        self.configs.load_problems.config = error.map(FileProblem::of);
         // The About window's Config row shows the message itself.
         self.reports.about.config_error = error.map(|error| format!("{error:#}"));
     }
@@ -366,12 +371,14 @@ impl App {
     /// Record a reload result for the theme; only its own success clears it.
     pub(super) fn set_theme_reload_error(&mut self, error: Option<&anyhow::Error>) {
         self.status_line.theme_error = error.map(reload_failure);
+        self.configs.load_problems.theme = error.map(FileProblem::of);
         self.reports.about.theme_error = error.map(|error| format!("{error:#}"));
     }
 
     /// Record a reload result for the keymap; only its own success clears it.
     pub(super) fn set_keymap_reload_error(&mut self, error: Option<&anyhow::Error>) {
         self.status_line.keymap_error = error.map(reload_failure);
+        self.configs.load_problems.keymap = error.map(FileProblem::of);
         self.reports.about.keymap_error = error.map(|error| format!("{error:#}"));
     }
 

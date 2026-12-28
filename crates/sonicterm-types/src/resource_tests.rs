@@ -192,11 +192,9 @@ fn public_contract_types_are_send_sync_and_copy_where_expected() {
     fn assert_copy<T: Copy>() {}
 
     assert_send_sync::<ResourceSnapshot>();
-    assert_send_sync::<PressureOutcome<Vec<u8>>>();
     assert_copy::<ResourceOwnerId>();
     assert_copy::<ResourceClass>();
     assert_copy::<ResourceAmount>();
-    assert_copy::<RetryToken>();
 }
 
 // ---------------------------------------------------------------------------

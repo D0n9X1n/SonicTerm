@@ -33,6 +33,43 @@ impl ClusterText {
         }
     }
 
+    /// The bytes of the characters, which comparing needs no check of.
+    fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Repr::Inline { length, bytes } => &bytes[..usize::from(*length)],
+            Repr::Heap(text) => text.as_bytes(),
+        }
+    }
+
+    /// The text and its length as three numbers, equal exactly for equal texts, or `None` for one that is
+    /// too long to fit inside.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn short_key(&self) -> Option<[u64; 3]> {
+        let Repr::Inline { length, bytes } = &self.0 else {
+            // When: the text is not Inline, no fixed size holds it.
+            return None;
+        };
+        // Bytes past the length were never written, so they are zero.
+        let mut key = [0; 24];
+        key[0] = *length;
+        key[1..=INLINE_BYTES].copy_from_slice(bytes);
+        let word = |index: usize| {
+            u64::from_le_bytes(std::array::from_fn(|offset| key[index * 8 + offset]))
+        };
+        Some([word(0), word(1), word(2)])
+    }
+
+    /// The length of the text in bytes, which is not read for it.
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        match &self.0 {
+            Repr::Inline { length, .. } => usize::from(*length),
+            Repr::Heap(text) => text.len(),
+        }
+    }
+
     /// Bytes this text holds on the heap: none while it fits inside.
     #[must_use]
     pub fn heap_bytes(&self) -> usize {
@@ -59,15 +96,6 @@ impl ClusterText {
         text.push_str(self.as_str());
         text.push(character);
         self.0 = Repr::Heap(text.into_boxed_str());
-    }
-
-    /// The characters as an owned string.
-    #[must_use]
-    pub fn into_boxed_str(self) -> Box<str> {
-        match self.0 {
-            Repr::Inline { .. } => Box::from(self.as_str()),
-            Repr::Heap(text) => text,
-        }
     }
 }
 
@@ -99,7 +127,7 @@ impl std::fmt::Debug for ClusterText {
 
 impl PartialEq for ClusterText {
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -107,7 +135,7 @@ impl Eq for ClusterText {}
 
 impl Hash for ClusterText {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state);
+        self.as_bytes().hash(state);
     }
 }
 

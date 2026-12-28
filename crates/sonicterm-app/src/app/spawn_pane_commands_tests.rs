@@ -428,6 +428,7 @@ fn command_duration_excludes_prompt_editing_time() {
 /// The app-side VT dispatcher must process every host-owned event after releasing the parser.
 #[test]
 fn pane_vt_batch_routes_clipboard_commands_media_and_modes_after_unlock() {
+    use base64::Engine as _;
     let (_pane, handles) = pane_and_worker_handles();
     let parser = handles.parser.clone();
     let base = Instant::now();

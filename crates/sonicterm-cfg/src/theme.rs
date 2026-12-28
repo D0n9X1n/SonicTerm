@@ -212,11 +212,6 @@ impl Theme {
         Self::load_strict(&Self::resolve_path(theme, asset_dir))
     }
 
-    /// Infallible name/path loader. Falls back to bundled default on error.
-    pub fn load_name_or_default(theme: &str, asset_dir: &Path) -> Self {
-        Self::load_or_default(&Self::resolve_path(theme, asset_dir))
-    }
-
     /// Apply config-only accessibility presentation overrides after theme
     /// resolution and before renderers derive their cached colors.
     pub fn apply_accessibility(&mut self, accessibility: &AccessibilityConfig) {
@@ -236,22 +231,8 @@ impl Theme {
         }
     }
 
-    /// First eight normal-intensity ANSI colors in terminal palette order.
-    pub fn palette_first_8(&self) -> [&Hex; 8] {
-        [
-            &self.colors.ansi.black,
-            &self.colors.ansi.red,
-            &self.colors.ansi.green,
-            &self.colors.ansi.yellow,
-            &self.colors.ansi.blue,
-            &self.colors.ansi.magenta,
-            &self.colors.ansi.cyan,
-            &self.colors.ansi.white,
-        ]
-    }
-
-    /// Same as [`Self::load_name_or_default`], also returning the strict load's error, so startup
-    /// can report its fallback without reading the file again.
+    /// Infallible name/path loader that falls back to the bundled default and also returns the
+    /// strict load's error, so startup can report its fallback without reading the file again.
     pub fn load_name_reporting(theme: &str, asset_dir: &Path) -> (Self, Option<anyhow::Error>) {
         let path = Self::resolve_path(theme, asset_dir);
         // A failed load runs startup on the default theme and keeps the error to show.
@@ -270,9 +251,8 @@ impl Theme {
 
     /// Strict load of a theme from a TOML file at `path`.
     pub fn load_strict(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        let theme: Self = toml::from_str(&text).with_context(|| format!("parse {path:?}"))?;
-        Ok(theme)
+        let text = crate::file_problem::read_file(path)?;
+        crate::file_problem::parse_file(&text, path)
     }
 
     /// Infallible loader. On any error, logs a warning at
@@ -302,23 +282,6 @@ impl Theme {
         toml::from_str(BUNDLED).expect("bundled wezterm.toml must parse")
     }
 
-    /// Import a theme TOML file into `user_theme_dir`, returning its canonical name.
-    pub fn import_from_file(src: &Path, user_theme_dir: &Path) -> Result<String> {
-        let text = std::fs::read_to_string(src).with_context(|| format!("read {src:?}"))?;
-        let theme: Self = toml::from_str(&text).with_context(|| format!("parse {src:?}"))?;
-        let canonical_name = canonical_theme_name(&theme.name);
-        anyhow::ensure!(
-            !canonical_name.is_empty(),
-            "theme name must contain at least one ASCII alphanumeric character"
-        );
-
-        std::fs::create_dir_all(user_theme_dir)
-            .with_context(|| format!("create theme dir {user_theme_dir:?}"))?;
-        let dst = user_theme_dir.join(format!("{canonical_name}.toml"));
-        std::fs::write(&dst, text).with_context(|| format!("write {dst:?}"))?;
-        Ok(canonical_name)
-    }
-
     /// Export this theme as TOML to `dst`.
     pub fn export_to_file(&self, dst: &Path) -> Result<()> {
         let text = toml::to_string_pretty(self).context("serialize theme")?;
@@ -331,26 +294,6 @@ impl Default for Theme {
     fn default() -> Self {
         Self::bundled_default()
     }
-}
-
-fn canonical_theme_name(name: &str) -> String {
-    let mut out = String::new();
-    let mut pending_dash = false;
-
-    for character in name.trim().chars().flat_map(char::to_lowercase) {
-        if character.is_ascii_alphanumeric() {
-            if pending_dash && !out.is_empty() {
-                out.push('-');
-            }
-            out.push(character);
-            pending_dash = false;
-        } else if !out.is_empty() {
-            // When: `character` is non-alphanumeric and `out` is nonempty, defer one dash until more name content arrives.
-            pending_dash = true;
-        }
-    }
-
-    out
 }
 
 #[cfg(test)]

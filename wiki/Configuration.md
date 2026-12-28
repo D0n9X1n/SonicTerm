@@ -33,7 +33,7 @@ top-level unknown keys but loses comments, formatting, and nested unknown keys.
 
 | Key | Default | Behavior |
 | --- | --- | --- |
-| `theme` | `"wezterm"` | Selects a theme. See [Themes](Themes). |
+| `theme` | `"wezterm"` | Selects a theme, or one for each system appearance: `{ light = "github-light", dark = "nord" }`. See [Themes](Themes#follow-the-system). |
 | `keymap` | `"sonicterm-macos"`, `"sonicterm-windows"`, or `"sonicterm-linux"` | Selects the platform keymap. See [Keybindings](Keybindings). |
 | `locale` | `""` | Selects `en`, `zh-CN`, or `ja`. Empty uses `SONIC_LOCALE`, then the OS locale, then `en`. |
 | `quit_on_last_window_close` | `true` | Accepted for compatibility and ignored. SonicTerm exits when its last window closes, on every platform and whatever the value. |
@@ -79,6 +79,8 @@ released. Invalid entries are reported at startup and on reload.
 | Key | Default | Behavior |
 | --- | --- | --- |
 | `family` | platform monospace | Primary font family. The default is the platform's own monospace face: `"Menlo"` on macOS, `"Cascadia Mono"` on Windows (Consolas where Cascadia Mono is not installed), and fontconfig's `"monospace"` on Linux. SonicTerm bundles no text face. The starter config leaves `family` commented out. When the config names no family and the platform default is missing, the face SonicTerm resolved for regular text in its place (Consolas when Cascadia Mono is absent) becomes the session's family, in memory only; nothing is written until **Save Current Settings**. Installed families are enumerated only the first time **Font: Choose Family…** opens. A family that is not installed falls back to that default, and the log names the miss and the face used instead once per process. Missing glyphs use the fallback chain, which reaches the bundled Symbols Nerd Font Mono for Powerline and Nerd Font icons before system fallback. |
+| `fallback` | `[]` | Font families for characters the primary lacks, such as Chinese, Japanese or symbols: `["PingFang SC", "Hiragino Sans"]`. They are tried in this order, before the built-in fallbacks. A family that is not installed is skipped, and an error on the `config` target names it once per process. The cell size still comes from the primary family, or from the platform default when the primary is missing. |
+| `features` | `[]` | OpenType features for every font, in HarfBuzz syntax: `"ss01"` turns one on, `"-calt"` turns one off, `"cv05=2"` picks a variant. `["-calt", "-liga"]` turns ligatures off. An entry that is not a feature is ignored and named once per process. |
 | `size` | `13` | Font size in points. |
 | `line_height` | `1.3` | Line-height multiplier. |
 | `weight_scale` | `1.0` | Post-selection weight for all monochrome glyphs, including bold, italic, and fallback faces. Valid values are `0.5..=5.0`; other values become `1.0`. At a fixed size/DPI, cell metrics, bitmap dimensions, bearings, and advances do not change. Color artwork is unchanged. |
@@ -86,6 +88,8 @@ released. Invalid entries are reported at startup and on reload.
 
 Font changes apply to terminal text and regular application text. Changes to
 `family`, `size`, or `line_height` resize every visible pane and its PTY.
+A reload applies `fallback` and `features` to every open window. The font
+commands and **Save Current Settings** keep both keys as they are.
 `weight_scale` keeps the existing metrics. `subpixel_aa` is effective only on
 Windows when the configured backdrop is `opaque`, effective opacity is `1`, and
 either the Windows software presenter is active or the GPU exposes dual-source
@@ -114,7 +118,7 @@ writes `[font] family` by the rule in [Saving current settings](#saving-current-
 | `padding_right` | `12` | Right content padding in logical pixels. |
 | `padding_top` | `8` | Top content padding in logical pixels. |
 | `padding_bottom` | `4` | Bottom content padding in logical pixels. |
-| `decorations` | `true` | Enables native title-bar decorations for new windows. |
+| `decorations` | `true` | Accepted so existing files load, but nothing reads it. Use `titlebar` to choose the title bar. |
 | `titlebar` | `"integrated"` on macOS and Windows | `"integrated"` paints one titlebar band with the window name centred beside the window buttons; a status line at the top shares it. `"native"` keeps the system titlebar on macOS. Windows terminal windows always use the integrated band: `"native"` is replaced at startup and on reload, with a warning in the log. Linux always uses its native titlebar. Read when a terminal window opens, so a change applies to windows opened afterwards. On macOS, **Toggle Integrated Titlebar** (`toggle_integrated_titlebar`) switches every open terminal window for the session; a window in full screen switches when it leaves full screen. The toggle is not saved: set `titlebar` here to keep a choice, and a reload sets it again for windows opened afterwards. Report windows always keep the system titlebar. Any other value fails the load. See [Integrated titlebar](#integrated-titlebar). |
 | `warm_window_pool` | `1` | Target number of hidden child windows for fast tab tear-out. `0` disables the pool. Hardware rendering caps it at `5`; software rendering caps any nonzero value at `1`. On macOS, starting at `0` defers pressure monitoring until the pool is enabled. Setting `0` later keeps the existing monitor. Warnings pause refill; critical pressure releases unused spares. Refill can resume 30 seconds after maintenance processes a return to normal. The setting does not change. See [Memory](Memory). |
 
@@ -141,9 +145,10 @@ including history is at most `1048576` cells.
 
 | Key | Default | Behavior |
 | --- | --- | --- |
-| `shell` | omitted | Shell for new panes. Windows tries `pwsh.exe` from `PATH`, registered PowerShell 7, the real Microsoft Store package, Windows PowerShell, then `cmd.exe`. Unix tries an executable `$SHELL`, the current user’s executable passwd shell, then `/bin/sh`. An explicit non-empty value wins. |
+| `shell` | omitted | Shell for new panes. Windows tries `pwsh.exe` from `PATH`, registered PowerShell 7, the real Microsoft Store package, Windows PowerShell, then `cmd.exe`. Unix tries an executable `$SHELL`, the current user’s executable passwd shell, then `/bin/sh`. An explicit non-empty value wins. It is one program, never a command line; its arguments go in `shell_args`. |
+| `shell_args` | `[]` | Arguments for the shell, one string each, such as `["-d", "Ubuntu"]` with `shell = "wsl.exe"`, or `["new", "-A"]` with `shell = "tmux"`. The program gets them as they are: no other shell splits, expands or unquotes them. Any value replaces the arguments SonicTerm adds by itself: the login flag on macOS, and the UTF-8 and link setup for PowerShell on Windows. New tabs, splits and windows use them; a command given with `-e` does not. |
 | `term_program` | `"SonicTerm"` | `TERM_PROGRAM` for new child PTYs. `TERM_PROGRAM_VERSION` is SonicTerm’s version, except `term_program = "WezTerm"` advertises `20230712-072601`. |
-| `scrollback` | `1000` | Requested history rows per pane. `0` disables history. Grid and retained-byte budgets may lower the effective limit. |
+| `scrollback` | `10000` | History rows per pane, at any width. `0` disables history. At most 250,000 are kept, and fewer when they need more memory than one pane may hold. |
 | `keypad_mode` | `"auto"` | `auto` preserves negotiated legacy keypad mappings and OS-resolved digit text. Opt-in `numeric` makes keypad operators and Enter use normal text/Return rules regardless of DECKPAM, and navigation follows its logical key. Kitty input is unchanged. See [Keybindings](Keybindings). |
 | `macos_option_as_alt` | `"none"` | macOS only: which Option keys act as Alt instead of composing characters. `"none"` keeps composed characters such as `∫`; `"left"`, `"right"` or `"both"` make that Option key send Alt chords (Meta-prefixed keys, or the Alt-modified key under the kitty keyboard protocol), which shells' Meta bindings and herdr's Alt bindings need. The other Option key keeps composing. Open windows follow a reload at once. The key parses on every platform and is ignored outside macOS, so one config file loads everywhere. Any other value fails the load. See [Keybindings](Keybindings). |
 | `clickable_local_targets` | `true` | Allows validated local directories to open and files to be selected in their containing folder on every platform. Includes local file URIs and native-path OSC 8 links; web/mail links are independent. |
@@ -153,12 +158,17 @@ including history is at most `1048576` cells.
 | `cursor_shape` | `"block"` | Accepts `block`, `bar`, or `underline`. A program can choose another shape for its pane with DECSCUSR (`CSI Ps SP q`, as vim, nvim and herdr do); `CSI 0 SP q` and a terminal reset (RIS) restore this setting. |
 | `cursor_animation` | `"none"` | `"smooth"` glides the cursor to its new cell over 90 ms, easing out, instead of jumping; its position and width move, its height follows the shape at once, and a block passes over text and recolours its glyph when it lands. It still jumps to another pane or screen, after a resize or font change, over a jump longer than half the pane, through sustained output (4 of the last 6 frames with no key, paste or IME event in 250 ms, so a typed character's echo still glides), while a synchronized update is open, under an overlay, and on the software presenters. Applies on reload. |
 | `click_to_move` | `"any-prompt"` | Whether a plain left click inside a shell prompt marked with OSC 133 moves the shell's cursor there. `"any-prompt"` (as kitty) moves at every marked prompt: a click report when the prompt asks for `click_events`, else cursor keys. `"declared"` (as Ghostty) moves only at prompts that declare `click_events` or `cl`. `"off"` never moves. Clicks with Ctrl, Alt or Super, drags, multi-clicks and clicks that start a selection never move; Shift-click moves even while a program tracks the mouse. Any other value fails the load. See [Usage](Usage). |
+| `copy_on_select` | `true` on Linux, `false` on macOS and Windows | Copies a selection as soon as the mouse button is released. On Linux it goes to the primary selection, which a middle-click pastes, and never touches the clipboard. macOS and Windows have no primary selection, so there it goes to the clipboard. A plain click, a blank selection and a program's own mouse drag copy nothing. Applies on reload. |
+| `confirm_close` | `"running"` | When closing a pane, a tab or a window, or quitting, asks first. `"running"` asks only when a program other than an idle shell would end with it, `"always"` asks every time, and `"never"` closes at once. See [Usage](Usage) for what counts. Applies on reload. |
 | `osc52` | `"allow"` | Whether programs may set the clipboard with OSC 52: `"allow"`, `"ask"` or `"deny"`. With `"ask"` each write waits for Allow on a consent page in the requesting pane's window, the same page reads use; Deny, Escape or two minutes without an answer drop it, Any change to `osc52` or `osc52_read` drops every program write not yet committed, approved or not, and on Windows cancels a pending reassertion; an approved write is also dropped when its pane closes or moves, its command changes or its window enters READONLY before it commits. With `"deny"` every write is refused before the clipboard is touched; the `clip` status segment shows `write denied`. Reads follow `osc52_read`. Use `"deny"` for panes that run untrusted remote programs. |
 | `osc52_read` | `"ask"` | How an OSC 52 clipboard read (`52;<kinds>;?`) is answered: `"ask"`, `"allow"` or `"deny"`. `"allow"` sends the clipboard's text, at most 8 MiB, one ST-terminated reply per requested destination (`c` then `p` for `cp`). `"ask"` holds the read and opens a consent page in the requesting pane's window, naming its tab and pane by number: Allow sends the text as `"allow"` does, and Deny, Escape, a click outside the page or 120 s without an answer send an empty reply. The page opens only while that window is frontmost and the command palette is closed; it never raises a window or takes focus. `"deny"` drops reads silently. Changing `osc52` or `osc52_read` cancels every read still waiting or being read. The `clip` status segment shows `read refused` for every read. OSC 5522 reads follow the same policy (`deny` answers `EPERM`); see [Terminal IO and VT](Terminal-IO-and-VT). |
 | `clipboard_write_limit_bytes` | `67108864` | Most decoded bytes one OSC 52 or OSC 1337 `Copy=:` write, or one OSC 5522 write transaction, may hold, in memory only; values above 536870912 (512 MiB) are clamped. A reload applies to writes that start afterwards, at most half the process clipboard staging budget. macOS refuses program writes over 512 KiB. |
 
-The scrollback row setting and the memory budget both apply. Rich rows can hit
-the byte budget before the row count. See [Memory](Memory).
+A pane keeps the rows you ask for while they fit in about 24 MiB, which it shares with the
+screen. A row of plain text costs about one byte per character, so 50,000 rows of ordinary output
+fit. Rows with many colors, links or combining marks cost more. When the memory runs out, the oldest
+rows go, the log says so once per pane, and the `history` segment of the status line shows
+`History: trimmed`. See [Memory](Memory).
 
 #### `[appearance]`
 
@@ -179,6 +189,12 @@ configured, SonicTerm logs a warning with the configured and applied values.
 The scrollbar thumb can be dragged. Clicking its track moves one viewport.
 `auto` shows it during scrolling, dragging, or pointer proximity to the pane’s
 right edge.
+
+#### `[render]`
+
+| Key | Default | Behavior |
+| --- | --- | --- |
+| `alt_screen_bg_fill` | `"v2"` | Accepts `v1` or `v2` so existing files load, but nothing reads it. |
 
 #### `[accessibility]`
 
@@ -232,7 +248,7 @@ Every segment except `mem` and `window` shows only while it has something to say
 
 | Segment | Shows | Default priority | Default click |
 | --- | --- | --- | --- |
-| `alerts` | `Alerts: #2 #3`, the numbers of this window's tabs that need you, in tab order: a bell rang there, or a command that ran at least `min_secs` finished there (OSC 133 shell integration), while the tab was not active. More than four read `#2 #3 #5 #6 +2`; marks in other windows add `+1 window`. Alert marks add no dot to the tab title; program-status icons remain independent. Visiting the tab clears its mark, and a bell or command end that happened while you were looking at the tab never marks it later. The spoken value names each source ("bell", "finished after 2m14s"); it never says a program is waiting for input. The `notify` source is accepted but marks nothing until SonicTerm parses program notifications; ConEmu OSC 9 subcommands such as `9;4` progress are never notifications. Kept when the window is narrow. | 990 | Goes to the next marked tab after the active one, wrapping, then to the next window with marks. |
+| `alerts` | `Alerts: #2 #3`, the numbers of this window's tabs that need you, in tab order: a bell rang there, or a command that ran at least `min_secs` finished there (OSC 133 shell integration), while the tab was not active. More than four read `#2 #3 #5 #6 +2`; marks in other windows add `+1 window`. Alert marks add nothing to the tab title. The bell on a tab that rang shows whether or not this segment is listed (see [Usage](Usage#bell)); program-status icons remain independent. Visiting the tab clears its mark, and a bell or command end that happened while you were looking at the tab never marks it later. The spoken value names each source ("bell", "finished after 2m14s"); it never says a program is waiting for input. The `notify` source is accepted but marks nothing until SonicTerm parses program notifications; ConEmu OSC 9 subcommands such as `9;4` progress are never notifications. Kept when the window is narrow. | 990 | Goes to the next marked tab after the active one, wrapping, then to the next window with marks. |
 | `clip` | For `hold_secs` after a program sent OSC 52 clipboard requests, what SonicTerm did with the last one and which tab sent it: `Clip: 2.10 KB by #2` (written), `Clip: ✗ failed by #2` (the native clipboard refused the write), `Clip: ⚠ write denied by #2` (`[terminal] osc52 = "deny"`), `Clip: ⚠ read refused by #2` (`osc52_read = "deny"`; no clipboard contents are sent), `Clip: ⚠ waiting for you by #2` (a read or an `osc52 = "ask"` write waits for its consent page; shown until it is answered, past `hold_secs`), or, dim, `refused (selection p)`, `refused (too large)` (over `clipboard_write_limit_bytes` decoded), `refused (invalid)` (malformed Base64) or `refused (busy)` (the clipboard staging budget, the 8 pending program writes, or the consent tickets are full). `×N` counts the requests the hold covers. The source reads `by another window` or `by a closed tab` when the tab is not in this window. It never shows clipboard text and does not claim the clipboard still holds what was written. Inside tmux the source is the tab running tmux. Refusals are logged at debug, at most one line per pane per second. | 760 | Goes to the source tab in its window. |
 | `cpu` | `CPU: 14%`, SonicTerm's own CPU use (user plus system time of every thread; child processes excluded) over the last `update_interval_ms`. `core` makes 100% one busy core, as Activity Monitor's `% CPU` and `top`'s `%CPU` show it; `total` makes 100% every logical core, as Task Manager's `CPU` column shows it. It appears at `min_percent` and hides only after `hold_samples` consecutive samples below `min_percent × hide_ratio`. The first sample after enabling or waking shows nothing. The strip's own redraws are part of what it measures. Only in `diagnostics`. | 380 | Opens the Memory Usage report. |
 | `frame` | `Frame: 4.1 ms · GPU`: the mean CPU-side time, from the start of collection to settlement, of the content frames this window presented in the last interval, and the presenter (`GPU`, `GPU (software)` for wgpu on a CPU adapter, or `GDI`, only on Windows). It is not GPU completion time. A frame counts only when it settled a change other than the strip or the cursor blink, so a blinking cursor in an idle shell reads as idle; a strip-only attempt that has to retry does not count, and a content attempt that retries counts once. The frame rate is in the spoken value. It never requests a frame to measure. With `always` an idle window reads `idle · GPU`. Only in `diagnostics`. | 360 | None. |
@@ -250,7 +266,7 @@ Every segment except `mem` and `window` shows only while it has something to say
 | `ime` | Only an input-method problem: `IME: ⚠ discarded (copy mode)` for `hold_secs` after copy mode dropped a commit, or `IME: → search` / `IME: → palette` while a composition will commit to the search field or the command palette instead of the pane. An ordinary composition into the pane shows nothing. Where the platform reports no composition events (some Wayland setups), only the copy-mode warning can appear. Not in a preset. | 500 | None. |
 | `scroll` | `Scroll: ↑ 340` while the focused pane is scrolled back. | 400 | Returns the pane to the bottom. |
 | `window` | The window's name, `#2 Work`: the same text its native title shows, as last written to it, so a program's rapid retitles reach it at most four times a second. The `#N` is dim. Its centre sits on the window's midline; segments listed before it in the centre list run to its left, those after it to its right, and the group moves only as far as the side lists push it. With `hide_sensitive` a tab's title (which can hold a path or host) reads `SonicTerm`, in the drawn and spoken text; a name set with Rename Window stays. The native title is not redacted. On a narrow strip `#N` goes first, then the name shortens in the middle. | 700, protected | Opens **Rename Window**. |
-| `history` | `History: trimmed` in amber after SonicTerm dropped rows from the focused pane's scrollback because its history passed the grid's memory budget; the spoken value gives the row count. Scrolling past the `[terminal] scrollback` limit, a clear, a resize or a lowered limit never shows it. It stays until a click on it or a program clears scrollback (`CSI 3 J`, as `clear` does in most shells), and shows again after a later trim. SonicTerm has no clear-scrollback action, so those are the two ways to acknowledge it. | 300 | Acknowledges the trim. |
+| `history` | `History: trimmed` in amber after SonicTerm dropped rows from the focused pane's scrollback because its history passed the grid's memory budget; the spoken value gives the row count. Scrolling past the `[terminal] scrollback` limit, a clear, a resize or a lowered limit never shows it. It stays until a click on it, until you run **Clear Scrollback**, or until a program clears scrollback (`CSI 3 J`, as `clear` does in most shells), and shows again after a later trim. | 300 | Acknowledges the trim. |
 | `font` | `Scale: 115%`: the live font size as a percent of the configured size, rounded to a whole percent, shown only while that is not 100%. The spoken value is "115 percent". Every preset that lists `scroll` puts it directly before `scroll`, so a zoomed, scrolled-back pane in copy mode reads `COPY | Scale: 115% | Scroll: ↑ 340`. The size is app-wide, so every window shows the same value. | 280 | Resets the font size (`reset_font_size`). |
 | `zoom` | Opt-in. A `ZOOM` chip (bold text in the active tab title color, or the theme foreground under 3:1, no background), with no name, while a split pane of the active tab is zoomed to fill it. | 260 | Toggles pane zoom (`toggle_pane_zoom`). |
 | `size` | Opt-in. `Size: 120×40`, the focused pane's columns and rows, for `hold_ms` after its grid was resized (a window resize, a split, a font-size or display-scale change). A pane's first frame, a new tab, a restored session, a tear-out and a focus change to another pane show nothing. | 80 | None. |
@@ -366,8 +382,8 @@ names did not change. The following settings apply to existing windows:
 
 Some settings affect only objects created after the reload:
 
-- `cols`, `rows`, `decorations`, and the native `backdrop` affect new windows;
-- `shell` and `term_program` affect new panes;
+- `cols`, `rows`, `titlebar`, and the native `backdrop` affect new windows;
+- `shell`, `shell_args` and `term_program` affect new panes;
 - logging settings require a restart.
 
 Platform capability normalization runs before a startup or reload config becomes
@@ -380,6 +396,18 @@ Changing `backdrop` or `software_render_mode` can involve native window setup.
 Restart SonicTerm when you need the complete native-window change, not only the
 live renderer policy. A live `subpixel_aa` change invalidates and redraws the
 presented frame without rebuilding fonts, raster tiles, or either atlas.
+
+### Files that do not load
+
+At startup, a config file with a mistake is not used: SonicTerm starts with the
+defaults. On a reload it changes nothing, and the settings in use stay. Either way
+the frontmost window shows a notification with the file's name, the line and the
+reason, such as `sonicterm.toml, line 12: wrong type: string, expected f32`. It never
+shows text from the file. The theme and keymap files are reported the same way, one
+line for each file. The notification closes after five seconds, or as soon as a
+reload loads every file. The [status line](#status_line)'s `health` segment and the
+About window keep the error until that file loads. A check of `[status_line]` values
+names the key instead of the line.
 
 ### Saving current settings
 

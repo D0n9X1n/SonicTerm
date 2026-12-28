@@ -47,6 +47,11 @@ can also start it for a published release ([Comparing with other
 terminals](Development-and-Release#comparing-with-other-terminals)). A pull request or a
 branch push never starts it, and it is never pull-request evidence.
 
+`.github/workflows/upstream-benchmarks.yml` (`Upstream benchmarks`) runs kitty's and Alacritty's own
+benchmarks in SonicTerm and other terminals on macOS, Windows or Linux. Only a person starts it, and
+nothing waits for it ([Running other projects'
+benchmarks](Development-and-Release#running-other-projects-benchmarks)).
+
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
 Windows, and Ubuntu jobs must each finish successfully on the exact reviewed

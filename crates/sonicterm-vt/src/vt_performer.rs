@@ -59,6 +59,7 @@ impl Performer {
             events: Vec::new(),
             hyperlinks: HyperlinkRegistry::new(),
             current_hyperlink: None,
+            charsets: Default::default(),
             hyperlink_reclaim_scanned_at: 0,
             hyperlink_reclaim_backoff: 0,
             saved_cursors: [None; 2],
@@ -70,6 +71,7 @@ impl Performer {
             app_keypad: false,
             backarrow_key: false,
             newline_mode: false,
+            origin_mode: false,
             modify_other_keys: 0,
             win32_input: false,
             keyboard_protocol_epoch: 0,
@@ -102,6 +104,7 @@ impl Performer {
             theme_color_scheme: None,
             reported_theme: None,
             color_scheme_updates: false,
+            grapheme_clusters: false,
             cursor_request: None,
             cursor_visible: true,
             kitty_notifications: kitty_notify::KittyNotifications::default(),
@@ -109,6 +112,8 @@ impl Performer {
             scroll_top: None,
             scroll_bottom: None,
             fast_path_ready: true,
+            #[cfg(test)]
+            unseen_bytes: 0,
             last_printed_char: None,
             tap: None,
             dcs_capture: None,
@@ -119,6 +124,8 @@ impl Performer {
             kitty_kbd_flags: [Vec::new(), Vec::new()],
             pointer_shape: super::vt_pointer_shape::PointerShapeState::default(),
             image_yield: false,
+            may_hold_images: false,
+            told_image_erase: None,
         }
     }
 
@@ -131,16 +138,6 @@ impl Performer {
         let top = self.scroll_top.unwrap_or(0);
         let bot = self.scroll_bottom.unwrap_or(rows.saturating_sub(1));
         (top, bot)
-    }
-
-    /// Queue a media event stamped with the grid's scroll count, so the host can keep an image
-    /// anchored at the event's row beside the text it was drawn with as the screen scrolls.
-    pub(super) fn push_media(&mut self, mut event: MediaEvent) {
-        event.scroll_mark = self.grid.lines_scrolled();
-        // A Sixel or iTerm2 image ends the prefix; a kitty command decides that itself.
-        self.image_yield |=
-            matches!(event.protocol, MediaProtocol::Sixel | MediaProtocol::Iterm2File);
-        self.events.push(VtEvent::Media(event));
     }
 
     /// The row `count` rows up, stopping at the scroll region's top margin, or at the first row
@@ -219,8 +216,10 @@ impl Performer {
         #[cfg(test)]
         ERASE_FILL_BUILDS.set(ERASE_FILL_BUILDS.get() + 1);
         let mut flags = self.flags;
-        // Erased blanks retain colors, not underline ink; explicitly printed spaces keep their SGR rendition.
-        flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE);
+        // Erased blanks retain colors, not line ink; explicitly printed spaces keep their SGR rendition.
+        flags.remove(
+            CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE | CellFlags::OVERLINE,
+        );
         let mut cell = Cell::plain(' ', self.fg, self.bg, flags);
         cell.set_hyperlink(self.current_hyperlink);
         cell
@@ -230,15 +229,16 @@ impl Performer {
     /// only the character that triggers a wrap is printed alone, because only a wrap can consume
     /// the scroll region and the styled erase cell.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
-        let plain = self.current_hyperlink.is_none()
-            && self.underline_style == UnderlineStyle::Single
-            && self.underline_color.is_none();
+        if self.charsets.graphics_active() || self.grid.insert_mode() {
+            // When: graphics_active or insert_mode is true, each character is mapped or makes room.
+            for &byte in bytes {
+                self.print_graphic(char::from(byte));
+            }
+            return;
+        }
         let mut rest = bytes;
         while let Some(&first) = rest.first() {
-            if plain
-                && self.grid.pending_wrap()
-                && self.scroll_top.is_none()
-                && self.scroll_bottom.is_none()
+            if self.grid.pending_wrap() && self.scroll_top.is_none() && self.scroll_bottom.is_none()
             {
                 // Without margins the wrap needs only the fill, and then the run goes on in bulk.
                 self.grid.wrap_pending_line(self.erase_fill_cell());
@@ -252,7 +252,7 @@ impl Performer {
             }
             let (segment, after) = rest.split_at(room.min(rest.len()));
             rest = after;
-            if plain && self.put_ascii_segment(segment) {
+            if self.put_ascii_segment(segment) {
                 // When: put_ascii_segment took the whole segment, nothing in it is left to print.
                 continue;
             }
@@ -264,25 +264,72 @@ impl Performer {
         }
     }
 
-    /// Apply an SGR whose parameters are only digits and semicolons, or change nothing.
-    pub(super) fn apply_plain_sgr(&mut self, text: &[u8]) -> bool {
+    /// Run a whole CSI whose parameters are numbers and separators, when it changes colors, moves the
+    /// cursor or edits cells. Any other changes nothing here and belongs to vte.
+    pub(super) fn run_plain_csi(&mut self, text: &[u8], action: u8) -> bool {
+        let mode = match text {
+            b"?1" => Some(1),
+            b"?25" => Some(25),
+            _ => None,
+        };
+        if let Some(mode) = mode.filter(|_| matches!(action, b'h' | b'l')) {
+            // When: `mode` is the cursor's or its keys', which full-screen programs set all the time,
+            // nothing is owed to the host.
+            self.handle_dec_private_mode([mode], action == b'h');
+            self.fast_path_ready = true;
+            return true;
+        }
+        // As many values as vte keeps, and for each whether a colon ties it to the one before.
         let mut values = [0u16; 32];
+        let mut tied = [false; 33];
         let mut count = 0;
+        let mut grouped = false;
         for &byte in text {
             match byte {
                 b'0'..=b'9' => {
                     values[count] =
                         values[count].saturating_mul(10).saturating_add(u16::from(byte - b'0'));
                 }
-                b';' if count + 1 < values.len() => count += 1,
+                b';' | b':' if count + 1 < values.len() => {
+                    count += 1;
+                    tied[count] = byte == b':';
+                    grouped |= tied[count];
+                }
                 _ => {
-                    // When: byte is no digit, or one parameter too many, vte decides what it means.
+                    // When: byte is neither, or one value too many, vte decides what it means.
                     return false;
                 }
             }
         }
+        if action != b'm' {
+            // When: action is not `m`, only a function without grouped values is run here.
+            if grouped {
+                // When: grouped values belong to no function here, vte ignores the sequence.
+                return false;
+            }
+            let known = self.edit_screen(char::from(action), values[0], values[1]);
+            if known && action != b'b' {
+                self.reset_last_printed_char();
+            }
+            self.fast_path_ready |= known;
+            return known;
+        }
         self.reset_last_printed_char();
-        self.apply_sgr(values[..=count].iter().map(std::slice::from_ref));
+        let values = &values[..=count];
+        if grouped {
+            // A new parameter starts at each value that no colon ties to the one before.
+            self.apply_sgr(values.chunk_by({
+                let mut next = 0;
+                let tied = &tied;
+                move |_, _| {
+                    next += 1;
+                    tied[next]
+                }
+            }));
+        } else {
+            // When: grouped is false, every value is a parameter of its own.
+            self.apply_sgr(values.iter().map(std::slice::from_ref));
+        }
         self.fast_path_ready = true;
         true
     }
@@ -292,13 +339,24 @@ impl Performer {
         let plain = self.current_hyperlink.is_none()
             && self.underline_style == UnderlineStyle::Single
             && self.underline_color.is_none()
-            && self.tap.is_none();
+            && self.tap.is_none()
+            && !self.charsets.graphics_active()
+            && !self.grid.insert_mode();
         let mut offset = 0;
         while let Some(character) = text[offset..].chars().next() {
             if plain {
                 // When: plain holds, no cell needs rare attributes or the tap, so write in bulk.
+                let run = self.text_without_joins(&text[offset..]);
+                if !run.is_empty()
+                    && self.grid.pending_wrap()
+                    && self.scroll_top.is_none()
+                    && self.scroll_bottom.is_none()
+                {
+                    // Without margins the wrap needs only the fill, and then the run goes on in bulk.
+                    self.grid.wrap_pending_text(character, self.erase_fill_cell());
+                }
                 let (taken, last) =
-                    self.grid.put_text_run(&text[offset..], self.fg, self.bg, self.graphic_flags());
+                    self.grid.put_text_run(run, self.fg, self.bg, self.graphic_flags());
                 if let Some(last) = last {
                     // When: last is a character, the grid took text up to it; ask again after it.
                     self.last_printed_char = Some(last);
@@ -318,8 +376,26 @@ impl Performer {
 
     /// Write a segment that fits on the cursor's row at once, or return false with nothing changed.
     fn put_ascii_segment(&mut self, segment: &[u8]) -> bool {
-        if !self.grid.try_put_ascii_run(segment, self.fg, self.bg, self.graphic_flags()) {
-            // When: try_put_ascii_run refuses the row, the caller prints each character.
+        let (style, color) = self.shown_underline(' ');
+        let plain =
+            self.current_hyperlink.is_none() && style == UnderlineStyle::Single && color.is_none();
+        let flags = self.graphic_flags();
+        let taken = if plain {
+            self.grid.try_put_ascii_run(segment, self.fg, self.bg, flags)
+        } else {
+            // When: `plain` is false, each cell carries the link or underline style.
+            self.grid.try_put_linked_ascii_run(
+                segment,
+                self.fg,
+                self.bg,
+                flags,
+                self.current_hyperlink,
+                style,
+                color,
+            )
+        };
+        if !taken {
+            // When: `taken` is false, the row refused the segment and the caller prints each character.
             return false;
         }
         // REP repeats the segment's last character, and an armed tap observes every graphic in order.
@@ -332,7 +408,46 @@ impl Performer {
         true
     }
 
+    /// The start of `text` that no cluster before it can go on with, or all of it while the program
+    /// does not count clusters.
+    fn text_without_joins<'text>(&self, text: &'text str) -> &'text str {
+        if !self.grapheme_clusters {
+            // When: grapheme_clusters is off, only a zero-width character joins a cell.
+            return text;
+        }
+        let end = text.find(Grid::may_join_cluster).unwrap_or(text.len());
+        &text[..end]
+    }
+
+    /// Join `character` to the cluster just printed, if mode 2027 is on and it goes on with it.
+    fn join_cluster(&mut self, character: char) -> bool {
+        if !self.grapheme_clusters
+            || self.last_printed_char.is_none()
+            || !Grid::may_join_cluster(character)
+        {
+            // When: grapheme_clusters is off, or a function ran since last_printed_char, nothing joins.
+            return false;
+        }
+        let region = (self.scroll_top.is_some() || self.scroll_bottom.is_some())
+            .then(|| self.effective_scroll_region());
+        if !self.grid.join_cluster(character, region, self.erase_fill_cell()) {
+            // When: join_cluster refuses, the character starts a cluster of its own.
+            return false;
+        }
+        self.last_printed_char = Some(character);
+        if let Some(tap) = self.tap.as_mut() {
+            // A stream reader armed the `tap`: the joined character is recorded too.
+            tap.push(character);
+        }
+        true
+    }
+
     pub(super) fn print_graphic(&mut self, character: char) {
+        let character = self.charsets.map(character);
+        if self.join_cluster(character) {
+            // When: join_cluster took the character, it has no cell of its own.
+            return;
+        }
         // The grid's widest Unicode scalar is U+17D8 (three columns). Leave the
         // exact width lookup to the grid, including combining marks at the margin.
         if !character.is_ascii()
@@ -348,7 +463,18 @@ impl Performer {
         self.write_graphic(character, region, self.erase_fill_cell());
     }
 
-    fn graphic_flags(&self) -> CellFlags {
+    /// The underline that `character`'s cell keeps. Programs leave a color or style set after their
+    /// underline ends; without one it would show nothing and still cost the cell a box. A Kitty
+    /// placeholder is no ASCII, and names its placement by that color.
+    fn shown_underline(&self, character: char) -> (UnderlineStyle, Option<Color>) {
+        if character.is_ascii() && !self.flags.contains(CellFlags::UNDERLINE) {
+            // When: an ASCII `character` has no UNDERLINE, nothing draws the style or the color.
+            return (UnderlineStyle::Single, None);
+        }
+        (self.underline_style, self.underline_color)
+    }
+
+    pub(super) fn graphic_flags(&self) -> CellFlags {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
         if matches!(self.grid.semantic().mode, SemanticMode::Input { .. }) {
@@ -360,14 +486,15 @@ impl Performer {
     fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
         #[cfg(test)]
         SCALAR_GRAPHICS.set(SCALAR_GRAPHICS.get() + 1);
+        let (style, color) = self.shown_underline(character);
         self.grid.put_char_styled_in_region(
             character,
             self.fg,
             self.bg,
             self.graphic_flags(),
             self.current_hyperlink,
-            self.underline_style,
-            self.underline_color,
+            style,
+            color,
             region,
             fill,
         );
@@ -378,115 +505,21 @@ impl Performer {
         }
     }
 
-    pub(super) fn clear_decrqss(&mut self) {
-        self.decrqss = None;
-        self.decrqss_awaiting_backslash = false;
-    }
-
-    pub(super) fn observe_decrqss_terminator(&mut self, byte: u8) {
-        let Some(request) = self.decrqss else {
-            // When: decrqss is absent, ordinary escape and media handling retain byte ownership.
-            return;
-        };
-        let complete = if self.decrqss_awaiting_backslash {
-            self.clear_decrqss();
-            byte == b'\\'
-        } else {
-            // When: decrqss_awaiting_backslash is false, distinguish payload from cancellation or the start of ST.
-            match byte {
-                0x9c => {
-                    self.clear_decrqss();
-                    true
-                }
-                0x1b => {
-                    self.decrqss_awaiting_backslash = true;
-                    false
-                }
-                0x18 | 0x1a => {
-                    self.clear_decrqss();
-                    false
-                }
-                0x7f..=0xff => {
-                    // Ignored vte payload bytes must still invalidate the selector.
-                    self.decrqss = Some(DecrqssRequest::Unsupported);
-                    false
-                }
-                _ => false,
-            }
-        };
-        if complete {
-            // When: complete is true, request selects a truthful Sgr reply or an unsupported-selector response.
-            if request == DecrqssRequest::Sgr {
-                // Serialize the current rendition rather than an assumed probe result.
-                self.reply_current_sgr();
-            } else {
-                // Unsupported selectors must not invent a status string.
-                self.reply(b"\x1bP0$r\x1b\\");
-            }
-        }
-    }
-
-    fn reply_current_sgr(&self) {
-        use std::fmt::Write as _;
-
-        // Fixed rendition fields bound this reply independently of request length.
-        let mut reply = String::from("\x1bP1$r0");
-        for (flag, code) in [(CellFlags::BOLD, 1), (CellFlags::DIM, 2), (CellFlags::ITALIC, 3)] {
-            if self.flags.contains(flag) {
-                // When: flags contains this rendition bit, include its SGR code after the reset prefix.
-                let _ = write!(reply, ";{code}");
-            }
-        }
-        if self.flags.contains(CellFlags::UNDERLINE) {
-            // When: UNDERLINE is active, preserve its exact style in the colon-form SGR selector.
-            let style = match self.underline_style {
-                UnderlineStyle::Single => 1,
-                UnderlineStyle::Double => 2,
-                UnderlineStyle::Curly => 3,
-                UnderlineStyle::Dotted => 4,
-                UnderlineStyle::Dashed => 5,
-            };
-            let _ = write!(reply, ";4:{style}");
-        }
-        for (flag, code) in [
-            (CellFlags::BLINK, 5),
-            (CellFlags::INVERSE, 7),
-            (CellFlags::HIDDEN, 8),
-            (CellFlags::STRIKETHROUGH, 9),
-        ] {
-            if self.flags.contains(flag) {
-                // When: flags contains this rendition bit, include its SGR code after the reset prefix.
-                let _ = write!(reply, ";{code}");
-            }
-        }
-        for (code, color) in
-            [(38, self.fg), (48, self.bg), (58, self.underline_color.unwrap_or(Color::Default))]
-        {
-            // String formatting is infallible; default colors are already represented by SGR 0.
-            match color {
-                Color::Default => {
-                    // When: color is Default, the leading SGR reset already selects it.
-                }
-                Color::Indexed(index) => {
-                    // When: color is Indexed, report its palette index rather than resolving it to RGB.
-                    let _ = write!(reply, ";{code};5;{index}");
-                }
-                Color::Rgb(red, green, blue) => {
-                    // When: color is Rgb, preserve all three truecolor components.
-                    let _ = write!(reply, ";{code};2;{red};{green};{blue}");
-                }
-            }
-        }
-        reply.push_str("m\x1b\\");
-        self.reply(reply.as_bytes());
-    }
-
-    fn reset_attrs(&mut self) {
+    pub(super) fn reset_attrs(&mut self) {
         self.fg = Color::Default;
         self.bg = Color::Default;
         self.flags = CellFlags::empty();
         self.underline_style = UnderlineStyle::Single;
         self.underline_color = None;
+    }
+
+    /// Show a hidden cursor. The host shows or hides it from events alone, so a reset says so.
+    pub(super) fn show_cursor(&mut self) {
+        if !self.cursor_visible {
+            // The host still hides the cursor.
+            self.cursor_visible = true;
+            self.events.push(VtEvent::CursorVisibility(true));
+        }
     }
 
     pub(super) fn reset_terminal(&mut self) {
@@ -508,10 +541,13 @@ impl Performer {
         self.app_keypad = false;
         self.backarrow_key = false;
         self.newline_mode = false;
+        self.origin_mode = false;
         self.modify_other_keys = 0;
         self.mouse_tracking = MouseTracking::Off;
         self.focus_reporting = false;
         self.color_scheme_updates = false;
+        self.grapheme_clusters = false;
+        self.set_reverse_video(false);
         // RIS resets the palette a program set, but not its foreground, background or cursor.
         if self.clear_palette_overrides() {
             // A removed palette entry drew another color, so the pane repaints once.
@@ -522,13 +558,10 @@ impl Performer {
         if self.cursor_request.take().is_some() {
             self.events.push(VtEvent::CursorStyle(None));
         }
-        if !self.cursor_visible {
-            // The host shows or hides the cursor from events alone, so a reset that shows it says so.
-            self.cursor_visible = true;
-            self.events.push(VtEvent::CursorVisibility(true));
-        }
+        self.show_cursor();
         self.set_synchronized_output(false);
         self.current_hyperlink = None;
+        self.charsets = Default::default();
         self.scroll_top = None;
         self.scroll_bottom = None;
         self.last_printed_char = None;
@@ -539,10 +572,13 @@ impl Performer {
         }
         self.clear_pointer_shapes();
         self.grid.set_autowrap(true);
+        self.grid.set_insert_mode(false);
+        self.grid.reset_tab_stops();
         if self.grid.is_alt() {
             self.grid.leave_alt_screen();
         }
         self.grid.erase_screen_with(Cell::default());
+        self.erase_images_in_display(2, (0, 0));
         self.grid.goto(0, 0);
         // The alternate screen's state left with it above; the primary's resets.
         self.grid.reset_semantic();
@@ -618,6 +654,8 @@ impl Performer {
                 39 => self.fg = Color::Default,
                 40..=47 => self.bg = Color::Indexed((parameter - 40) as u8),
                 49 => self.bg = Color::Default,
+                53 => self.flags |= CellFlags::OVERLINE,
+                55 => self.flags.remove(CellFlags::OVERLINE),
                 90..=97 => self.fg = Color::Indexed((parameter - 90 + 8) as u8),
                 100..=107 => self.bg = Color::Indexed((parameter - 100 + 8) as u8),
                 38 => {

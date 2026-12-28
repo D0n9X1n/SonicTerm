@@ -378,28 +378,6 @@ fn exports_color_conversion_helpers() {
     assert_eq!(rgba[3], 1.0);
 }
 
-/// The legacy alpha-only pipeline retains its source-compatible callable API.
-#[test]
-fn legacy_text_pipeline_api_remains_callable() {
-    use crate::text_pipeline::{GlyphInstance, TextPipeline};
-    use wgpu::{BindGroup, Device, Queue, RenderPass, TextureFormat};
-
-    fn draw<'pass>(
-        pipeline: &'pass mut TextPipeline,
-        device: &Device,
-        queue: &Queue,
-        pass: &mut RenderPass<'pass>,
-        bind_group: &'pass BindGroup,
-        instances: &[GlyphInstance],
-    ) {
-        pipeline.draw(device, queue, pass, bind_group, instances);
-    }
-
-    let _: fn(&Device, TextureFormat, u64) -> TextPipeline = TextPipeline::new;
-    let _: fn(&TextPipeline) -> u64 = TextPipeline::capacity;
-    let _ = draw;
-}
-
 #[test]
 fn render_cleanup_uses_authored_documentation_policy_without_shadowed_deny() {
     // The authored contract checker owns documentation enforcement without a contradictory crate lint.
@@ -407,14 +385,6 @@ fn render_cleanup_uses_authored_documentation_policy_without_shadowed_deny() {
     assert!(source.contains("#![allow(missing_docs)]"));
     assert!(source.contains("#![forbid(unsafe_op_in_unsafe_fn)]"));
     assert!(!source.contains("#![deny(missing_docs)]"));
-}
-
-#[test]
-fn render_cleanup_preserves_loader_compatibility_signatures() {
-    // Explicit attachment remains observable without reintroducing production loader plumbing.
-    use crate::core::GpuRenderer;
-    let _: fn(&mut GpuRenderer, ()) = GpuRenderer::set_async_loader;
-    let _: for<'a> fn(&'a GpuRenderer) -> Option<&'a ()> = GpuRenderer::async_loader;
 }
 
 #[test]
@@ -442,23 +412,19 @@ fn viewport_compatibility_names_preserve_grid_and_clamping_contract() {
 }
 
 #[test]
-fn render_cleanup_startup_omits_loader_attachment_and_keeps_device_waker() {
-    // Startup retains GPU-stop notifications without claiming a background font loader.
+fn render_cleanup_startup_keeps_device_waker() {
+    // Startup retains GPU-stop notifications.
     let source = include_str!("../../sonicterm-app/src/app/event_loop.rs");
     assert_eq!(source.matches("renderer.set_device_state_waker(").count(), 1);
     assert!(source.contains("super::gpu_device_state_waker("));
-    assert!(!source.contains("build_async_fallback_loader_for_proxy("));
-    assert!(!source.contains(".set_async_loader("));
 }
 
 #[test]
-fn render_cleanup_child_setup_omits_loader_attachment_and_keeps_device_waker() {
-    // Child setup keeps generation-tagged recovery wakes without attaching the compatibility slot.
+fn render_cleanup_child_setup_keeps_device_waker() {
+    // Child setup keeps generation-tagged recovery wakes.
     let source = include_str!("../../sonicterm-app/src/app/tear_out.rs");
     assert_eq!(source.matches("renderer.set_device_state_waker(").count(), 1);
     assert!(source.contains("super::gpu_recovery::generation_waker("));
-    assert!(!source.contains("build_async_fallback_loader_for_proxy("));
-    assert!(!source.contains(".set_async_loader("));
 }
 
 #[test]

@@ -8,7 +8,7 @@ exclude = ["crates/sonicterm-winit"]
 winit = { path = "crates/sonicterm-winit" }
 
 [workspace.package]
-version = "1.6.6"
+version = "1.6.7"
 edition = "2021"
 # Raised to what the lockfile actually requires rather than an aspirational
 # floor: `enum-map` needs 1.95 and reaches the shipping app through
@@ -23,28 +23,28 @@ readme = "README.md"
 
 [workspace.dependencies]
 # Internal
-sonicterm-types = { path = "crates/sonicterm-types", version = "1.6.6" }
-sonicterm-resource = { path = "crates/sonicterm-resource", version = "1.6.6" }
-sonicterm-vt = { path = "crates/sonicterm-vt", version = "1.6.6" }
-sonicterm-grid = { path = "crates/sonicterm-grid", version = "1.6.6" }
-sonicterm-cfg = { path = "crates/sonicterm-cfg", version = "1.6.6" }
-sonicterm-io = { path = "crates/sonicterm-io", version = "1.6.6" }
-sonicterm-text = { path = "crates/sonicterm-text", version = "1.6.6" }
-sonicterm-ui = { path = "crates/sonicterm-ui", version = "1.6.6" }
-sonicterm-render-model = { path = "crates/sonicterm-render-model", version = "1.6.6" }
-sonicterm-gpu = { path = "crates/sonicterm-gpu", version = "1.6.6" }
-sonicterm-app = { path = "crates/sonicterm-app", version = "1.6.6" }
-sonicterm-logging = { path = "crates/sonicterm-logging", version = "1.6.6" }
-sonicterm-mcp-server = { path = "crates/sonicterm-mcp-server", version = "1.6.6" }
-sonicterm-block-glyph = { path = "crates/sonicterm-block-glyph", version = "1.6.6" }
-sonicterm-engine = { path = "crates/sonicterm-engine", version = "1.6.6" }
-sonicterm-font = { path = "crates/sonicterm-font", version = "1.6.6" }
+sonicterm-types = { path = "crates/sonicterm-types", version = "1.6.7" }
+sonicterm-resource = { path = "crates/sonicterm-resource", version = "1.6.7" }
+sonicterm-vt = { path = "crates/sonicterm-vt", version = "1.6.7" }
+sonicterm-grid = { path = "crates/sonicterm-grid", version = "1.6.7" }
+sonicterm-cfg = { path = "crates/sonicterm-cfg", version = "1.6.7" }
+sonicterm-io = { path = "crates/sonicterm-io", version = "1.6.7" }
+sonicterm-text = { path = "crates/sonicterm-text", version = "1.6.7" }
+sonicterm-ui = { path = "crates/sonicterm-ui", version = "1.6.7" }
+sonicterm-render-model = { path = "crates/sonicterm-render-model", version = "1.6.7" }
+sonicterm-gpu = { path = "crates/sonicterm-gpu", version = "1.6.7" }
+sonicterm-app = { path = "crates/sonicterm-app", version = "1.6.7" }
+sonicterm-logging = { path = "crates/sonicterm-logging", version = "1.6.7" }
+sonicterm-mcp-server = { path = "crates/sonicterm-mcp-server", version = "1.6.7" }
+sonicterm-block-glyph = { path = "crates/sonicterm-block-glyph", version = "1.6.7" }
+sonicterm-engine = { path = "crates/sonicterm-engine", version = "1.6.7" }
+sonicterm-font = { path = "crates/sonicterm-font", version = "1.6.7" }
 
 # Internal aliases preserve the crate names used by the absorbed font stack.
-config = { package = "sonicterm-font-config", path = "crates/sonicterm-font-config", version = "1.6.6" }
-fontconfig = { package = "sonicterm-fontconfig", path = "crates/sonicterm-fontconfig", version = "1.6.6" }
-freetype = { package = "sonicterm-freetype", path = "crates/sonicterm-freetype", version = "1.6.6" }
-harfbuzz = { package = "sonicterm-harfbuzz", path = "crates/sonicterm-harfbuzz", version = "1.6.6" }
+config = { package = "sonicterm-font-config", path = "crates/sonicterm-font-config", version = "1.6.7" }
+fontconfig = { package = "sonicterm-fontconfig", path = "crates/sonicterm-fontconfig", version = "1.6.7" }
+freetype = { package = "sonicterm-freetype", path = "crates/sonicterm-freetype", version = "1.6.7" }
+harfbuzz = { package = "sonicterm-harfbuzz", path = "crates/sonicterm-harfbuzz", version = "1.6.7" }
 
 # Core terminal
 vte = "0.15"
@@ -61,18 +61,10 @@ parking_lot = "0.13"
 enum-map = "3.1"
 
 # Rendering
-# T13/T14 (wezterm-takeover G3): glyphon + cosmic-text deleted. The
-# renderer now drives chrome text through `chrome_text::layout` →
-# `WeztermRasterizer` → shared `GlyphAtlas` → existing wgpu
-# `TextPipeline` (see `sonicterm-gpu/src/chrome_text.rs`). sonicterm-font
-# is the sole shaper + rasterizer.
 wgpu = "30"
 bytemuck = { version = "1.25", features = ["derive"] }
-# T5 (wezterm-takeover G2A): vendored customglyph.rs uses tiny-skia for
-# Powerline/triangle/Poly path rasterization. Version matches wezterm-gui
-# @ 577474d (`tiny-skia = "0.11"`). The crate itself is added to
-# sonicterm-block-glyph's [dependencies] by T7; T5 only pins the workspace
-# version.
+# customglyph.rs in sonicterm-block-glyph rasterizes Powerline, triangle and
+# polygon paths with tiny-skia.
 tiny-skia = "0.12"
 
 # Config / serialization

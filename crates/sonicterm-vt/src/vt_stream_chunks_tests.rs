@@ -32,8 +32,7 @@ const TEXT: &[&str] = &[
 ];
 
 /// Whole sequences: the ones a chunk may take directly, the ones it must hand over, and the mode
-/// changes that alter what the text after them does. Insert mode and the character sets are not
-/// implemented, so they must be ignored the same way however they are cut.
+/// changes that alter what the text after them does, insert mode and the character sets included.
 const SEQUENCES: &[&str] = &[
     "\x1b[m",
     "\x1b[0;1;31;44m",
@@ -74,12 +73,24 @@ const SEQUENCES: &[&str] = &[
     "\x1b[T",
     "\x1b[2;3r",
     "\x1b[r",
+    "\x1b[53;8m",
+    "\x1b[?5h",
+    "\x1b[?5l",
     "\x1b[?6h",
     "\x1b[?6l",
     "\x1b[?7l",
     "\x1b[?7h",
     "\x1b[4h",
     "\x1b[4l",
+    "\x1b[4$p",
+    "\x1b[s",
+    "\x1b[u",
+    "\x1b[2I",
+    "\x1b[Z",
+    "\x1b[g",
+    "\x1b[3g",
+    "\x1bH",
+    "\x1b[!p",
     "\x1b[20h",
     "\x1b[20l",
     "\x1b[?25l",
@@ -104,6 +115,7 @@ const SEQUENCES: &[&str] = &[
     "\x1bc",
     "\x1b(0",
     "\x1b(B",
+    "\x1b)0",
     "\x1b#8",
     "\x0e",
     "\x0f",
@@ -120,6 +132,9 @@ const SEQUENCES: &[&str] = &[
     "\x1b]12;red\x1b\\",
     "\x1bP$qm\x1b\\",
     "\x1bP$q r\x1b\\",
+    "\x1bP$qr\x1b\\",
+    "\x1bP+q436F;zz\x1b\\",
+    "\x1b[18t",
     "\x1bPq#1~~\x1b\\",
     "\x1bP1;2|ignored\x1b\\",
     "\x1b_Ga=q,i=1,f=24,s=1,v=1;AAAA\x1b\\",
@@ -293,7 +308,8 @@ fn a_stream_means_the_same_however_it_is_cut() {
         // Several streams on one screen, so later ones overwrite wide, linked and packed rows.
         for step in 0..3 {
             let bytes = stream(&mut rng);
-            let since = single.parser.grid().content_seq();
+            // Text skipped unseen advances no counter, so each parser has its own.
+            let since = [&whole, &pieces, &single].map(|fed| fed.parser.grid().content_seq());
             whole.chunk(&bytes);
             let mut rest = bytes.as_slice();
             while !rest.is_empty() {
@@ -310,9 +326,9 @@ fn a_stream_means_the_same_however_it_is_cut() {
             );
             assert_same_effects(&whole, &single, &format!("whole, {context}"));
             assert_same_effects(&pieces, &single, &format!("pieces, {context}"));
-            let changed = changed_rows(&single, since);
-            assert_eq!(changed_rows(&whole, since), changed, "whole, {context}");
-            assert_eq!(changed_rows(&pieces, since), changed, "pieces, {context}");
+            let changed = changed_rows(&single, since[2]);
+            assert_eq!(changed_rows(&whole, since[0]), changed, "whole, {context}");
+            assert_eq!(changed_rows(&pieces, since[1]), changed, "pieces, {context}");
         }
         // End any open sequence, then print through both saved cursors to compare them too.
         let probe = b"\x18\x1b8Q\x1b[?1049l\x1b8R\x1b[2b";
@@ -418,7 +434,7 @@ fn widening_during_a_flood_leaves_the_same_history_however_output_is_cut() {
         let mut fed = Fed::new(80, 24, 8_000);
         fed.chunk(b"\x1b[4:2m");
         lines[..3_607].concat().chunks(chunk_bytes).for_each(|chunk| fed.chunk(chunk));
-        fed.parser.resize_terminal(120, 24);
+        fed.parser.resize(120, 24);
         // The rest arrives the same way every time, so only the first cut can make a difference.
         lines[3_607..].concat().chunks(1_024).for_each(|chunk| fed.chunk(chunk));
         while fed.parser.grid_mut().compact_cold_history() {}

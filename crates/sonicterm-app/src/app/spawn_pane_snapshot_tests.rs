@@ -3,6 +3,7 @@ use crate::app::pane_publication::ViewKey;
 use crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles;
 use sonicterm_mcp_server::test_support::SignalProbe;
 use sonicterm_ui::search::SearchState;
+use sonicterm_ui::selection::Selection;
 
 // Exercise the private worker path with the window fixture's own pane and counter handles.
 // Joining after notification separates completed producer work from the UI's first take.

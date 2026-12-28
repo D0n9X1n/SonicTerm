@@ -1,7 +1,7 @@
 //! Opaque hyperlink id.
 //!
 //! The actual `HyperlinkRegistry` (and the URI strings it interns) lives in
-//! `sonicterm-core::hyperlink`. We expose only the id here so that types like
+//! `sonicterm-grid::hyperlink`. We expose only the id here so that types like
 //! [`crate::Cell`] can carry a reference without dragging the registry into
 //! every consumer.
 

@@ -115,7 +115,7 @@ fn a_direct_launch_resizes_through_the_handle() {
         cwd: root.path().into(),
     };
     let pty = PtyHandle::spawn_command(&spawn, 80, 24, &ShellSpawnOpts::default()).expect("spawn");
-    (pty.resize)(100, 30).expect("resize");
+    (pty.resize)(100, 30, (0, 0)).expect("resize");
     std::fs::write(root.path().join("gate"), b"").expect("open the gate");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let size = loop {
@@ -128,4 +128,31 @@ fn a_direct_launch_resizes_through_the_handle() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     assert_eq!(size.trim(), "30 100");
+}
+
+/// A program can read the terminal's pixel size from its first instant, whichever way it was
+/// started, and a resize or a new cell size updates it.
+#[cfg(unix)]
+#[test]
+fn the_terminal_reports_its_pixel_size() {
+    let opts = || ShellSpawnOpts { clean_e2e: true, cell_px: (10, 20), ..Default::default() };
+    let direct =
+        CommandSpawn { program: "/bin/cat".into(), args: Vec::new(), cwd: std::env::temp_dir() };
+    let shell = ShellSpawnOpts { shell: Some("/bin/sh".into()), ..opts() };
+    for pty in [
+        PtyHandle::spawn_command(&direct, 80, 24, &opts()).expect("spawn directly"),
+        PtyHandle::spawn_default_shell(80, 24, shell).expect("spawn a shell"),
+    ] {
+        let size = || {
+            let master = pty.teardown.as_ref().expect("live custody").master.lock();
+            let native = master.as_ref().and_then(|master| master.value.as_ref()).expect("master");
+            let size = native.get_size().expect("read the size");
+            (size.cols, size.rows, size.pixel_width, size.pixel_height)
+        };
+        assert_eq!(size(), (80, 24, 800, 480));
+        (pty.resize)(100, 30, (9, 18)).expect("resize");
+        assert_eq!(size(), (100, 30, 900, 540));
+        (pty.resize)(100, 30, (18, 36)).expect("the cells grew");
+        assert_eq!(size(), (100, 30, 1800, 1080));
+    }
 }

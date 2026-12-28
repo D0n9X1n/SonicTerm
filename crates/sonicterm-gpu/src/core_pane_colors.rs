@@ -1,5 +1,5 @@
 //! A pane's colors: the window theme under the colors its program set with OSC 4, 10-12, 17, 19
-//! and 21.
+//! and 21, and with DECSCNM, which swaps the two default colors.
 //!
 //! Every cell color path resolves through [`PaneColors`], so a pane's glyphs, inverse and dim
 //! cells, backgrounds, decorations and cursor agree. A pane without program colors carries no
@@ -38,24 +38,53 @@ impl<'frame> PaneColors<'frame> {
         self.overrides.and_then(|overrides| overrides.dynamic(target)).map(chrome)
     }
 
-    /// The pane's default foreground: the program's, else the theme's.
-    #[must_use]
-    pub fn foreground(&self) -> ChromeColor {
-        self.dynamic(DynamicColor::Foreground)
-            .unwrap_or_else(|| hex_to_chrome_color(self.theme.colors.foreground.0.as_str()))
+    /// Whether reverse video swaps the two default colors.
+    fn reversed(&self) -> bool {
+        self.overrides.is_some_and(ColorOverrides::reversed)
     }
 
-    /// The pane's default background: the program's, else the theme's.
+    /// The default color of `target`, before reverse video: the program's, else the theme's.
+    fn default_of(&self, target: DynamicColor) -> ChromeColor {
+        self.dynamic(target).unwrap_or_else(|| {
+            let theme = &self.theme.colors;
+            let color = match target {
+                DynamicColor::Background => &theme.background,
+                _ => &theme.foreground,
+            };
+            hex_to_chrome_color(color.0.as_str())
+        })
+    }
+
+    /// The pane's default foreground: the program's, else the theme's, or the background in
+    /// reverse video.
+    #[must_use]
+    pub fn foreground(&self) -> ChromeColor {
+        self.default_of(if self.reversed() {
+            DynamicColor::Background
+        } else {
+            DynamicColor::Foreground
+        })
+    }
+
+    /// The pane's default background: the program's, else the theme's, or the foreground in
+    /// reverse video.
     #[must_use]
     pub fn background(&self) -> ChromeColor {
-        self.dynamic(DynamicColor::Background)
-            .unwrap_or_else(|| hex_to_chrome_color(self.theme.colors.background.0.as_str()))
+        self.default_of(if self.reversed() {
+            DynamicColor::Foreground
+        } else {
+            DynamicColor::Background
+        })
     }
 
     /// The foreground a default-colored glyph draws with: the program's, else `theme_default`,
-    /// the renderer's precomputed theme foreground.
+    /// the renderer's precomputed theme foreground; in reverse video the pane's background.
     #[must_use]
     pub fn default_foreground(&self, theme_default: ChromeColor) -> ChromeColor {
+        if self.reversed() {
+            // When: `reversed` holds, glyphs draw in the color the fill gave up.
+            return self.foreground();
+        }
         self.dynamic(DynamicColor::Foreground).unwrap_or(theme_default)
     }
 
@@ -69,10 +98,13 @@ impl<'frame> PaneColors<'frame> {
     }
 
     /// The cursor fill: the program's OSC 12 color, else `theme_cursor`, both opaque premultiplied
-    /// linear.
+    /// linear. In reverse video the theme's cursor could match the fill behind it, so the pane's
+    /// drawn foreground stands in for it.
     #[must_use]
     pub fn cursor_rgba(&self, theme_cursor: [f32; 4]) -> [f32; 4] {
-        self.dynamic(DynamicColor::Cursor).map_or(theme_cursor, chrome_color_to_linear_rgba)
+        self.dynamic(DynamicColor::Cursor)
+            .or_else(|| self.reversed().then(|| self.foreground()))
+            .map_or(theme_cursor, chrome_color_to_linear_rgba)
     }
 
     /// The selection highlight: the program's OSC 17 color at the opacity of `theme_highlight`,
@@ -104,18 +136,24 @@ impl<'frame> PaneColors<'frame> {
     }
 
     /// The glyph under a block cursor: the program's OSC 21 `cursor_text`, else `theme_cursor_text`,
-    /// both opaque premultiplied linear.
+    /// both opaque premultiplied linear; in reverse video the pane's drawn background, as
+    /// [`Self::cursor_rgba`] draws its foreground.
     #[must_use]
     pub fn cursor_text_rgba(&self, theme_cursor_text: [f32; 4]) -> [f32; 4] {
         self.dynamic(DynamicColor::CursorText)
+            .or_else(|| self.reversed().then(|| self.background()))
             .map_or(theme_cursor_text, chrome_color_to_linear_rgba)
     }
 
-    /// The fill under the pane's default-background cells when the program set a background,
-    /// premultiplied at the window's background `opacity` as the theme clear is.
+    /// The fill under the pane's default-background cells when the program set a background or
+    /// reverse video, premultiplied at the window's background `opacity` as the theme clear is.
     #[must_use]
     pub fn background_fill(&self, opacity: f32) -> Option<[f32; 4]> {
-        let (red, green, blue) = self.overrides?.dynamic(DynamicColor::Background)?;
+        if !self.reversed() && self.dynamic(DynamicColor::Background).is_none() {
+            // When: neither `reversed` nor a program background holds, the theme clear stands.
+            return None;
+        }
+        let ChromeColor { r: red, g: green, b: blue, .. } = self.background();
         let alpha = opacity.clamp(0.0, 1.0);
         let lut = crate::color::srgb_u8_to_linear_lut();
         Some([

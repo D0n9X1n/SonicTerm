@@ -212,11 +212,16 @@ impl Face {
 
 pub struct Font {
     font: *mut hb_font_t,
+    /// What `shape` uses: `font` with its glyph sizes remembered. Built when first needed, and
+    /// dropped by `font_changed` and `set_load_flags`, because both change the answers. A caller
+    /// that sets a scale or a style on a font it has shaped with must call `font_changed` too.
+    shaping: Option<*mut hb_font_t>,
 }
 
-// Lifecycle: `Font` releases its owned HarfBuzz reference with `hb_font_destroy` once.
+// Lifecycle: `Font` releases each owned HarfBuzz reference with `hb_font_destroy` once.
 impl Drop for Font {
     fn drop(&mut self) {
+        self.forget_extents();
         // SAFETY: `self.font` is the live owned reference held by this wrapper.
         unsafe {
             hb_font_destroy(self.font);
@@ -239,6 +244,7 @@ impl Font {
                 // SAFETY: the caller guarantees a live FreeType face; HarfBuzz
                 // takes its own reference for the returned font.
                 unsafe { hb_ft_font_create_referenced(face as _) },
+            shaping: None,
         }
     }
 
@@ -251,7 +257,16 @@ impl Font {
         if font.is_null() {
             anyhow::bail!("failed to create harfbuzz Font");
         }
-        Ok(Self { font })
+        Ok(Self { font, shaping: None })
+    }
+
+    /// Drop the remembered glyph sizes; the next shape measures again.
+    fn forget_extents(&mut self) {
+        if let Some(shaping) = self.shaping.take() {
+            // When: `shaping` exists, its answers belong to the old size or load flags.
+            // SAFETY: `shaping` is the owned reference `shape` stored, taken here so it is released once.
+            unsafe { hb_font_destroy(shaping) };
+        }
     }
 
     #[cfg(test)]
@@ -315,6 +330,7 @@ impl Font {
     }
 
     pub fn font_changed(&mut self) {
+        self.forget_extents();
         // SAFETY: `self.font` is live and retains its referenced FreeType face.
         unsafe {
             hb_ft_font_changed(self.font);
@@ -322,6 +338,7 @@ impl Font {
     }
 
     pub fn set_load_flags(&mut self, load_flags: freetype::FT_Int32) {
+        self.forget_extents();
         // SAFETY: `self.font` is live and the load flags are copied into its FreeType backend.
         unsafe {
             hb_ft_font_set_load_flags(self.font, load_flags);
@@ -331,9 +348,16 @@ impl Font {
     /// Perform shaping.  On entry, Buffer holds the text to shape.
     /// Once done, Buffer holds the output glyph and position info
     pub fn shape(&mut self, buf: &mut Buffer, features: &[hb_feature_t]) {
+        if self.shaping.is_none() {
+            // When: `shaping` is empty, this is the first shape since the size or load flags changed.
+            self.shaping =
+                // SAFETY: `self.font` is live, and `self` owns the returned reference.
+                unsafe { extents::remembering_extents(self.font) };
+        }
+        let font = self.shaping.unwrap_or(self.font);
         // SAFETY: the font and buffer are live; `features.as_ptr()` names `features.len()`
         // initialized records for this synchronous shaping call.
-        unsafe { hb_shape(self.font, buf.buf, features.as_ptr(), features.len() as u32) }
+        unsafe { hb_shape(font, buf.buf, features.as_ptr(), features.len() as u32) }
     }
 }
 
@@ -589,6 +613,8 @@ pub(crate) unsafe fn from_raw_parts<'a, T>(ptr: *const T, size: usize) -> &'a [T
 #[path = "hbwrap_tests.rs"]
 mod hbwrap_tests;
 
+#[path = "hbwrap_extents.rs"]
+mod extents;
 #[path = "hbwrap_paint.rs"]
 mod paint;
 

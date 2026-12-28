@@ -1,5 +1,18 @@
 use super::*;
 
+/// A program a launcher asked SonicTerm to run directly, with no shell.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CommandSpawn {
+    /// The program as the launcher spelled it. A name without a separator is
+    /// searched on SonicTerm's own `PATH` (absolute entries only); a path is
+    /// used as given, and a relative one resolves against `cwd`.
+    pub program: std::ffi::OsString,
+    /// The program's arguments, passed verbatim.
+    pub args: Vec<std::ffi::OsString>,
+    /// The child's working directory: absolute and existing, or the spawn fails.
+    pub cwd: PathBuf,
+}
+
 fn apply_child_cwd(builder: &mut CommandBuilder, explicit: Option<&Path>, home: Option<&str>) {
     if let Some(cwd) = explicit.filter(|cwd| cwd.is_dir()) {
         builder.cwd(cwd);
@@ -150,7 +163,8 @@ impl PtyHandle {
             sanitize_spawn_error(&spawn.program, &anyhow::Error::new(error))
         };
         let plan = pty_direct::SweepPlan::current();
-        let pty = pty_direct::DirectPty::open(cols, rows).map_err(failed)?;
+        let pty =
+            pty_direct::DirectPty::open(window_size(cols, rows, opts.cell_px)).map_err(failed)?;
         let child = pty_direct::spawn_direct(&pty, &resolved, &spawn.args, &spawn.cwd, &env, plan)
             .map_err(failed)?;
         let master: Box<dyn portable_pty::MasterPty + Send> = Box::new(pty.into_master());
@@ -160,7 +174,7 @@ impl PtyHandle {
     }
 
     /// Open a PTY, start `builder` on it, and wire the reader, writer and teardown; of `opts`, only
-    /// `diagnostic_timestamps` and `input_seen` are read here.
+    /// `cell_px`, `diagnostic_timestamps` and `input_seen` are read here.
     fn spawn_built(
         builder: CommandBuilder,
         program_path: String,
@@ -168,7 +182,7 @@ impl PtyHandle {
         rows: u16,
         opts: &ShellSpawnOpts,
     ) -> Result<Self> {
-        let size = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
+        let size = window_size(cols, rows, opts.cell_px);
         #[cfg(windows)]
         {
             let master = super::pty_console::ConsoleMaster::open(size)?;
@@ -281,7 +295,7 @@ impl PtyHandle {
         let resize_master = master.clone();
         // Callers re-apply geometry on every tab activation, and each native
         // call is a ConPTY reflow or SIGWINCH, so unchanged sizes are skipped.
-        let resize = resize_callback(Box::new(move |cols: u16, rows: u16| {
+        let resize = resize_callback(Box::new(move |size: PtySize| {
             let master = resize_master
                 .try_lock_for(PTY_IO_SHUTDOWN_TIMEOUT)
                 .ok_or_else(|| anyhow::anyhow!("PTY master custody is busy"))?;
@@ -289,7 +303,7 @@ impl PtyHandle {
                 .as_ref()
                 .and_then(|master| master.value.as_ref())
                 .ok_or_else(|| anyhow::anyhow!("PTY master is closing"))?;
-            native.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+            native.resize(size)?;
             Ok(())
         }));
         {

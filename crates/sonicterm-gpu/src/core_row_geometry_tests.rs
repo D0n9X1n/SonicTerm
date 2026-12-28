@@ -213,7 +213,7 @@ fn quick_select_hints_map_to_the_displayed_viewport_row() {
 #[test]
 fn quick_select_hints_follow_history_eviction_to_their_displayed_row() {
     let hint_at = |letter: char, row: usize| QuickSelectHint {
-        hint: letter,
+        hint: letter.to_string(),
         row,
         col_start: 0,
         col_end: 3,
@@ -221,6 +221,7 @@ fn quick_select_hints_follow_history_eviction_to_their_displayed_row() {
     };
     let quick_select = QuickSelectState {
         hints: vec![hint_at('a', 0), hint_at('b', 12), hint_at('c', 10)],
+        typed: String::new(),
         scrollback_evicted: 5,
     };
     let (view_top_abs, visible_rows) = (8, 5);
@@ -240,20 +241,35 @@ fn quick_select_hints_follow_history_eviction_to_their_displayed_row() {
     assert_eq!(display_row(2, 8), None, "a hint moved above the view draws nothing");
 }
 
+/// Hint letters start on their match's first cell and take one cell each, moving left only where
+/// the pane's right edge would cut one off.
+#[test]
+fn quick_select_letters_stay_inside_the_pane() {
+    for (col_start, letters, columns) in
+        [(4, "a", 4..5), (4, "za", 4..6), (9, "a", 9..10), (9, "za", 8..10), (40, "za", 8..10)]
+    {
+        assert_eq!(quick_select_label_columns(col_start, letters, 10), columns);
+    }
+    assert_eq!(quick_select_label_columns(0, "za", 1), 0..1, "a one-column pane shows one letter");
+}
+
 /// With the viewport at the top of the grid, so no clipping can hide it, a hint whose own row is
 /// evicted draws nothing rather than being clamped onto row 0, and the hint below it moves up into
 /// row 0. A placement that saturated the eviction shift at row 0 would draw the evicted hint there.
 #[test]
 fn an_evicted_quick_select_hint_is_suppressed_even_at_the_viewport_top() {
     let hint_at = |letter: char, row: usize| QuickSelectHint {
-        hint: letter,
+        hint: letter.to_string(),
         row,
         col_start: 0,
         col_end: 3,
         text: "https://a.co".to_string(),
     };
-    let quick_select =
-        QuickSelectState { hints: vec![hint_at('a', 0), hint_at('b', 1)], scrollback_evicted: 5 };
+    let quick_select = QuickSelectState {
+        hints: vec![hint_at('a', 0), hint_at('b', 1)],
+        typed: String::new(),
+        scrollback_evicted: 5,
+    };
     let (view_top_abs, visible_rows) = (0, 5);
     let display_row = |hint_index: usize, scrollback_evicted: u64| {
         quick_select_hint_display_row(

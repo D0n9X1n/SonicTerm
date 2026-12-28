@@ -148,40 +148,6 @@ pub(crate) fn check_uri(url: &str, schemes: &[&str]) -> io::Result<()> {
     Ok(())
 }
 
-/// Pure dispatch helper for modifier-aware URL-click handling.
-///
-/// Decides whether a mouse-down event should open a URL, given:
-/// - `modifier_held`: did the platform open-URL modifier (Cmd on
-///   macOS, Ctrl on Windows/Linux) accompany the click?
-/// - `uri_at_cell`: the URI under the cursor cell, if any (OSC 8
-///   hyperlink OR plain-text URL detected by `url_scan`).
-/// - `open_fn`: callback responsible for validation and dispatch.
-///
-/// Returns `Some(uri)` when the opener was invoked (so the caller
-/// knows to swallow the click and skip selection start), `None`
-/// otherwise. Validation happens inside `open_fn` for the production
-/// path; this helper does not duplicate it.
-pub fn dispatch_modifier_click<F>(
-    modifier_held: bool,
-    uri_at_cell: Option<String>,
-    open_fn: F,
-) -> Option<String>
-where
-    F: FnOnce(&str) -> io::Result<()>,
-{
-    if !modifier_held {
-        // When: modifier_held is absent, so the click falls through to
-        // selection start instead of opening a URI.
-        return None;
-    }
-    let uri = uri_at_cell?;
-    // Best-effort dispatch; an error from the opener does NOT cause us
-    // to fall through to selection start (the user clearly intended
-    // to open a link). Caller logs the error.
-    let _ = open_fn(&uri);
-    Some(uri)
-}
-
 #[cfg(test)]
 #[path = "url_open_tests.rs"]
 mod url_open_tests;

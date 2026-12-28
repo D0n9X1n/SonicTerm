@@ -2,7 +2,7 @@
 //!
 //! A program that prints such styles prints the same few again and again: a syntax theme has some dozen.
 //! Each gets a block with a cell for every character, which all rows of all panes share. There is room for
-//! [`BLOCKS`] styles, about one megabyte when all are taken, and no block is ever given up, because a row
+//! [`BLOCKS`] styles, about half a megabyte when all are taken, and no block is ever given up, because a row
 //! somewhere may still name it. So a style must first be seen [`SIGHTINGS`] times within [`WINDOW`] runs of
 //! styles that have no block yet. The styles of a theme are: each one that gets its block leaves a larger share
 //! to the rest. A color gradient has a new style at every step, and none of them ever has that share.
@@ -12,12 +12,14 @@ use std::sync::{
     OnceLock,
 };
 
-use super::{Cell, CellFlags, Color, CHARACTERS, FIRST_CHARACTER, FIRST_LEARNED_CODE};
+use super::{
+    Cell, CellFlags, Color, CHARACTERS, FIRST_CHARACTER, FIRST_LEARNED_CODE, FIRST_SHARED_CODE,
+};
 
 type Block = Box<[Cell; CHARACTERS]>;
 
-/// As many styles as the remaining two-byte codes can name.
-const BLOCKS: usize = (u16::MAX as usize + 1 - FIRST_LEARNED_CODE as usize) / CHARACTERS;
+/// As many styles as the codes up to the shared characters' can name.
+const BLOCKS: usize = (FIRST_SHARED_CODE - FIRST_LEARNED_CODE) as usize / CHARACTERS;
 /// Blocks tried for one style, from the one its hash names, before it counts as having no room.
 const PROBES: usize = 8;
 /// How often a style must appear among [`WINDOW`] runs before it gets a block.
@@ -27,8 +29,9 @@ const WINDOW: u32 = 1024;
 /// Counters of those appearances. A window has no more runs than counters, so styles that share one hardly
 /// ever reach [`SIGHTINGS`] together.
 const COUNTERS: usize = WINDOW as usize;
-/// The flags a style can have here: all that a cell knows.
-const FLAGS: CellFlags = CellFlags::all();
+/// The flags a style can have here: all but the overline, for which its number has no bit left.
+const FLAGS: CellFlags =
+    CellFlags::all().difference(CellFlags::OVERLINE).difference(CellFlags::NARROWED);
 
 /// The style each block belongs to, or zero.
 static OWNERS: [AtomicU64; BLOCKS] = [const { AtomicU64::new(0) }; BLOCKS];
@@ -169,7 +172,8 @@ fn cells_of(style: u64) -> Block {
         _ => Color::Rgb((bits >> 16) as u8, (bits >> 8) as u8, bits as u8),
     };
     let (fg, bg) = (color(style), color(style >> 26));
-    let flags = CellFlags::from_bits_truncate((style >> 52) as u16);
+    // The bit above the flags marks a used number, and must not read as a flag.
+    let flags = CellFlags::from_bits_truncate((style >> 52) as u16) & FLAGS;
     Box::new(std::array::from_fn(|index| {
         let character = char::from((FIRST_CHARACTER as usize + index) as u8);
         Cell::plain(character, fg, bg, flags)
@@ -180,6 +184,17 @@ fn cells_of(style: u64) -> Block {
 thread_local! {
     /// Whether this test's styles may get blocks. The tables are shared by the whole process.
     static LEARNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Heap bytes of the blocks given so far.
+pub(super) fn heap_bytes() -> usize {
+    CELLS.iter().filter(|block| block.get().is_some()).count() * size_of::<[Cell; CHARACTERS]>()
+}
+
+/// Whether the calling test lets its cells into the tables.
+#[cfg(test)]
+pub(super) fn learning() -> bool {
+    LEARNING.get()
 }
 
 /// Let the calling test's styles get blocks while it holds the guard. One test at a time counts, from zero,
@@ -193,6 +208,7 @@ pub(super) fn allow_learning() -> std::sync::MutexGuard<'static, ()> {
     LEARNING.set(true);
     RUNS.store(0, Ordering::Relaxed);
     SEEN.iter().for_each(|seen| seen.store(0, Ordering::Relaxed));
+    super::shared::restart_counting();
     guard
 }
 

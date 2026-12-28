@@ -1,6 +1,7 @@
 //! Decorations responsibilities of the renderer, preserving its single owner.
 
 use super::*;
+use sonicterm_text::row_glyph_cache::DecorationLine;
 
 /// Emit a pane's scrollbar (track + thumb) into `quads_overlay` using the
 /// shared geometry model. No-op when the pane has nothing to scroll, the
@@ -156,22 +157,24 @@ pub(super) fn fold_u64_to_u32(value: u64) -> u32 {
     ((value >> 32) as u32) ^ (value as u32)
 }
 
+/// The style and color of `cell`'s underline; `None` without one, and for a concealed cell.
 pub(super) fn underline_key(cell: &Cell) -> Option<(UnderlineStyle, Color)> {
-    cell.flags
-        .contains(CellFlags::UNDERLINE)
+    (cell.flags & (CellFlags::UNDERLINE | CellFlags::HIDDEN) == CellFlags::UNDERLINE)
         .then(|| (cell.underline_style(), cell.underline_color().unwrap_or(cell.fg)))
 }
 
-/// The decoration color of an SGR 9 `cell`: the foreground its glyph draws with under `colors`
-/// (inverse and dim applied, `default` for a default foreground), so the bar is never lost in the
-/// cell's own fill; SGR 58 colors only underlines. `None` for a cell that is not struck through.
-pub(super) fn strikethrough_key<'frame>(
+/// The color of the bar that `flag`, a strikethrough or an overline, draws on `cell`: the foreground
+/// its glyph draws with under `colors` (inverse and dim applied, `default` for a default
+/// foreground), so the bar is never lost in the cell's own fill; SGR 58 colors only underlines.
+/// `None` for a cell without the flag, and for a concealed one.
+pub(super) fn bar_key<'frame>(
     cell: &Cell,
+    flag: CellFlags,
     colors: impl Into<PaneColors<'frame>>,
     default: ChromeColor,
 ) -> Option<Color> {
-    if !cell.flags.contains(CellFlags::STRIKETHROUGH) {
-        // When: the cell is not struck through, it needs no drawn color, so no other cell pays for
+    if !cell.flags.contains(flag) || cell.flags.contains(CellFlags::HIDDEN) {
+        // When: `flag` draws nothing here, the cell needs no drawn color, so no other cell pays for
         // the resolution.
         return None;
     }
@@ -179,26 +182,26 @@ pub(super) fn strikethrough_key<'frame>(
     Some(Color::Rgb(drawn.r, drawn.g, drawn.b))
 }
 
-/// Push one strikethrough bar `thickness` tall across `width` pixels from `left`, centred on the
-/// middle of the cell row whose top is `top` and height `cell_h`, in `color`; nothing for an empty
-/// span.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_strikethrough_quad(
+/// Push one bar `thickness` tall across the cells at `[left, top, width, height]` in `color`: along
+/// their top for an overline, else through their middle; nothing for an empty span.
+pub(super) fn push_bar_quad(
     out: &mut Vec<QuadInstance>,
-    left: f32,
-    top: f32,
-    width: f32,
-    cell_h: f32,
+    line: DecorationLine,
+    [left, top, width, cell_h]: [f32; 4],
     thickness: f32,
-    surface_w: f32,
-    surface_h: f32,
+    (surface_w, surface_h): (f32, f32),
     color: [f32; 4],
 ) {
     if width <= 0.0 {
         // When: `width` is not positive, the span covers no pixels.
         return;
     }
-    let bar_top = top + (cell_h - thickness) * 0.5;
+    let bar_top = if line == DecorationLine::Overline {
+        top
+    } else {
+        // When: `line` is no overline, the bar crosses the middle of the cell.
+        top + (cell_h - thickness) * 0.5
+    };
     out.push(QuadInstance::sharp(
         px_to_ndc(left, bar_top, width, thickness, surface_w, surface_h),
         color,
@@ -313,65 +316,6 @@ pub(super) fn push_line_segment_px(
     ));
 }
 
-// `terminal_font_attrs` re-export removed. It returned
-// `legacy chrome attrs` which carried per-span family/weight; the
-// chrome-text path replaces it with `ChromeAttrs { bold, italic }`
-// constructed per-span at the call site. Downstream callers
-// (`sonicterm-ui::tab_spans`) build `(text, ChromeColor, ChromeAttrs)`
-// span tuples directly. The grid/chrome shape calls reach the loaded
-// wezterm font via `FontStack::default_font()` — there is no per-span
-// font attribute layer in this path.
-
-/// Walk the grid and collect runs of contiguous cells that share a hyperlink
-/// id, per row. Wide-cell continuations don't break a run (they inherit the
-/// lead cell's hyperlink). Returns `(row, col_start, col_end_inclusive)`.
-#[doc(hidden)]
-pub fn collect_hyperlink_runs(grid: &Grid) -> Vec<(u16, u16, u16)> {
-    let mut runs = Vec::new();
-    for r in 0..grid.rows {
-        let row = grid.row(r);
-        let mut start: Option<u16> = None;
-        let mut current: Option<sonicterm_render_model::boundary::grid::hyperlink::HyperlinkId> =
-            None;
-        let mut last_col: u16 = 0;
-        for (col, cell) in row.iter().enumerate() {
-            if cell.flags.contains(CellFlags::WIDE_CONT) {
-                // When: WIDE_CONT marks the trailing half of a wide cell, which inherits the lead cell's hyperlink, so it extends the run instead of breaking it.
-                if start.is_some() {
-                    last_col = col as u16;
-                }
-                continue;
-            }
-            match (cell.hyperlink(), current) {
-                (Some(hid), Some(cur)) if hid == cur => {
-                    last_col = col as u16;
-                }
-                (Some(hid), _) => {
-                    if let (Some(s), Some(_)) = (start, current) {
-                        runs.push((r, s, last_col));
-                    }
-                    start = Some(col as u16);
-                    current = Some(hid);
-                    last_col = col as u16;
-                }
-                (None, Some(_)) => {
-                    if let Some(s) = start.take() {
-                        runs.push((r, s, last_col));
-                    }
-                    current = None;
-                }
-                (None, None) => {
-                    // When: the cell carries no hyperlink and current is unset, there is no run to open or close, so the walk just advances.
-                }
-            }
-        }
-        if let (Some(s), Some(_)) = (start, current) {
-            runs.push((r, s, last_col));
-        }
-    }
-    runs
-}
-
 /// Stable fingerprint of a tab's command chrome: the status kind and the badge drawn for it at
 /// `now` on a tab whose activity is `is_active`. It changes only when the drawn badge appears,
 /// changes or disappears, or when the status kind changes, never on an undrawn elapsed second.
@@ -424,11 +368,13 @@ pub fn selection_quad_rects(
         (origin_x, origin_y),
         (cell_w, cell_h),
         snapped_cell_x,
+        |_, first, last| (first, last),
     )
     .collect()
 }
 
-/// Yield unclipped highlights in viewport order, at most one per visible selection row.
+/// Yield unclipped highlights in viewport order, at most one per visible selection row. `widen`
+/// maps an absolute row's first and last column to the ones drawn.
 pub(crate) fn selection_rect_iter<'edges>(
     sel: &Selection,
     view_top_abs: u64,
@@ -436,8 +382,10 @@ pub(crate) fn selection_rect_iter<'edges>(
     (origin_x, origin_y): (f32, f32),
     (cell_w, cell_h): (f32, f32),
     snapped_cell_x: &'edges [f32],
+    widen: impl Fn(u64, u16, u16) -> (u16, u16) + 'edges,
 ) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
     let (start, end) = sel.normalized();
+    let block = sel.block;
     // Bound the walk to the viewport, but keep the true endpoints for partial first and last rows.
     let visible = (!sel.is_empty() && rows != 0).then(|| {
         let bottom = view_top_abs.saturating_add(u64::from(rows - 1));
@@ -445,13 +393,14 @@ pub(crate) fn selection_rect_iter<'edges>(
     });
     visible.into_iter().flatten().filter_map(move |absolute| {
         let slot = (absolute - view_top_abs) as u16;
-        let first = if absolute == start.0 {
+        // Every row of a block has both edges; text selection has them on its end rows only.
+        let first = if block || absolute == start.0 {
             start.1
         } else {
             // When: absolute is past start, the selection continues from the left edge.
             0
         };
-        let last = if absolute == end.0 {
+        let last = if block || absolute == end.0 {
             // Leave a drag past the last column to the pane clip, not an early grid clamp.
             end.1
         } else {
@@ -462,6 +411,7 @@ pub(crate) fn selection_rect_iter<'edges>(
             // When: last precedes first, this row has no span and subtracting first could wrap.
             return None;
         }
+        let (first, last) = widen(absolute, first, last);
         let exclusive = last.saturating_add(1);
         let (left, width) = if snapped_cell_x.is_empty() {
             (origin_x + f32::from(first) * cell_w, f32::from(exclusive - first) * cell_w)

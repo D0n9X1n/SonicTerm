@@ -138,7 +138,8 @@ const FOREGROUND_PROCESS_TTL: std::time::Duration = std::time::Duration::from_mi
 /// Loader callback type used by the platform shell to reload a theme by name.
 pub type ThemeLoader = Box<dyn Fn(&str) -> Result<Theme> + Send + 'static>;
 /// Loader callback type used by the platform shell to reload a resolved keymap path.
-pub type KeymapLoader = Box<dyn Fn(&Path) -> Result<Keymap> + Send + 'static>;
+pub type KeymapLoader =
+    Box<dyn Fn(&Path) -> Result<(Keymap, Option<anyhow::Error>)> + Send + 'static>;
 /// Platform policy that resolves unsupported config values and returns diagnostics.
 ///
 /// Implementations must be idempotent: normalizing an already-normalized config
@@ -159,12 +160,9 @@ pub use config_apply::StartupLoads;
 mod broadcast;
 mod child_tabs;
 mod child_window;
-pub use child_window::{
-    apply_dpi_to_renderer_if_present, child_window_dpi_changed_handles_no_renderer,
-    child_window_resized_handles_no_renderer, resize_renderer_and_panes_if_present,
-};
 mod child_window_pointer;
 mod child_window_redraw;
+mod close_confirm;
 mod command_events;
 use command_events::append_bounded_command_events;
 pub use command_events::{poll_command_events_for_child_window, poll_command_events_for_tab_state};
@@ -239,6 +237,7 @@ pub mod hovered_url;
 mod input_dispatch;
 use input_dispatch::PendingPointerMotion;
 pub use input_dispatch::{pick_prompt_target, wrap_paste, PtyInputSource};
+mod interactive_shell;
 pub mod invariants;
 mod key_encoding;
 mod keyboard_protocol;
@@ -247,6 +246,7 @@ mod about;
 mod about_window;
 mod keymap_dispatch;
 mod live_font;
+mod load_problems;
 mod locale;
 mod mcp;
 mod media;
@@ -275,6 +275,7 @@ mod pane_overlay;
 mod pane_priority;
 mod pane_publication;
 mod pane_refresh;
+mod resize_anchors;
 use pane_refresh::propagate_theme_to_pane_parsers;
 pub use pane_refresh::{
     invalidate_selection_for_content, mark_all_panes_dirty, resize_all_panes,
@@ -338,6 +339,8 @@ pub mod scrollbar_input;
 pub mod scrollbar_visibility;
 mod search_handle;
 mod secondary_button;
+mod selection_clipboard;
+mod selection_drag;
 mod selection_gesture;
 pub use selection_gesture::next_click_count;
 use selection_gesture::{PointerCell, PointerGesture, PointerGestureOwner};
@@ -359,7 +362,7 @@ pub use window_registry_panes::{DetachedPane, DetachedPanes, PaneMap};
 mod status_line;
 mod titlebar_band;
 pub(crate) use session::identity_config_normalizer;
-pub use session::{build_async_fallback_loader_for_proxy, init_tracing_public};
+pub use session::init_tracing_public;
 mod shared_gpu;
 pub(crate) use shared_gpu::{font_fallback_waker, gpu_device_state_waker};
 mod clipboard_worker;
@@ -385,6 +388,7 @@ mod spawn_pane;
 mod splitter_input;
 mod sync_clock;
 mod sync_frame;
+mod system_appearance;
 mod tab_gesture;
 mod tab_icon_reload;
 mod tab_state;
@@ -557,6 +561,8 @@ pub struct App {
     pub(super) pending_caption_close: Vec<WindowId>,
     /// When the windows' titlebar bands were last read from the platform.
     band_check: titlebar_band::BandCheck,
+    /// Whether an event reached the App since its last `about_to_wait`; see [`wait_stands`].
+    pub(super) turn_had_event: bool,
     /// Each terminal window's adapter and strip focus by window id, warm spares included.
     pub(super) accessibility:
         std::collections::HashMap<WindowId, accessibility::WindowAccessibility>,

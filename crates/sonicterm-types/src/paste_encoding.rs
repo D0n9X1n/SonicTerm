@@ -14,7 +14,7 @@ const PASTE_END: &str = "\x1b[201~";
 /// Caller-owned text or native paths awaiting terminal-paste encoding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum UserPayload {
-    /// Clipboard text, preserved byte-for-byte or refused whole, never rewritten.
+    /// Clipboard text: only its line ends change, or it is refused whole.
     Text(String),
     /// Native paths, validated as a whole list before shell quoting.
     Paths(Vec<PathBuf>),
@@ -50,8 +50,9 @@ pub enum PasteRefusal {
 
 /// Validate and encode one complete paste, allocating only its admitted output buffer.
 ///
-/// Text is unchanged apart from optional bracketed-paste guards, and is refused when it holds a
-/// guard of its own inside a bracketed paste. Paths are quoted for
+/// Text keeps every byte but its line ends: a plain paste sends CR, as Enter does, for each CRLF,
+/// LF or CR, and a bracketed paste sends LF for each CRLF. Text that holds a guard of its own
+/// inside a bracketed paste is refused. Paths are quoted for
 /// the target shell and separated by one space; an empty list emits nothing. The
 /// caller supplies its transport byte limit, including quotes, spaces, and guards.
 pub fn encode_payload(
@@ -67,12 +68,24 @@ pub fn encode_payload(
     let mut output = Vec::with_capacity(needed);
     match payload {
         UserPayload::Text(text) => {
-            // Clipboard text is already UTF-8. Copy it verbatim, even when it contains controls:
-            // `encoded_len` refused the one control sequence that could end the paste.
+            // Clipboard text is already UTF-8. Copy each piece between CRLFs in bulk, even when it
+            // contains controls: `encoded_len` refused the one sequence that could end the paste.
             if target.bracketed {
                 output.extend_from_slice(PASTE_START.as_bytes());
             }
-            output.extend_from_slice(text.as_bytes());
+            let text_start = output.len();
+            for (index, piece) in text.split("\r\n").enumerate() {
+                if index != 0 {
+                    output.push(b'\n');
+                }
+                output.extend_from_slice(piece.as_bytes());
+            }
+            if !target.bracketed {
+                // LF is never part of a longer UTF-8 character, so each one can change in place.
+                for byte in output[text_start..].iter_mut().filter(|byte| **byte == b'\n') {
+                    *byte = b'\r';
+                }
+            }
             if target.bracketed {
                 output.extend_from_slice(PASTE_END.as_bytes());
             }
@@ -98,13 +111,14 @@ fn checked_add_len(total: usize, additional: usize) -> Result<usize, PasteRefusa
 fn encoded_len(payload: &UserPayload, target: PasteTarget) -> Result<usize, PasteRefusal> {
     let paths = match payload {
         UserPayload::Text(text) => {
-            // When: Text has no shell quoting, its UTF-8 length needs only the destination's guards.
+            // When: Text has no shell quoting, its length is its UTF-8 bytes, less one for each CRLF
+            // sent as one byte, and the destination's guards.
             if target.bracketed && contains_paste_guard(text) {
                 // When: bracketed text carries a paste guard, the receiver would leave the paste there
                 // and run what follows as typing. Refuse it whole rather than alter the user's text.
                 return Err(PasteRefusal::EmbeddedPasteGuard);
             }
-            return text_len(text.len(), target.bracketed);
+            return text_len(text.len() - text.matches("\r\n").count(), target.bracketed);
         }
         UserPayload::Paths(paths) => paths,
     };

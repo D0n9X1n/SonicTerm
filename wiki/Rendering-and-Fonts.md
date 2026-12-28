@@ -27,17 +27,11 @@ flowchart LR
 
 `sonicterm-render-model` is the renderer-independent boundary. For each visible
 pane, the app supplies a `FramePane` with a frozen grid, pane rectangle, viewport,
-cursor, focus, scrollbar, broadcast, and inline-image state. Production passes
-UI state as explicit arguments; `RenderInputs` remains a public compatibility
-type, not the production entrypoint. `sonicterm-gpu::core::GpuRenderer` owns frame
+cursor, focus, scrollbar, broadcast, and inline-image state. It passes UI
+state as explicit arguments. `sonicterm-gpu::core::GpuRenderer` owns frame
 assembly and dispatches its private presenter. Grid, config, and UI types reach it
-through the unchanged whole-crate `render_model::boundary` re-exports. The public
-`TextPipeline`, both `Painter` traits, and `RenderInputs` remain compatibility
-surfaces; none replaces the production `FramePane` and explicit-argument path.
-Fresh production renderers leave the compatibility-only async-loader slot as `None`.
-An explicit `set_async_loader(())` still records `Some(())`, observable through
-`async_loader()`, but starts no font work. FontStack's own fallback resolution and
-the device-state wakers remain unchanged.
+through the unchanged whole-crate `render_model::boundary` re-exports. Font fallback
+runs inside FontStack; the renderer attaches no loader of its own.
 
 Main and child windows project installed text snapshots on `RedrawRequested`.
 Neither probes nor locks a parser. Each visible pane's image store supplies its
@@ -84,23 +78,30 @@ Platform discovery stays behind `FontLocator`:
 - other Unix systems use Fontconfig and restrict candidates to monospaced,
   dual-width, or character-cell faces.
 
-After the configured primary family, the code-owned fallback list
+After the configured primary family come the families listed in `[font] fallback`, in
+their order. Behind them, the code-owned fallback list
 (`config::DEFAULT_MONOSPACE_FAMILIES` in `sonicterm-font-config`) tries every
 platform default monospace family the primary is not (Menlo; Cascadia Mono, then
 Consolas; or `monospace`), then the bundled Symbols Nerd Font Mono and Noto Color
-Emoji. Terminal text and the tab-title, palette-footer, and status-line views
-share that chain, because they are views of one body stack.
+Emoji. A family listed in `[font] fallback` keeps that place when it is also built in.
+Terminal text and the tab-title, palette-footer, and status-line views
+share that chain and the OpenType features in `[font] features`, because they are
+views of one body stack.
 
 ```mermaid
 flowchart LR
-    primary["Configured family"] --> defaults["Platform default monospace families"]
+    primary["Configured family"] --> listed["Families in [font] fallback"]
+    listed --> defaults["Platform default monospace families"]
     defaults --> symbols["Bundled Symbols Nerd Font Mono"]
     symbols --> emoji["Noto Color Emoji"]
     emoji --> system["Background system fallback"]
 ```
 
 When the configured family is not installed, the first platform default that
-loads supplies text and cell metrics, never the symbols or emoji font. The log
+loads supplies text and cell metrics, never the symbols or emoji font, and it is
+then tried before the listed fallbacks. A listed fallback that is not installed is
+skipped and named once per process; where Fontconfig offers another font under that
+name, that font is not used. The log
 names the missing family and the face used instead at error level, once per
 process; a missing platform default, such as Cascadia Mono on a Windows release
 without it, is logged once at info level instead. Because configured font
@@ -384,6 +385,10 @@ characters are:
 = ! < > - _ : | & *
 ```
 
+On this path each character is looked up alone, so a feature in `[font] features` that
+replaces one character applies, and one that joins these characters, such as `dlig`
+or `frac`, does not.
+
 Combining marks and variation selectors stay with their shaped cluster. Wide
 characters and multi-cell ligatures retain their natural advances and offsets.
 Fallback replacement glyphs keep the original cluster coordinates.
@@ -473,9 +478,19 @@ shape cannot alter its resolved color.
 Strikethrough (SGR 9) draws one bar through the middle of each struck run, as thick as a
 single underline and in the color the struck glyphs draw with: the cell foreground after
 inverse, dim and the pane's program colors, so an inverse cell's bar stays visible. SGR 58 colors
-only underlines. A run reaching the row's right edge covers a wide glyph's both columns. The
-parser also stores blink and
-hidden flags; the current terminal renderer has no flag-specific draw branch for those two.
+only underlines. A run reaching the row's right edge covers a wide glyph's both columns. An
+overline (SGR 53) is the same bar along the top of the cells.
+
+Concealed text (SGR 8) shows only its background: no glyph, underline, strikethrough or overline is
+built for it, so it is blank on the GPU and on the Windows CPU path, and in rows replayed from the
+cache. Its characters stay in the grid, so selection and copy return them. The parser also stores a
+blink flag; the current terminal renderer has no flag-specific draw branch for it.
+
+Reverse video (`CSI ? 5 h`, DECSCNM) swaps the pane's two default colors, the program's or the
+theme's, until `CSI ? 5 l`. The pane's fill, default-colored text and inverse cells follow; explicit
+colors stay, and so do the colors that OSC 10 and OSC 11 report. A cursor without a program color
+draws in the swapped foreground, so it stays visible. The change gives the pane's colors a new
+generation, so the whole window repaints once each way.
 
 ### Rasterization
 

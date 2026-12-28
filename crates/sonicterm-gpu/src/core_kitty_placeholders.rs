@@ -5,6 +5,7 @@
 //! This phase runs only for panes holding a virtual placement and only when assembly proceeds, so
 //! panes without kitty images, and unchanged frames, pay nothing.
 
+use sonicterm_render_model::boundary::grid::grid::MAX_GRID_AXIS;
 use sonicterm_render_model::kitty_placeholder::{
     anchored_size_px, decode_row, fit_in_box, placement_box, run_slice,
 };
@@ -129,14 +130,16 @@ fn anchored_dest(
     cell_size: (f32, f32),
     scroll: AnchorScroll,
 ) -> PaneRect {
-    if image.scroll_mark > scroll.lines_scrolled {
-        // When: scroll_mark is past lines_scrolled, the image was anchored on an alternate screen
-        // that is no longer shown, so it is not drawn.
+    // A higher screen takes rows back from history, so the mark can be a few rows past the count.
+    let returned = image.scroll_mark.saturating_sub(scroll.lines_scrolled);
+    if returned > u64::from(MAX_GRID_AXIS) {
+        // When: `returned` is more than a screen, the image was anchored on an alternate screen that
+        // is no longer shown, so it is not drawn.
         return PaneRect::new(0.0, 0.0, 0.0, 0.0);
     }
     let (cell_w, cell_h) = cell_size;
-    let scrolled = scroll.lines_scrolled - image.scroll_mark;
-    let row = f64::from(image.row) - scrolled as f64 + scroll.rows_back as f64;
+    let scrolled = scroll.lines_scrolled.saturating_sub(image.scroll_mark);
+    let row = f64::from(image.row) + returned as f64 - scrolled as f64 + scroll.rows_back as f64;
     let (width, height) = match image.kitty {
         Some(tag) => {
             // When: the image is a kitty placement, its box and transmitted size decide its size.

@@ -11,8 +11,13 @@ tracking, wide-character handling, and hyperlink references.
 - `line_packed.rs` - byte-coded rows: packing at eject, the cold pass, and their resizes.
 - `line_colored.rs` - colored ASCII rows: two-byte codes into shared tables of cells. `line_colored_learned.rs`
   gives a program's own styles (24-bit colors, backgrounds) blocks of codes once they keep coming back.
+  `line_colored_shared.rs` does the same for characters outside ASCII and letters with marks.
 - `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
+- `grid_graphemes.rs` - joining a character to the cell before it, and grapheme clusters (mode 2027).
+- `line_extent.rs` - where a row's text ends, and whether the row above it ends in padding.
+- `grid_rewrap.rs` - every resize: wrapping lines at a new width, and the row the screen starts at.
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
+- `grid_tabs.rs` - tab stops, shared by both screens and kept across a resize.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.
 
@@ -33,11 +38,20 @@ cargo test -p sonicterm-grid
 - `cursor.col == cols` means a wrap is pending. Read a column for display or an edit through
   `physical_cursor_col`. No EL or ED clears the pending wrap, and EL 0 and ED 0 keep that last
   character.
-- A height-only resize keeps every wrap mark and makes no resize pass over history; only the memory
-  budget's own compaction may visit it.
+- A resize never changes the primary screen's text, and `grid_rewrap_tests.rs` compares the logical
+  lines before and after to hold that. Move a row whose line fits both widths; copy the others one row
+  at a time and pack history rows at once. Whatever names a cell must move too: add it to `anchors_with`
+  if the grid holds it, or pass it as a `CellAnchor`. Anchors count rows without the evictions of the
+  resize itself. A height-only resize copies nothing and visits only the rows that cross the boundary.
+- `ResizeHost::Console` must place rows as the pinned pseudoconsole does, or its cursor and ours
+  differ. Read its `ResizeWindow` and `TextBuffer::Reflow` before changing which row the screen starts at.
+- `Line::wrap_padded` says that the last column of the row above is blank only because a wide character
+  did not fit. Whatever joins rows into one text reads `Line::line_columns` of each, without that column.
+- `CellFlags::NARROWED` marks a wide character in the one column of a grid one column wide. Only a rewrap
+  reads it, to give the character its second column back.
 - `Line::soft_wrapped_from_previous` is incoming logical-line provenance. Set it
   only on an actual margin wrap; hard linefeeds, scrolling, inserted or deleted
-  lines, whole-row screen erases, recycled rows, a width change, `row_mut`, and uncertain
+  lines, whole-row screen erases, recycled rows, a clip to a new width, `row_mut`, and uncertain
   row surgery clear affected boundaries conservatively. As in xterm and WezTerm,
   only the wrapping row's last column carries the continuation:
   `revoke_successor_wrap` runs only when an edit changes that column (a write
@@ -46,10 +60,12 @@ cargo test -p sonicterm-grid
   its incoming bit, so zsh's `\r ESC[K` redraw of a wrapped line stays one
   logical line. Preserve a continuation bit when its predecessor is evicted so
   callers can detect an incomplete chain and fail closed.
-- Scrollback is bounded twice: by the configured row count and by retained
+- Scrollback is bounded twice: by the configured row count, at most
+  `MAX_SCROLLBACK_ROWS` and the same at every width, and by retained
   bytes. Rows carrying hyperlinks, combining marks, or non-default underlines
   cost more than plain text, so the byte budget can bite first. Enforcement
-  runs on the scroll path, amortized every 512 rows. History is a `History`
+  runs on the scroll path, amortized every 512 rows, and at once when history's
+  totals alone pass the budget. History is a `History`
   (`history.rs`) that keeps running totals of its rows' reserved, live and
   rare-attribute bytes; its rows change only through `push_back`,
   `drain_front`, `compact_cold`, `update_each` and `shrink_rows`, which keep the totals exact,
@@ -60,7 +76,7 @@ cargo test -p sonicterm-grid
   other forms. On unpinned scroll eject, `compact_for_history` first stores a row of colored ASCII text
   as `Colored`: every cell needs a code, in the fixed table (a palette foreground, or bold in the default or
   one of 16 ANSI colors, on the default background) or in a learned style's block, and at least one is styled,
-  so plain text always stays `Packed`. Learned blocks are shared by the process, bounded and never freed; unit
+  so plain text always stays `Packed`. A style's number has no bit left for the overline, so an overlined style gets no block. Learned blocks are shared by the process, bounded and never freed; unit
   tests must call `learned::allow_learning` to use them, so other tests keep the form of their rows. Nothing is reserved for a row that does not qualify. Else it packs a row
   that starts and ends in the default rendition and has at most 64 other cells,
   if that is smaller than its cells. Else it can replace an

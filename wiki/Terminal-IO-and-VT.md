@@ -67,13 +67,15 @@ at most 16 MiB. Oversize, full-queue, and disconnected-writer failures return a
 typed `PtyInputError` that carries the rejected bytes only so the caller can
 report their length; refused input is never retried.
 
-For text paste, each writable destination counts the UTF-8 bytes and its own
-optional bracketed-paste guards against the message limit before allocating the
-output buffer. Text bytes are copied unchanged, including line endings. The one
-exception is text that holds a paste guard of its own (`200~` or `201~` after
-`ESC [` or U+009B, leading zeros included) for a destination that uses guards:
-it is refused whole as `EmbeddedPasteGuard` before anything is allocated or
-sent, because the receiver would end the paste there. File paths are validated
+For text paste, each writable destination counts the UTF-8 bytes it will send and
+its own optional bracketed-paste guards against the message limit before allocating
+the output buffer. Only line ends change. A destination without bracketed paste
+gets one CR, the byte Enter sends, for each CRLF, LF or CR. One with bracketed
+paste gets one LF for each CRLF; a lone LF or CR stays as it is. Every other byte is
+copied unchanged. Text that holds a paste guard of its own (`200~` or `201~` after
+`ESC [` or U+009B, leading zeros included) is refused whole for a destination that
+uses guards, as `EmbeddedPasteGuard`, before anything is allocated or sent, because
+the receiver would end the paste there. File paths are validated
 and quoted separately for the destination shell; see [Usage](Usage) for each
 shell's rule.
 
@@ -167,8 +169,17 @@ AppKit, Win32, or winit window methods.
 `PtyHandle` owns the child, PTY master, reader and writer threads, bounded
 channels, selected shell path, and a resize callback.
 
+Each size carries the columns, the rows and a cell's width and height in whole pixels. The PTY
+gets the cells and the cells' total pixels (`ws_xpixel` and `ws_ypixel`), at most 65535 on each
+axis, so a program such as `kitten icat`, yazi or chafa that divides one by the other gets the cell
+size. A new pane starts with its window's cell size, and a font, zoom or display-scale change that
+keeps the grid still sends the new pixels. The first pane may start before its window exists; it
+reads zero pixels, which means unknown, until the window has measured a cell. On Windows a
+pseudoconsole has no pixel size, so there a new cell size alone causes no native call; programs can
+still ask with `CSI 14 t` and `CSI 16 t`.
+
 The callback returns `anyhow::Result<()>`. It holds the native call and the last
-applied `(cols, rows)` behind one lock, so native resizes are serialized and the
+applied size behind one lock, so native resizes are serialized and the
 cache records the last successful native call:
 
 - A zero column or row count is refused as an `InvalidInput` error before the
@@ -189,8 +200,8 @@ requested columns and rows, and the error, and further failures stay silent
 until a resize succeeds and clears the latch. Warning suppression never
 suppresses a resize attempt: an invalid size and a successful duplicate are the
 only requests that do not reach the native call, and the IO boundary decides
-both, not the warning latch. A prompt row kept by `Parser::resize_terminal` (below)
-stays kept when the native call then fails; nothing is undone.
+both, not the warning latch. Rows that `Parser::resize_for` (below) moved or wrapped
+stay as they are when the native call then fails; nothing is undone.
 
 If `[terminal].shell` is absent:
 
@@ -295,28 +306,33 @@ these units whole, without stepping through them byte by byte:
 - a run of printable ASCII;
 - valid UTF-8 text;
 - a line control from BS to CR;
-- a CSI sequence of at most 64 bytes. An SGR of only digits and semicolons is applied
-  directly. Any other CSI goes to `vte` in one call and ends the span, so its reply is
-  delivered before later bytes are parsed.
+- a CSI sequence of at most 64 bytes. An SGR, a cursor move, an erase, an insert, a delete or
+  a repeat without private or intermediate bytes runs directly. Any other CSI goes to `vte` in
+  one call and ends the span, so its reply is delivered before later bytes are parsed;
+- the inside of an open OSC, Kitty APC or Sixel string, up to the next byte that can end or
+  cancel it. The slice goes to the string's collector at once. A payload already refused is
+  skipped the same way.
 
-Everything else takes the per-byte path: OSC, DCS, APC, other controls, malformed
+Everything else takes the per-byte path: how a string starts and ends, other controls, malformed
 UTF-8, and any unit that the end of the chunk cuts. Both paths leave the same cells, modes and
 events, so where a stream is cut never changes the result. Each look-ahead is bounded,
 so parsing time stays linear. The parser preserves the current style on every character.
 
 A printable ASCII run is divided at the right margin, and each row takes its part
-in a single edit. A part needs at least two characters, a flat row, no wide pair in
-its columns, and no hyperlink, special underline style or underline color. Every
+in a single edit. A part needs no wide pair in its columns and, when it has a hyperlink,
+special underline style or underline color, a flat row. Every
 character still advances the revision, dirty generation and content sequence. The
 row records the final stamp, the output tap receives the full run, and REP uses its
-last character. The character that triggers a wrap is written alone, because it uses
-the scroll region and the styled blank. A row that refuses the edit takes its part
+last character. `CSI Ps b` (REP) writes its copies the same way. A run goes on over the right
+margin while no scroll region is set. With one, the character that triggers a wrap is written
+alone, because it uses the region and the styled blank. A row that refuses the edit takes its part
 one character at a time, and the next row is tried again.
 
-Valid UTF-8 text is also written in runs when it has no hyperlink, special underline
-or output tap. The grid takes the characters that fit on the row together with their
-combining marks. It leaves a wrap, a clipped character and wide-pair repair to the
-one-character path.
+UTF-8 is checked and its end is found in one pass. Valid text is also written in runs when it
+has no hyperlink, special underline or output tap. The grid takes the characters that fit on
+the row together with their combining marks, and the run goes on over the right margin while no
+scroll region is set. It leaves a clipped character and wide-pair repair to the one-character
+path.
 
 Printable ASCII runs skip the styled scroll blank when a cell fits. On the
 one-character path, non-ASCII characters skip it when at least three columns remain, enough for the widest
@@ -331,12 +347,13 @@ to the next row.
 
 Current protocol support includes:
 
-- cursor movement, save/restore, insert/delete character and line, erase,
-  DECSTBM, reverse index, autowrap, cursor visibility, and DECSCUSR cursor shape and
+- cursor movement, save/restore, tab stops, insert/delete character and line, erase,
+  DECSTBM, origin mode, reverse index, autowrap, insert mode, soft reset, cursor visibility, and DECSCUSR cursor shape and
   steadiness (`CSI Ps SP q`: 1/2 block, 3/4 underline, 5/6 bar, odd blinking and even steady;
   0 or RIS restore the configured cursor; the active pane's request is drawn);
-- SGR styles, indexed and true color, underline style and color, and
-  background-color erase semantics;
+- the character sets G0 and G1 with DEC special graphics (line drawing);
+- SGR styles, concealed text and overline included, indexed and true color, underline style and
+  color, reverse video, and background-color erase semantics;
 - primary and alternate screens, application cursor keys, bracketed paste,
   focus reporting, and kitty keyboard flag set/push/pop/query;
 - OSC 0/2 titles, the OSC 1 tab name, the host-aware working directory from OSC 7, OSC 9;9 and OSC
@@ -351,10 +368,12 @@ Current protocol support includes:
   active pane, `o=invisible` only while it is not drawn (another tab, zoomed away, or the window
   covered or minimized); a `p=?` query is answered with `p=title,body:o=always,unfocused,invisible`, and other
   parts (close, icons, buttons) are ignored;
-- DSR, DA, XTVERSION, DECRQSS SGR, DECRQM, color-scheme (DSR 996, mode 2031), cell-size
-  (`CSI 16 t`), palette, and kitty keyboard replies (see [Host reports](#host-reports));
+- DSR, DA with Sixel, XTVERSION, DECRQSS (SGR, cursor style, margins), XTGETTCAP, DECRQM,
+  color-scheme (DSR 996, mode 2031), size (`CSI 14 t`, `CSI 16 t`, `CSI 18 t`), palette, and kitty
+  keyboard replies (see [Host reports](#host-reports));
 - iTerm2 and Sixel media events, and a kitty graphics subset with Unicode placeholders;
-- synchronized output (DEC 2026).
+- synchronized output (DEC 2026);
+- grapheme clusters (DEC 2027).
 
 A CSI or ESC sequence runs only when its intermediate and private-marker bytes match a supported
 form exactly. Any other combination does nothing: `ESC # 8` (DECALN) does not restore the cursor,
@@ -366,6 +385,30 @@ stop at its bottom margin when the cursor starts at or above it; past those marg
 CUB, the screen edge is the limit, whatever the count. For DECSTBM an omitted or 0
 margin is the screen edge, and a bottom margin past the screen is the last row. A pair whose top is
 still not above its bottom resets the region to the full screen. Every DECSTBM moves the cursor home.
+
+Origin mode (`CSI ? 6 h`, DECOM) counts the rows of CUP, HVP and VPA from the region's top margin
+and keeps them inside the region, and `CSI 6 n` reports the row the same way. Setting or resetting
+the mode moves the cursor home: the top margin's first column while it is set, else the screen's.
+
+A tab stops at every eighth column until a program changes the stops. `ESC H` sets a stop in the
+cursor's column, `CSI g` clears it, and `CSI 3 g` clears all, so `tabs -4` works. HT and
+`CSI Ps I` move forward by stops and end in the last column when none is left; `CSI Ps Z` moves
+back and ends in the first. The stops belong to both screens and survive a resize. RIS restores the
+default ones.
+
+While insert mode (`CSI 4 h`) is set, each printed character first moves the rest of its row right,
+and cells pushed past the right edge are lost. A pending wrap is taken first, and a combining mark
+moves nothing. `CSI 4 l` resets it, and text returns to the whole-run path.
+
+The soft reset (`CSI ! p`, DECSTR) repairs what a crashed program leaves behind: it resets the
+text attributes, an open hyperlink, the character sets, insert mode, origin mode, the scroll region,
+application cursor keys and keypad and reverse video, turns autowrap on, shows the cursor, and makes the saved cursor
+of the screen shown the home position. The text, the cursor's place, tab stops, the screen shown, the
+cursor style and every other mode stay.
+
+Reverse video (`CSI ? 5 h`, DECSCNM) swaps the pane's default foreground and background until
+`CSI ? 5 l`; Vim's `visualbell` sends both to flash the screen. RIS and the soft reset end it.
+[Rendering and Fonts](Rendering-and-Fonts#shaping-and-fallback) describes how it, concealed text and overlines are drawn.
 
 A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
 scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
@@ -381,13 +424,28 @@ to the last column.
 While a program has set ANSI newline mode (`CSI 20 h`), received LF, VT and FF also return the
 cursor to column 0, and Enter sends CR LF.
 
-Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position and the text
-attributes: foreground, background, SGR flags, and underline style and color. `ESC 8` and
+`ESC ( 0` puts DEC special graphics, the line-drawing set, in G0, and `ESC ) 0` puts it in G1. SO
+(0x0E) selects G1 and SI (0x0F) selects G0. While the selected set is special graphics, the bytes
+0x60 to 0x7E print as box-drawing characters and symbols, so `lqqk` draws the top of a box, as
+`dialog` and `whiptail` expect. Copy, search and REP use the drawn characters. Every other set,
+such as `ESC ( B`, prints ASCII. RIS selects G0 and makes both sets ASCII. G2 and G3 are not
+supported. ASCII text keeps its whole-run path unless special graphics is selected.
+
+Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position, the text
+attributes (foreground, background, SGR flags, and underline style and color), the character
+sets with their SO/SI state, and origin mode. `CSI s` and `CSI u` without a prefix do the same as
+`ESC 7` and `ESC 8`; `CSI u` with a prefix is the kitty keyboard protocol. `ESC 8` and
 `CSI ? 1048 l` restore them, as often as asked; a screen that saved nothing changes nothing, and a
 position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primary screen before it
 switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.
 Modes 47 and 1047 only switch. A hyperlink, the cursor shape and every other mode are not part of
 the save. RIS drops both saves, shows a hidden cursor and restores the configured cursor style.
+
+Grapheme clusters: while `CSI ? 2027 h` is on, the characters of one cluster share one cell, or one
+pair of cells when the cluster is wide. A family emoji, a flag and a character followed by U+FE0F
+each take two columns. A cluster that becomes wide in the last column moves to the next row. The mode
+is off by default and after RIS, because a program that counts single characters would lose its
+place; then only zero-width characters join the cell before them.
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
@@ -733,14 +791,37 @@ SonicTerm answers:
 
 | Request | Reply |
 | --- | --- |
-| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 5, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI Ps $ p` | `CSI Ps ; Pm $ y` for the ANSI modes 4 (insert) and 20 (newline), with the same `Pm`; 0 for every other mode. |
 | DSR 996 `CSI ? 996 n` | `CSI ? 997 ; 1 n` for a dark theme, `; 2 n` for a light one, from the theme's `appearance`. |
 | DEC mode 2031 | While a program has set it, every theme change that alters a readable color (foreground, background, cursor, selection background and foreground, cursor text, the 16 theme colors) or the scheme sends the same `CSI ? 997 ; Ps n` report, also when the scheme stays the same, so a program that re-reads colors on the report picks up the new palette. A reload, the theme picker's preview and its choice all count; the report goes through the pane's reply path. It fingerprints the theme defaults, so it fires even when a program's override hides the changed default from a query. SonicTerm does not follow the system's light or dark appearance, so the report fires only when the theme changes. |
 | `OSC 4 ; N ; ?` | `OSC 4 ; N ; rgb:rrrr/gggg/bbbb` with the request's terminator: the color the program set, else 0..=15 from the theme and 16..=255 from the xterm 6×6×6 cube and gray ramp, the same table the renderer draws with. |
 | `OSC 10/11/12/17/19 ; ?` | `OSC 1x ; rgb:rrrr/gggg/bbbb` with the request's terminator: the foreground, background, cursor, selection background or selection foreground the program set, else the theme's; a cursor with neither reads as the foreground. Each further `?` asks for the next color, so `OSC 10 ; ? ; ?` answers 10 and 11; 13-16 and 18 are not answered. |
 | `OSC 21 ; key=? ; …` | `OSC 21 ; key=rgb:rr/gg/bb ; …` in request order with the request's terminator; see the kitty color protocol below. |
 | `OSC 22 ; ? name , …` | `OSC 22 ; answer , …` in request order with the request's terminator; see pointer shapes below. |
-| `CSI 16 t` | `CSI 6 ; height ; width t`, the cell size in whole physical pixels; no reply until the window reports a cell size. Other window operations are ignored. |
+| `CSI 14 t` | `CSI 4 ; height ; width t`, the text area in physical pixels: the cells times the whole cell size below; no reply until the window reports a cell size. |
+| `CSI 16 t` | `CSI 6 ; height ; width t`, the cell size in whole physical pixels; no reply until the window reports a cell size. |
+| `CSI 18 t` | `CSI 8 ; rows ; columns t`, the text area in cells. A size request with a second parameter, and every other window operation, is ignored. |
+| DA `CSI c` | `CSI ? 62 ; 4 c`: a VT220 with Sixel graphics (4), which image tools look for before they send Sixel. |
+| DECRQSS `DCS $ q Pt ST` | `DCS 1 $ r value Pt ST` for `m` (the current SGR), ` q` (the cursor style the program set with DECSCUSR, or 0 for the configured cursor) and `r` (the top and bottom margins); `DCS 0 $ r ST` for every other setting. |
+| XTGETTCAP `DCS + q name ; … ST` | One reply for each name, in order; see below. |
+
+XTGETTCAP names and values are hexadecimal. A known name answers `DCS 1 + r name = value ST`, without
+`= value` for a boolean, and an unknown one `DCS 0 + r name ST`. The name comes back as it was sent, but
+only when it is hexadecimal, so output cannot make the terminal type its text. The table is fixed:
+
+| Name | Value |
+| --- | --- |
+| `TN`, `name` | `xterm-256color` |
+| `Co`, `colors` | `256` |
+| `RGB` | `8/8/8` |
+| `Tc`, `bce`, `Su` | boolean: 24-bit color, background-color erase, styled underlines |
+| `Ms` | OSC 52 clipboard write, which lets Neovim copy over SSH; `osc52` in the configuration still decides about each write |
+| `Se`, `Ss` | DECSCUSR: restore the configured cursor (`CSI 0 SP q`), or set a style |
+| `Smulx`, `Setulc` | underline style and underline color |
+
+A DECRQSS or XTGETTCAP request holds at most 256 bytes. A longer one gets the refusal alone, and one past
+the general 1 MiB escape limit, or a cancelled one, gets no reply.
 
 Programs can set and reset the colors of their own pane:
 
@@ -1025,16 +1106,15 @@ only the child environment. A tool that reads `kitty` as full kitty support may
 try graphics features outside the subset below; those are refused or ignored,
 never printed.
 
-DECRQSS `DCS $ q m ST` reports the current SGR rendition through the terminal
+DECRQSS `m` reports the current SGR rendition through the terminal
 reply queue. The response preserves extended underline subparameters, including
 `4:3` for undercurl, and indexed/RGB foreground, background, and underline colors.
 This lets Neovim discover extended underlines when terminfo lacks `Smulx`;
 ordinary underline remains distinct. Extended colors accept semicolon parameters
 and colon subparameters, including Neovim's `58:2::r:g:b`, without consuming the
 following SGR attribute. Invalid colon color components leave the current color
-unchanged. The fixed-size request recognizer is separate
-from Sixel capture. Unsupported complete selectors return a failure reply;
-cancelled, interrupted, and oversized requests produce no status reply.
+unchanged. The fixed-size request reader is separate
+from Sixel capture.
 
 `CSI 3 J` erases only the active primary screen's saved history. It preserves
 live cells, cursor, rendition, margins, and the configured future history limit.
@@ -1050,29 +1130,82 @@ IND/NEL use default fill. NEL always returns to column zero; LF, VT and FF do on
 ANSI newline mode. Hard advances
 cancel delayed wrap and clear the destination's automatic-wrap provenance.
 
-Hosts resize through `Parser::resize`, which reuses grid bounds and resets
+Hosts resize through `Parser::resize_for`, which reuses grid bounds and resets
 scrolling margins when the effective row or column count changes. This includes
 margins set by bare `CSI r`. Duplicate-size requests preserve a valid partial
 region. Resize does not home the cursor or reset rendition, keyboard protocols,
-existing history, or an incomplete escape sequence; primary-screen scrolling
+or an incomplete escape sequence; primary-screen scrolling
 still adds history, while proper subregions and the alternate screen do not.
-A change of height alone keeps every automatic-wrap mark and does not resize the
-history rows, which are visited only when the memory budget calls for compaction; a change of width clears the marks, because rows are not reflowed.
+A resize never changes the text of the primary screen, shown or saved below a
+full-screen program. It only changes which rows the text is on. The alternate
+screen is clipped or padded, because its program draws it again.
 
-Window and pane size changes go through `Parser::resize_terminal`. It differs from
-`Parser::resize` only when the bounded row count shrinks under a live prompt on the
-primary screen: the semantic mode is a prompt or input with an anchor (OSC 133, above),
-`redraw` is not `0`, and the cursor would fall at or past the new height. The rows above
-the cursor then scroll through the ordinary scroll path, into history, or discarded when
-scrollback is off, so the cursor's row keeps its cells and column on the new bottom row.
-Prompt regions and the semantic anchor move up with their rows on either path, so
-`run_command` reads the prompt's `B` where its row now is.
-Only that row is promised: input rows below the cursor are cut as before, and the shell
-redraws its own buffer on SIGWINCH. Nothing is blanked, so a shell that does not redraw
-loses nothing `resize` would keep. `redraw=1` and `redraw=last` act alike, since
-SonicTerm never reflows; `redraw=0` keeps the plain clip, as kitty does. Windows keeps the
-plain clip until a ConPTY check shows its repaint after a resize does not duplicate the
-scrolled rows.
+**A new width** wraps lines again. Rows joined by automatic-wrap marks are one line, in
+history as on the screen. The grid joins them, drops only the blank end of the line and
+splits it at the new width.
+
+- Blank cells at the end of a line are dropped where they do not fit, also when they have a
+  background color. Underlined, struck-through and linked blanks count as text.
+- A wide character never splits. If only one column is left, that column stays blank and the
+  next row is marked, so joining the two rows later adds no space. If a program left text in that
+  column, the row is not marked and the text stays. A grid one column wide keeps the character
+  in its one column, marked `NARROWED`, and it takes two again when the grid is wider.
+- Links, underline styles and colors, combining marks and all other attributes stay on their
+  characters.
+- The cell under the cursor counts as text, so the cursor keeps its distance from the text
+  before it. A full row still owes its wrap.
+- A row whose line fits both widths is moved, not copied. The other rows are read cell by cell
+  into one new row at a time. History rows are packed again at once, also those that only got wider, so
+  a long history is never expanded. The last rows wait until it is certain which of them the new screen shows; no more
+  than a screen of them waits. If the rows above that screen are more than history may hold, the oldest go.
+- A line whose start already left history is wrapped as far as it is kept, and its first row
+  keeps its mark.
+
+**The prompt a shell is editing** is the exception. While the semantic mode is input (after
+OSC 133 `B` or `I`), the shell draws its prompt again on SIGWINCH and counts its rows by the
+old width. Those rows are clipped or padded and not wrapped: from the prompt's anchor with
+`redraw=1`, from the first row of the cursor's line with `redraw=last`. With `redraw=0`, and
+for a shell that sends no such marks, the prompt wraps like any other text. A shell that then
+draws a prompt with a filled first line or a right prompt again can leave a part of the old one above it.
+
+**A new height** moves the boundary between history and the screen. A lower screen keeps the
+newest output. The cut first takes the blank rows below the last
+row with text. If that is not enough, rows from the top move into history, or are discarded
+when scrollback is off, until the text fits or the
+cursor's row is the top one. Only then are rows below it cut. A higher screen takes rows back
+from history if the text reached its last row, so making a pane lower and higher again changes
+nothing. A screen with blank rows below its text, such as a cleared one, gets blank rows instead.
+
+**What names a cell** moves with its text: prompt regions, the semantic anchor, the pinned
+run, the primary screen's saved cursor (DECSC and `?1049`), and, in the app, the selection, the
+top row of a view scrolled into history, the focused search match, the copy-mode cursor and
+quick-select labels, and images. The app gives those to the grid as `CellAnchor` values and
+reads them back under the same parser lock (`resize_anchors.rs`). A selection drag still ends.
+A block selection stays only if its cells are still one rectangle, with each row's part on a row of
+its own in the same columns; otherwise it is cleared.
+A selection or image in the blank end of a line, or just past a full row, keeps its distance to the
+text. A narrower screen can hide it, and it is back at its column when the screen is wider. A selected
+wide character stays selected in a grid of one column. A selection that ends on the blank column before a
+wide character that wrapped ends with the text before that column.
+The worker decodes images outside the parser lock, so it gives the image store the cells that
+its section's images name (`media_flight.rs`), and a resize moves those too. An erase still counts the screen
+as it was when it was parsed, and the store knows where each image was then. So it removes the same images
+as if there had been no resize, and it does not matter how long an image takes to decode.
+What names a row that was cut goes with it, on either screen: a selection, an image and a
+quick-select label. A kitty image keeps its data, so a program can place it again. The copy-mode
+cursor moves to the last row, and quick select ends when no label is left. A quick-select label also goes
+when a part of its text is cut, and so does a selection or a range in copy mode, for example over a shell's
+prompt that is clipped. A wide character is cut when either of its columns is. An image shown through
+placeholder cells has no cell of its own, so a resize leaves it alone.
+A `size_generation` that advanced tells any other holder of a row and column that they may name
+different text.
+
+**On Windows** the pseudoconsole keeps its own copy of the screen, without history. It wraps
+and moves the rows of that copy itself, by the rules above, and sends nothing for them, so no
+row appears twice. The grid follows it (`ResizeHost::Console`), with two differences: it never
+takes rows back from history, which the console does not know, and it wraps a marked prompt too.
+A line that began in history can still take one row more or less than in the console, which
+asks for the cursor position before a program next reads it.
 
 OSC handling has a bounded shell-integration scope, not full WezTerm parity.
 OSC 0/1/2/7/8 use a raw collector capped at 16 KiB for the whole payload, avoiding
@@ -1217,7 +1350,7 @@ URI to 8 KiB and client id to 1 KiB.
     changes nothing, not even the cursor.
   - Options are read from their first occurrence; a malformed value is unset. `k` takes `i`,
     `r`, `c` or `s`; `redraw` takes `0`, `1` or `last`; `click_events` `1` or `2`; `cl`
-    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` decides the resize below; the
+    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` decides which rows a new width leaves to the shell; the
     click options drive prompt click-to-move ([Usage](Usage)). `aid` and
     `err` are ignored, and WezTerm's `D;<code>;aid=…` keeps its positional exit code.
   - Command text is taken only from an authenticated `C`. `cmdline=` (bash `printf %q`
@@ -1243,7 +1376,7 @@ URI to 8 KiB and client id to 1 KiB.
     | `I` input to end of line | yes | no | yes | yes |
     | options when absent on `A` | kept | reset | not read | reset |
     | `click_events`, `cl`, `special_key` | read | read | `cl` parsed | read; see below |
-    | `redraw` on a rows shrink | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | keeps the cursor row, blanks nothing; `0` turns it off; not on Windows |
+    | `redraw` on a resize | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | clips the prompt (`1`) or its last line (`last`) instead of wrapping it, only while input is edited; blanks nothing; `0` wraps it |
     | `C` `cmdline`, `cmdline_url` | parsed | shown | no | authenticated `C` only, shown when opted in |
     | `9;12` | as `A` | no | no | as `A` without options, no region |
   - Prompt click-to-move, set by `[terminal] click_to_move` ([Configuration](Configuration)):
@@ -1358,7 +1491,7 @@ packaged console runtime; see [Local PTY contract](#local-pty-contract)):
 | Chunking | `m=1` … `m=0`; text between chunks prints normally |
 | Placement | at the cursor, or virtual (`U=1`) through U+10EEEE placeholder cells, in a `c` x `r` cell box; at most 1,024 placements per pane (`ENOSPC` past it) |
 | Cursor | moves past a direct placement, as in kitty; `C=1` keeps it still |
-| Deletion | `d=i`/`d=I` select by id, `d=n`/`d=N` by number. Lowercase keeps data; uppercase frees it after the last placement. `p` limits deletion to one placement. |
+| Deletion | `d=a`/`d=A` select every placement on the screen, and so does `a=d` without `d`; `d=i`/`d=I` select by id, `d=n`/`d=N` by number. Lowercase keeps data; uppercase frees it after the last placement. `p` limits a delete by id or number to one placement. |
 | Replies | `i=<id>` or `I=<number>`, both when resolved, then optional `p=<p>` and `;OK` or `;ECODE:…` inside a graphics APC. `q=1` drops `OK`; `q=2` drops all. |
 
 A transmit with `I` gets a fresh nonzero id. Reusing a number keeps the earlier
@@ -1367,8 +1500,7 @@ not the last placement. An unknown number returns `ENOENT` on place. Commands
 cannot supply both `i` and `I`. Deletes are silent. A query without `i` is
 ignored without decoding or replying.
 
-Animation, composition and other delete selectors (including the visibility-based `a`/`A`) are not
-supported. A control section that does not parse, or a key outside its domain
+Animation, composition and other delete selectors are not supported. A control section that does not parse, or a key outside its domain
 (`m=2`, `q=3`, `U=2`), is refused with `EINVAL` when it names an image and is
 never drawn.
 
@@ -1475,6 +1607,21 @@ back. A scroll inside DECSTBM margins does not move it. An image is shown only
 on the screen it was drawn on: the primary screen's images are hidden while the
 alternate screen is active, and the alternate screen's images are not shown after
 leaving it.
+
+Erasing the display removes images of every protocol, with their data, on the screen that was erased:
+
+| Sequence | Images removed |
+| --- | --- |
+| `CSI J`, `CSI 1 J` | those whose cells on the screen are all in the erased part. An image that starts above the cursor stays after `CSI J`, so a prompt that clears below itself keeps the image above it. |
+| `CSI 2 J`, RIS (`ESC c`) | those with a row on the screen, also when the rest is in history |
+| `CSI 3 J` | those whose rows are all in history |
+
+Images in history stay when the screen is erased, and `CSI 3 J` does nothing on the alternate screen.
+Erasing a line or characters, and inserting or deleting lines, removes no image. An image stored without being shown,
+and a virtual placement, stay too: the erase cleared the placeholder cells that drew it. kitty's delete of
+all visible placements takes the same placements as `CSI 2 J`, but no Sixel or iTerm2 image.
+An erase waits for the next image of the same output batch and is applied with it, so a program
+that erases and redraws its image in every frame shows no gap while the new image decodes.
 
 A Sixel or iTerm2 image is drawn at its decoded pixel size and covers the cells
 those pixels span on the pane's cell size. After a Sixel image the cursor stays
@@ -1657,8 +1804,9 @@ button codes 2 and 1, `32 +` the code for motion while held under `?1002` and
 `?1003`, and SGR `m` or the legacy release 3 on release. A right press on the
 status strip stays the strip's. The first button pressed owns the pointer
 until its own release: a right or middle press while another button is held,
-or a left press while a right or middle one is held, does nothing. READONLY, Shift and tracking off keep them local,
-where they do nothing. Losing focus releases a held press. The report goes only to
+or a left press while a right or middle one is held, does nothing. READONLY, Shift and tracking off keep them local.
+There the right one does nothing, and on Linux the middle one pastes the primary selection into the
+pane under the pointer, except in READONLY. Losing focus releases a held press. The report goes only to
 the pane under the pointer, never to broadcast receivers. Programs such as herdr
 use this for right-click menus.
 
@@ -1682,6 +1830,15 @@ cell seen in that pane. `Button` suppresses held motion; `ButtonMotion` and
 `AnyMotion` report it. With no button held, only the current `AnyMotion` mode
 reports motion, using the current pane and encoding profile.
 
+A local drag held past the press pane's top or bottom edge scrolls that pane one step every
+50 ms: one line, plus one for each whole row the pointer is past the edge, at most 20. The step is a
+deadline of the held gesture. A release, a focus loss, an OS drag, a closed pane, a tab or screen
+switch, and a view that can move no farther all end it, so an idle window never wakes for it.
+
+Shift extends the pane's selection from its own anchor, unless the program tracks the mouse. A
+block selection hashes and copies only its own columns, so output beside it keeps it, and it
+ignores automatic-wrap marks.
+
 Selections are bound to their pane, a monotonic primary/alternate screen epoch,
 content sequence, and scrollback-eviction baseline. Primary-screen scrolling
 carries selected text into history and rebases both surviving endpoints and the
@@ -1689,7 +1846,9 @@ active drag anchor. A screen epoch or pane change, an evicted selected row, or a
 changed row intersecting the selection clears it; unrelated row changes and
 same-value repaints do not. A changed row is compared by its selected cells and,
 after the first selected row, by its automatic-wrap mark, which decides whether
-copy joins it to the row above. The epoch rejects a primary-to-alternate-to-primary
+copy joins it to the row above. Text that joins wrapped rows leaves out the column that a wide character
+on the next row left blank (`Line::line_columns`): copy, search, quick select, links, prompt clicks
+and the control server's reads all do. The epoch rejects a primary-to-alternate-to-primary
 ABA transition even when the restored cells match. The check runs before
 rendering and immediately before copy.
 
@@ -1736,16 +1895,17 @@ The exact geometry bounds are:
 
 - at most 4,096 columns or rows on either axis;
 - at most 524,288 visible cells in one primary or alternate screen;
-- at most 1,048,576 cells across visible rows, history, and a saved primary
-  screen;
+- at most 250,000 history rows (`MAX_SCROLLBACK_ROWS`), whatever is configured;
 - at most 64 UTF-8 bytes of combining/zero-width extras per cell.
 
 The retained-byte enforcement target is
 `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build. It is a
 shared grid budget, not a second 24 MiB scrollback allowance. The configured
-`[terminal].scrollback` row count can bind first. Every 512 scrolled rows, the
-grid checks retained capacity; if compaction cannot bring it under the target,
-it drops oldest history in 64-row blocks. Lowering the configured row limit
+`[terminal].scrollback` row count can bind first; it does not depend on the width. The
+grid checks its retained bytes every 512 scrolled rows, and at once when history alone passes the
+target; if compaction cannot bring it under the target,
+it drops oldest history in 64-row blocks. The parser logs the first such drop of each pane
+([Logging](Logging)). Lowering the configured row limit
 drops old rows immediately.
 
 Width-two characters use a `WIDE` lead cell and `WIDE_CONT` continuation. Range
@@ -1759,10 +1919,10 @@ A row the parser writes is a flat `Vec<Cell>`, except that plain text on the bot
 screen with history is written as packed text from its first character. A row in history can be packed text,
 runs of equal cells, or a trimmed prefix; [Memory](Memory) gives the rules. Every form
 iterates and hashes identically.
-A column shrink checks only the new rightmost cell and replaces a clipped
-`WIDE` lead with the resize fill in every form. Complete pairs remain
-intact across visible, history, and saved-primary rows. This is not reflow:
-regrowth cannot resurrect clipped text or invent its continuation.
+Where a row is clipped, on the alternate screen or in a prompt that is being edited, only the
+new rightmost cell is checked, and a clipped `WIDE` lead becomes the resize fill in every form.
+Widening the row again does not bring clipped text back. All other rows wrap again, as described
+under the resize rules above.
 
 Every content mutation advances the grid revision, marks affected rows, and
 stamps changed content. Cursor-only and presentation-only changes do not advance
@@ -1782,7 +1942,8 @@ fixed screen positions that changed.
 | Mouse report encodings | `crates/sonicterm-app/src/app/mouse_report.rs` |
 | OSC 22 pointer shapes | `crates/sonicterm-vt/src/vt_pointer_shape.rs` |
 | VT parser and modes | `crates/sonicterm-vt/src/vt.rs` |
+| Character sets; origin mode and soft reset; DECRQSS and XTGETTCAP | `crates/sonicterm-vt/src/{vt_charset,vt_cursor_modes,vt_queries}.rs` |
 | Whole-unit and per-byte parsing paths | `crates/sonicterm-vt/src/vt_stream.rs` |
 | Seeded fuzz tests | `crates/sonicterm-vt/src/vt_fuzz_tests.rs` (parser; `SONICTERM_FUZZ_ITERS` raises its 20,000 iterations), `crates/sonicterm-io/src/reply_spool_tests.rs` (reply spool), `crates/sonicterm-app/src/app/spawn_pane_vt_fuzz_tests.rs` (image fragments through the batch publisher) |
-| Grid and line storage | `crates/sonicterm-grid/src/{grid,line,line_tail,line_packed,hyperlink}.rs` |
+| Grid and line storage | `crates/sonicterm-grid/src/{grid,grid_tabs,line,line_tail,line_packed,hyperlink}.rs` |
 | Selection and copy | `crates/sonicterm-ui/src/selection.rs`, `crates/sonicterm-app/src/app/misc.rs` |

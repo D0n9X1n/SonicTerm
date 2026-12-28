@@ -86,14 +86,6 @@ impl RowSlot {
         }
     }
 
-    /// Live stamps also reside in `row_content_seq`. Leave a pinned line untouched when only
-    /// its screen position changed; the eject path reconciles the stamp before entering history.
-    fn stamp_live_position(&mut self, seq: u64) {
-        if let Some(line) = self.unique() {
-            line.set_content_seq(seq);
-        }
-    }
-
     pub(crate) fn freeze(&mut self, retention: &ViewRetention) -> Arc<SharedLine> {
         if let Self::Owned(line) = self {
             // An empty Vec has no buffer; move the entire existing payload into the shared header.
@@ -145,9 +137,16 @@ impl RowSlot {
 
 /// Maximum column or row count accepted by a grid allocation.
 pub const MAX_GRID_AXIS: u16 = 4096;
-/// Maximum visible + scrollback cells retained by one grid (roughly 24 MiB at
-/// 24 bytes/cell, excluding container overhead).
+/// Cells whose size is the byte budget of one grid (roughly 24 MiB at 24 bytes/cell).
 pub const MAX_GRID_CELLS: u32 = 1024 * 1024;
+/// The byte budget itself, for everything a grid retains. Past it, the oldest history goes.
+const GRID_BUDGET_BYTES: usize = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
+/// Most history rows one grid keeps, however many are asked for. Bytes are what bounds history; this
+/// limit keeps the slots of empty rows small beside them, and scrolling by any number of rows finite.
+pub const MAX_SCROLLBACK_ROWS: usize = 250_000;
+// The slots of a full history and their slack take less than half the budget.
+const _: () =
+    assert!(MAX_SCROLLBACK_ROWS / 8 * 9 * std::mem::size_of::<RowSlot>() < GRID_BUDGET_BYTES / 2);
 /// Maximum visible cells in one primary or alternate screen.
 pub const MAX_VISIBLE_GRID_CELLS: u32 = MAX_GRID_CELLS / 2;
 /// Maximum UTF-8 bytes of zero-width cluster data retained by one cell.
@@ -222,17 +221,6 @@ pub fn bounded_grid_size(cols: u64, rows: u64) -> (u16, u16) {
         (MAX_VISIBLE_GRID_CELLS / u32::from(cols)).clamp(1, u32::from(MAX_GRID_AXIS)) as u16;
     let rows = rows.clamp(1, u64::from(row_cap)) as u16;
     (cols, rows)
-}
-
-/// Clamp retained scrollback rows so visible cells plus history share one
-/// per-pane memory budget.
-#[must_use]
-pub fn bounded_scrollback_rows(cols: u16, visible_rows: u16, requested_rows: usize) -> usize {
-    let cols = u64::from(cols.max(1));
-    let visible_cells = cols.saturating_mul(u64::from(visible_rows));
-    let remaining_cells = u64::from(MAX_GRID_CELLS).saturating_sub(visible_cells);
-    let row_budget = remaining_cells / cols;
-    requested_rows.min(usize::try_from(row_budget).unwrap_or(usize::MAX))
 }
 
 /// A single shell prompt region recorded from OSC 133 markers. Rows are
@@ -469,8 +457,7 @@ pub struct Grid {
     visible: VecDeque<RowSlot>,
     /// Scrollback buffer (oldest at front).
     scrollback: History,
-    /// User-requested history depth before applying the total cell budget.
-    scrollback_requested_limit: usize,
+    /// History rows this screen may keep; none on the alternate screen.
     scrollback_limit: usize,
     /// Cursor position within the visible region.
     pub cursor: Pos,
@@ -502,8 +489,12 @@ pub struct Grid {
     /// Last content sequence for each visible row. This follows row identity
     /// during primary-screen scrolling, where `scrollback_len()` advances with
     /// the text, but screen-position scrolls (alternate screen and DECSTBM
-    /// regions) restamp the affected positions.
+    /// regions) restamp the affected positions. It is the stamp of a visible row: the line's own
+    /// may be older, and is brought up to it before a view pins the line or it enters history.
     row_content_seq: VecDeque<u64>,
+    /// A visible row may continue the row above it. False means that none does, so a scroll need
+    /// not ask every row; it becomes false only after a look at all of them.
+    visible_may_wrap: bool,
     /// Rows pushed into scrollback since the budget was last checked.
     ///
     /// The budget check walks every row, so running it per scroll would make
@@ -561,6 +552,9 @@ pub struct Grid {
     /// The last alternate screen's final semantic generation, so the next one starts past it.
     alt_semantic_floor: u64,
     autowrap: bool,
+    /// IRM: a printed character moves the cells from the cursor on to the right.
+    insert_mode: bool,
+    tab_stops: grid_tabs::TabStops,
     pending_wrap: bool,
     /// With wrapping off, the last write filled the last column and left the cursor on it, so a
     /// combining mark belongs to that cell and not to the one before the cursor.
@@ -591,8 +585,6 @@ impl Grid {
     /// Create a new grid with the given column/row count and default settings.
     pub fn new(cols: u16, rows: u16) -> Self {
         let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
-        let scrollback_requested_limit = 1_000;
-        let scrollback_limit = bounded_scrollback_rows(cols, rows, scrollback_requested_limit);
         let visible = (0..rows).map(|_| make_row(cols)).collect();
         Self {
             views: ViewRetention::default(),
@@ -601,8 +593,7 @@ impl Grid {
             rows,
             visible,
             scrollback: History::default(),
-            scrollback_requested_limit,
-            scrollback_limit,
+            scrollback_limit: 1_000,
             cursor: Pos::default(),
             default: Cell::default(),
             alt_screen: None,
@@ -611,6 +602,7 @@ impl Grid {
             screen_epoch: 0,
             size_generation: 0,
             row_content_seq: vec![0; rows as usize].into(),
+            visible_may_wrap: false,
             scrollback_evicted: 0,
             lines_scrolled: 0,
             alt_scroll_floor: 0,
@@ -631,6 +623,8 @@ impl Grid {
             semantic: SemanticState::default(),
             alt_semantic_floor: 0,
             autowrap: true,
+            insert_mode: false,
+            tab_stops: Default::default(),
             pending_wrap: false,
             wrote_last_column: false,
         }
@@ -650,6 +644,17 @@ impl Grid {
     /// Return whether automatic wrapping at the right grid edge is enabled.
     pub fn autowrap(&self) -> bool {
         self.autowrap
+    }
+
+    /// Set or reset insert mode (IRM). Bulk writes ignore it, so a caller that sets it must print
+    /// each character with [`Self::put_char_styled_in_region`].
+    pub fn set_insert_mode(&mut self, enabled: bool) {
+        self.insert_mode = enabled;
+    }
+
+    /// Return whether a printed character moves the rest of its row right.
+    pub fn insert_mode(&self) -> bool {
+        self.insert_mode
     }
 
     /// Return whether the next printable character must first wrap to a new row.
@@ -694,6 +699,8 @@ impl Grid {
         self.content_changed_row(row);
         self.revoke_successor_wrap(row);
         self.bump();
+        // The caller can put any row here, also one that was wrapped where it came from.
+        self.visible_may_wrap = true;
         let line = self.visible[row as usize].edit();
         line.set_soft_wrapped_from_previous(false);
         line
@@ -872,13 +879,26 @@ mod grid_dirty;
 #[path = "grid_screens.rs"]
 mod grid_screens;
 
+#[path = "grid_graphemes.rs"]
+mod grid_graphemes;
+#[path = "grid_rewrap.rs"]
+mod grid_rewrap;
+pub use grid_rewrap::{CellAnchor, ResizeHost};
+
 #[path = "grid_write.rs"]
 mod grid_write;
 pub(crate) use grid_write::append_mark;
 pub use grid_write::printable_ascii_len;
 
+#[path = "grid_tabs.rs"]
+mod grid_tabs;
+
 #[path = "grid_scroll.rs"]
 mod grid_scroll;
+
+#[path = "grid_flood.rs"]
+mod grid_flood;
+pub use grid_flood::{flowing_text_len, length_before_string, start_of_last_lines};
 
 #[path = "grid_erase.rs"]
 mod grid_erase;
@@ -903,10 +923,6 @@ pub use grid_semantic::{
 #[cfg(test)]
 #[path = "grid_test_support.rs"]
 mod grid_test_support;
-
-#[cfg(test)]
-#[path = "grid_resize_reference.rs"]
-mod grid_resize_reference;
 
 #[cfg(test)]
 #[path = "grid_differential_tests.rs"]

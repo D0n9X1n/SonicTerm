@@ -58,7 +58,7 @@ const BLOCK_BYTES: usize = 1 << 20;
 const BULK_LINE_BYTES: usize = 128;
 /// The bulk fixture's file name below `workload/fixtures/`.
 const BULK_FILE_NAME: &str = "bulk.txt";
-/// Seed rows stay below the retained-cell budget at the search fixture's 80-column width.
+/// Seed rows stay below the byte budget at the search fixture's 80-column width.
 pub(crate) const SEARCH_ROWS: usize = 2_048;
 /// Each pulse ends with a distinct marker, so the oracle can distinguish parsed output from an echo.
 pub(crate) const SEARCH_PULSES: [&str; 2] = ["~s12!one", "~s12!two"];

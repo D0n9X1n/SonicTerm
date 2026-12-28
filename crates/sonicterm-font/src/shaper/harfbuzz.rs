@@ -212,6 +212,18 @@ fn is_question_string(text: &str) -> bool {
     true
 }
 
+/// The parsed form of a configured feature, or `None` after naming one HarfBuzz cannot read.
+fn readable_feature(feature: &str) -> Option<harfbuzz::hb_feature_t> {
+    let parsed = harfbuzz::feature_from_string(feature).ok();
+    if parsed.is_none() {
+        crate::report_once(&format!(
+            "Font feature {feature:?} is not an OpenType feature such as \"-calt\" or \"ss01\" and is \
+             ignored. Check [font].features in sonicterm.toml."
+        ));
+    }
+    parsed
+}
+
 impl HarfbuzzShaper {
     /// Build a shaper over `handles`, ordered most- to least-preferred.
     ///
@@ -233,7 +245,7 @@ impl HarfbuzzShaper {
         let features: Vec<harfbuzz::hb_feature_t> = config
             .harfbuzz_features
             .iter()
-            .filter_map(|feature| harfbuzz::feature_from_string(feature).ok())
+            .filter_map(|feature| readable_feature(feature))
             .collect();
 
         Ok(Self {
@@ -955,3 +967,7 @@ mod harfbuzz_tests;
 #[cfg(test)]
 #[path = "harfbuzz_direct_tests.rs"]
 mod harfbuzz_direct_tests;
+
+#[cfg(test)]
+#[path = "harfbuzz_marks_tests.rs"]
+mod harfbuzz_marks_tests;

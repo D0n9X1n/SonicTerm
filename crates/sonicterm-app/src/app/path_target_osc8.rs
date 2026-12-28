@@ -75,7 +75,8 @@ pub(super) fn hyperlink_hover_cells(
                 start_col: u16::try_from(start).ok()?,
                 end_col: u16::try_from(end).ok()?,
             },
-            row.soft_wrapped_from_previous(),
+            // Where the text of the row above ends, if this row goes on with it.
+            row.soft_wrapped_from_previous().then(|| grid.cols() - u16::from(row.wrap_padded())),
         ))
     };
     // A multiplexer positions each pane row with a cursor move, so its rows record no soft wrap, and
@@ -133,7 +134,7 @@ pub(super) fn hyperlink_hover_cells(
         // When: pointed_row is outside the viewport, never project retained scrollback as visible geometry.
         return None;
     }
-    let (pointed, mut incoming_wrap) = fragment(pointed_row, col)?;
+    let (pointed, mut end_above) = fragment(pointed_row, col)?;
     let mut spans = Vec::with_capacity(MAX_HOVERED_URL_SPANS);
     spans.push(pointed);
     // Start at the pointer so clipping an overlong occurrence cannot discard its pointed fragment.
@@ -143,17 +144,17 @@ pub(super) fn hyperlink_hover_cells(
             // When: first.row is the viewport's top row, no visible row above can continue this occurrence.
             break;
         }
-        let soft_wrapped = (first.start_col == 0 && incoming_wrap)
-            .then(|| fragment(first.row - 1, grid.cols().checked_sub(1)?))
-            .flatten();
+        let soft_wrapped = end_above
+            .filter(|_| first.start_col == 0)
+            .and_then(|end| fragment(first.row - 1, end.checked_sub(1)?));
         let predecessor =
             soft_wrapped.or_else(|| pane_continuation.then_some(first).and_then(pane_predecessor));
-        let Some((previous, wrap)) = predecessor else {
+        let Some((previous, above)) = predecessor else {
             // When: predecessor is None, no soft wrap or shared pane edge links the row above to this occurrence.
             break;
         };
         spans.insert(0, previous);
-        incoming_wrap = wrap;
+        end_above = above;
     }
     while spans.len() < MAX_HOVERED_URL_SPANS {
         let last = *spans.last()?;
@@ -161,10 +162,11 @@ pub(super) fn hyperlink_hover_cells(
             // When: last.row is the viewport's final row, no visible row below can continue this occurrence.
             break;
         }
-        let soft_wrapped = (last.end_col == grid.cols())
+        // The last column may be blank, if only the next row's wide character left it so.
+        let soft_wrapped = (last.end_col + 1 >= grid.cols())
             .then(|| fragment(last.row + 1, 0))
             .flatten()
-            .filter(|(_, wrap)| *wrap);
+            .filter(|(_, end)| *end == Some(last.end_col));
         let successor =
             soft_wrapped.or_else(|| pane_continuation.then_some(last).and_then(pane_successor));
         let Some((next, _)) = successor else {

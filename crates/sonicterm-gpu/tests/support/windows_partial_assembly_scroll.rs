@@ -95,7 +95,8 @@ enum Step {
     ScrollTwo { lines: u64, seed: u64 },
     /// The second pane takes typed text alone.
     Type { col: u16 },
-    /// Every scrollbar takes this opacity in tenths while the first pane scrolls.
+    /// The scrollbars of the two left panes take this opacity in tenths while the first pane scrolls. With
+    /// those on the right as well, the change would reach from edge to edge and repaint everything.
     Scrollbar { tenths: u8, seed: u64 },
     /// The window gains or loses focus while the first pane scrolls.
     Focus { focused: bool, seed: u64 },
@@ -162,7 +163,7 @@ impl Step {
             }
             Self::Type { col } => write(&mut scene.panes[1].grid, 5, col, "xyz"),
             Self::Scrollbar { tenths, seed } => {
-                for pane in &mut scene.panes {
+                for pane in scene.panes.iter_mut().step_by(2) {
                     pane.scrollbar_alpha = f32::from(tenths) / 10.0;
                 }
                 scroll_output(&mut scene.panes[0].grid, 1, seed);

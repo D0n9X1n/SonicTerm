@@ -226,7 +226,11 @@ fn preflight_linux_fonts(config: &Config) -> Result<()> {
         }
     }
     let stack = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
-        &config.font.family,
+        sonicterm_engine::FontChoice {
+            family: &config.font.family,
+            fallback: &config.font.fallback,
+            features: &config.font.features,
+        },
         f64::from(config.font.size),
         72,
         config.font.effective_weight_scale(),
@@ -308,14 +312,16 @@ fn run_linux(mode: StartupMode) -> Result<i32> {
     let (theme, keymap, startup_loads) = if mode == StartupMode::RuntimeSmoke {
         let assets = asset_dir();
         (
-            Theme::load_or_default(&assets.join("themes").join(format!("{}.toml", config.theme))),
+            Theme::load_or_default(
+                &assets.join("themes").join(format!("{}.toml", config.theme.startup_name())),
+            ),
             Keymap::load_or_default(
                 &assets.join("keymaps").join(format!("{}.toml", config.keymap)),
             ),
             None,
         )
     } else {
-        let (theme, theme_error) = load_theme(&config.theme);
+        let (theme, theme_error) = load_theme(config.theme.startup_name());
         let (keymap, keymap_error) = load_keymap(&config.keymap);
         let loads = sonicterm_app::StartupLoads {
             config: config_error,
@@ -336,7 +342,7 @@ fn run_linux(mode: StartupMode) -> Result<i32> {
     if mode == StartupMode::Interactive {
         let theme_loader: sonicterm_app::ThemeLoader =
             Box::new(|name| Theme::load_name_or_path(name, &asset_dir()));
-        let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_strict);
+        let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_reporting);
         // Only the palette command reaches this backend; installing it changes nothing.
         shell = shell
             .with_asset_loaders(theme_loader, keymap_loader)

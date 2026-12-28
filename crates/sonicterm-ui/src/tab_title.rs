@@ -13,28 +13,6 @@
 
 use std::fmt::{self, Write};
 
-/// Wezterm's "fancy mode" vertical separator drawn between tabs.
-/// U+2502 BOX DRAWINGS LIGHT VERTICAL, followed by a single space of
-/// padding (~6–8px at typical monospace cell widths) to keep the
-/// separator visually clear of the next tab's title.
-pub const TAB_SEPARATOR_PREFIX: &str = "\u{2502} ";
-
-/// Build the on-screen label for a tab. Mirrors wezterm fancy-mode:
-/// every tab except the first is prefixed by `│ ` so a thin divider
-/// appears between adjacent tab titles. Callers that render the
-/// separator in a distinct color should use [`TAB_SEPARATOR_PREFIX`]
-/// directly and split the returned string on its length — or, more
-/// commonly, look at the tab `index` themselves.
-#[must_use]
-pub fn tab_display_label(index: usize, title: &str) -> String {
-    if index == 0 {
-        title.to_string()
-    } else {
-        // When: `index` is nonzero, the tab is not first, so it carries the separator prefix.
-        format!("{TAB_SEPARATOR_PREFIX}{title}")
-    }
-}
-
 /// Format a tab title in wezterm style. See module docs for the contract.
 ///
 /// All inputs are optional so that the function works regardless of which

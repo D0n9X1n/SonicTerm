@@ -336,9 +336,8 @@ impl ClickBinding {
             _ => {
                 // Neither keyword, `text` must be a unit keymap action; serde_plain
                 // rejects both unknown names and variants that carry arguments.
-                let action: Action = serde_plain::from_str(text).map_err(|_| {
-                    anyhow::anyhow!("`{text}` is not a keymap action that takes no arguments")
-                })?;
+                let action: Action = serde_plain::from_str(text)
+                    .map_err(|_| anyhow::anyhow!("not a keymap action that takes no arguments"))?;
                 Ok(Self::Action(action))
             }
         }

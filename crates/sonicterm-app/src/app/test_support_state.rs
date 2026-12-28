@@ -33,6 +33,13 @@ pub struct TestSupportState {
     /// clipboard; `None` here then means no files are on the clipboard.
     #[doc(hidden)]
     pub(in crate::app) test_clipboard_files: Option<Vec<std::path::PathBuf>>,
+    /// What each pane runs, by name, instead of asking the system; a pane it leaves out is idle.
+    #[cfg(test)]
+    pub(in crate::app) test_running_programs: Option<std::collections::HashMap<u64, String>>,
+    /// Stand-in for a Linux desktop's primary selection: present on any host, a test sees what
+    /// selecting wrote and what the middle button pastes.
+    #[cfg(test)]
+    pub(in crate::app) test_primary_text: Option<String>,
     /// Test-only clipboard write rejection injected at the production write
     /// boundary. Disabled in every constructor so ordinary runs retain the real
     /// clipboard behavior and the in-memory success seam remains opt-in.

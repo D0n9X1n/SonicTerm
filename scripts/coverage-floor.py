@@ -67,7 +67,7 @@ import sys
 import tempfile
 from typing import Dict, List, Mapping, Optional, Tuple
 
-# Keep the existing script import surface; implementation modules own their state.
+# The names the command line and the tests read; implementation modules own their state.
 from coverage_model import (
     SCHEMA,
     DEFAULT_TOLERANCE_PP,
@@ -141,8 +141,6 @@ from coverage_reports import (
     _root_forms,
     _count,
     _finite_number,
-    _reject_constant,
-    _finite_float,
     _read_json,
     load_report,
     load_inventory,
@@ -151,10 +149,7 @@ from coverage_reports import (
     unmeasured_detail,
 )
 from coverage_baselines import (
-    _BASELINE_KEYS,
     parse_baseline,
-    _parse_entry,
-    _parse_macos,
     load_baseline,
 )
 from coverage_comparison import (
@@ -162,20 +157,14 @@ from coverage_comparison import (
     _delta,
     runner_identity,
     host_os,
-    platform_note,
     compare,
     render_table,
-    render_exclusions,
-    _entry_document,
     baseline_document,
     render_document,
-    additions_proposal,
     rebaseline_proposal,
     provenance,
     evidence_artifact,
     run_url,
-    drop_guidance,
-    render_proposal,
     run_check,
     full_update,
     partial_update,
@@ -184,7 +173,6 @@ from coverage_comparison import (
 from coverage_checkout import (
     _write_atomic,
     coverage_relevant,
-    _git,
     _git_text,
     tree_entries,
     worktree_changes,
@@ -193,44 +181,28 @@ from coverage_checkout import (
     checkout_state,
     load_pin,
     checkout_drift,
-    _hex_id,
     git_tree_id,
-    object_format,
     identity_problems,
 )
 from coverage_records import (
-    _exit_status,
     checks_problems,
-    build_record,
-    _run_fields,
-    build_macos_record,
-    build_record_parser,
     run_record,
     run_record_macos,
     run_pin,
     Provenance,
 )
 from coverage_provenance import (
-    _text,
     _listed,
-    checkout_root,
-    measured_tree_problems,
-    EvidenceKind,
-    CRATE_EVIDENCE,
     MACOS_EVIDENCE,
-    pinned_tool_problems,
     verify_provenance,
 )
 from coverage_updates import (
     run_update,
 )
 from coverage_macos import (
-    _macos_measured,
     run_macos_floor,
-    _update_macos,
 )
 from coverage_cli import (
-    build_parser,
     main,
 )
 

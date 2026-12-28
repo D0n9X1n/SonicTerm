@@ -1,6 +1,5 @@
 //! Full and incremental scans of a grid the caller holds.
 
-use super::search_wraps::Context;
 use super::*;
 
 impl SearchState {
@@ -46,13 +45,14 @@ impl SearchState {
             let mut matches = Vec::new();
             let mut text = RowText::default();
             for &start in self.candidate_rows.iter() {
-                for row in self.wraps.unit(start as usize) {
+                let unit = self.wraps.unit(start as usize);
+                for row in unit.clone() {
                     let line = grid.row_at_abs(row as u64).expect("unchanged search row");
                     matcher.gather(line, row as u32, &mut text);
                 }
                 let before = matches.len();
-                // Only a literal narrows, and it reads nothing beside its unit.
-                matcher.scan(&mut text, Context::default(), &mut self.work, &mut matches);
+                let context = self.wraps.context(&unit);
+                matcher.scan(&mut text, context, &mut self.work, &mut matches);
                 if matches.len() != before {
                     candidates.push(start);
                 }

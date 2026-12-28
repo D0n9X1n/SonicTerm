@@ -260,8 +260,9 @@ fn thread_names_group_by_count_then_name() {
 #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
 #[test]
 fn the_test_process_finds_itself() {
-    let own = sample_process(std::process::id()).expect("own process");
-    assert!(!own.name.is_empty());
+    let cancel = AtomicBool::new(false);
+    let table = platform::table(&cancel).expect("a live process table");
+    assert!(!table.name(std::process::id()).expect("own process").is_empty());
     let footprint = sample_footprint();
     let current = footprint.current.bytes().expect("current footprint measured");
     let peak = footprint.peak.bytes().expect("peak footprint measured");
@@ -317,7 +318,9 @@ fn an_exited_child_whose_handle_is_still_open_samples_as_absent() {
     drop(child.stdin.take());
     child.wait().expect("helper exits once its stdin closes");
     // `child` stays alive here, so its process handle is still open while sampling.
-    assert!(sample_process(child.id()).is_none(), "an exited child samples as absent");
+    let cancel = AtomicBool::new(false);
+    let table = platform::table(&cancel).expect("a live process table");
+    assert!(table.name(child.id()).is_none(), "an exited child samples as absent");
     drop(child);
 }
 

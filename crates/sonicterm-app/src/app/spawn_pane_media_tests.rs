@@ -598,7 +598,7 @@ fn kitty_number_reply_precedes_da1() {
     assert!(reply.starts_with(b"\x1b_Gi="), "{:?}", String::from_utf8_lossy(&reply));
     let id = pane.inline_images.lock()[0].kitty.unwrap().image_id;
     assert_ne!(id, 0);
-    assert_eq!(reply, format!("\x1b_Gi={id},I=13;OK\x1b\\\x1b[?62;c").as_bytes());
+    assert_eq!(reply, format!("\x1b_Gi={id},I=13;OK\x1b\\\x1b[?62;4c").as_bytes());
 }
 
 /// A cropped placement moves by its natural pixel box, or its explicit cell box, before following text.
@@ -754,7 +754,7 @@ fn kitty_number_only_query_never_decodes() {
     let (pane, handles) = counting_worker_handles(&stats);
     for header in ["a=q", "a=q,I=13"] {
         let wire = format!("\x1b_G{header},s=1,v=1,f=24;AAAA\x1b\\\x1b[c");
-        assert_eq!(run(&handles, wire.as_bytes()), b"\x1b[?62;c");
+        assert_eq!(run(&handles, wire.as_bytes()), b"\x1b[?62;4c");
         assert!(pane.inline_images.lock().is_empty());
         assert_eq!(stats.media.attempts.load(std::sync::atomic::Ordering::Relaxed), 0);
     }

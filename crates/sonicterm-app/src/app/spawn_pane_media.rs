@@ -1,9 +1,12 @@
 //! The media half of a VT batch: decode outside every lock, store into the pane's images, and
 //! produce kitty replies in stream order.
 
-use sonicterm_vt::vt::{KittyAction, KittyCommand, MediaProtocol};
+use sonicterm_vt::vt::{ImageErase, KittyAction, KittyCommand, MediaProtocol};
 
-use super::super::media::{apply_kitty, KittyOp, MediaBatch};
+use super::super::media::{
+    anchor_of, apply_kitty, erase_images, key_of, take_unplaced, InlineImagesGuard, KittyOp,
+    MediaBatch,
+};
 use super::super::media_decode_stats::{DecodeOutcome, DecodeTimer};
 use super::*;
 
@@ -44,6 +47,112 @@ impl ImageCursorMove {
     }
 }
 
+/// Whether `event` changes the pane's images, so its place among the others matters.
+pub(super) fn is_media(event: &VtEvent) -> bool {
+    matches!(event, VtEvent::Media(_) | VtEvent::ImagesErased(_))
+}
+
+/// Erases of one VT batch that wait for its next image, which then replaces what they remove under
+/// one lock. A program that erases and redraws its image so never shows a frame without one while
+/// the new image decodes. What still waits when the batch ends is applied then.
+#[derive(Default)]
+pub(super) struct PendingErases {
+    erases: Vec<ImageErase>,
+    /// The parser's state at the last erase, for the batch's end.
+    batch: Option<MediaBatch>,
+    /// The image store knows of a section of this batch.
+    in_flight: bool,
+}
+
+impl PendingErases {
+    /// Give the image store the cells that the images of `events` name, so a resize that comes before they
+    /// are stored moves them. Erases that waited through a resize are applied first, since they count the
+    /// screen as it was before. The caller holds the parser, so no resize comes in between.
+    pub(super) fn begin_section(&mut self, handles: &PaneVtHandles, events: &[VtEvent]) {
+        let mut images = handles.inline_images.lock();
+        let removed = if images.flight().moved() {
+            self.settle(handles, &mut images)
+        } else {
+            // When: no resize `moved` anything, the erases count this section's screen and wait on.
+            Vec::new()
+        };
+        images.flight().name(events.iter().filter_map(|event| match event {
+            VtEvent::Media(media) => {
+                Some((media.scroll_mark.saturating_add(u64::from(media.row)), media.col))
+            }
+            _ => None,
+        }));
+        self.in_flight = true;
+        drop(images);
+        drop(removed);
+    }
+
+    /// End the section in flight: apply what waits, and take the place of the images whose rows a resize
+    /// cut. Until here those keep their entries, as an erase may still free their data. Returns the entries
+    /// to drop after the lock.
+    fn settle(
+        &mut self,
+        handles: &PaneVtHandles,
+        images: &mut InlineImagesGuard<'_>,
+    ) -> Vec<InlineImage> {
+        let previous = images.revision();
+        let mut removed = self.apply(images);
+        if images.flight().moved() {
+            removed.extend(take_unplaced(images));
+        }
+        if images.revision() != previous {
+            removed.extend(super::super::media::trim_inline_images_charged(
+                images,
+                &handles.inline_media_charge,
+            ));
+            if let Some(batch) = self.batch {
+                images.record_batch(previous, batch);
+            }
+        }
+        removed
+    }
+
+    /// Note `erase`. Images decoded but not stored yet were drawn before it, so it applies to them now.
+    fn add(
+        &mut self,
+        handles: &PaneVtHandles,
+        staged: &mut Vec<InlineImage>,
+        erase: ImageErase,
+        batch: MediaBatch,
+    ) {
+        drop(erase_images(staged, &erase, anchor_of));
+        if handles.inline_images.has_images() {
+            // This worker alone stores images, so an empty store has none that the erase could cover.
+            self.erases.push(erase);
+            self.batch = Some(batch);
+        }
+    }
+
+    /// Apply the waiting erases to `images` in order, returning the entries to drop after its lock.
+    fn apply(&mut self, images: &mut InlineImagesGuard<'_>) -> Vec<InlineImage> {
+        let mut removed = Vec::new();
+        // Out of the store meanwhile, so its list can change.
+        let flight = std::mem::take(images.flight());
+        for erase in self.erases.drain(..) {
+            removed.extend(erase_images(images, &erase, |image| flight.parsed_at(image)));
+        }
+        *images.flight() = flight;
+        removed
+    }
+
+    /// Apply what waits at the end of the batch and give the freed bytes back to the pane's charge.
+    pub(super) fn finish(mut self, handles: &PaneVtHandles) {
+        if self.in_flight {
+            // A batch without images or erases takes no lock.
+            let mut images = handles.inline_images.lock();
+            let removed = self.settle(handles, &mut images);
+            images.flight().clear();
+            drop(images);
+            drop(removed);
+        }
+    }
+}
+
 /// Whether an iTerm2 `File=` attribute section asks the cursor to stay put (`doNotMoveCursor=1`).
 fn iterm2_keeps_cursor(metadata: &str) -> bool {
     let attributes = metadata.strip_prefix("File=").unwrap_or(metadata);
@@ -71,10 +180,11 @@ fn ordinary_image_move(media: &MediaEvent, image: &InlineImage) -> Option<ImageC
 /// pane's budget as they are today. A kitty command is applied in order after any staged images
 /// ahead of it, so a delete or placement sees exactly the transmits before it. Decoding happens
 /// before the image lock is taken, and every buffer an operation removes is dropped after the
-/// lock is released.
+/// lock is released. An erase takes only the images before it, whenever its turn comes in `erases`.
 pub(super) fn apply_batch_media<Decode>(
     handles: &PaneVtHandles,
-    media_events: Vec<MediaEvent>,
+    media_events: Vec<VtEvent>,
+    erases: &mut PendingErases,
     decode_media: &mut Decode,
     batch: MediaBatch,
 ) -> (Vec<u8>, Vec<ImageCursorMove>)
@@ -83,14 +193,15 @@ where
 {
     let stats = handles.frame_counters.as_ref().map(|counters| &counters.vt.media);
     let mut timer = DecodeTimer::new(stats, Instant::now);
-    apply_batch_media_timed(handles, media_events, decode_media, batch, &mut timer)
+    apply_batch_media_timed(handles, media_events, erases, decode_media, batch, &mut timer)
 }
 
 /// [`apply_batch_media`] with the decode timer passed in, so a test can inject its clock. Every
 /// decode attempt is timed and recorded with its outcome; place and delete decode nothing.
 pub(super) fn apply_batch_media_timed<Decode, Now>(
     handles: &PaneVtHandles,
-    media_events: Vec<MediaEvent>,
+    media_events: Vec<VtEvent>,
+    erases: &mut PendingErases,
     decode_media: &mut Decode,
     batch: MediaBatch,
     timer: &mut DecodeTimer<'_, Now>,
@@ -104,7 +215,19 @@ where
     let mut staged = Vec::new();
     // The elapsed time of the transmit being applied, recorded once the store answers it.
     let mut transmit_elapsed = None;
-    for media in media_events {
+    for event in media_events {
+        let media = match event {
+            VtEvent::Media(media) => media,
+            VtEvent::ImagesErased(erase) => {
+                // When: the event is an erase, it decodes nothing and waits for the next image.
+                erases.add(handles, &mut staged, erase, batch);
+                continue;
+            }
+            _ => {
+                // When: is_media holds for every event passed here, no other kind arrives.
+                continue;
+            }
+        };
         let command = (media.protocol == MediaProtocol::Kitty)
             .then(|| KittyCommand::parse(media.metadata.as_bytes()).ok())
             .flatten();
@@ -126,7 +249,7 @@ where
             }
             continue;
         };
-        let operation = match command.action {
+        let mut operation = match command.action {
             KittyAction::Query => {
                 // When: action is Query, the image is decoded to validate it and then dropped unstored.
                 let (decoded, elapsed) = timer.time(|| decode_media(&media));
@@ -160,14 +283,17 @@ where
             }
             KittyAction::Delete => KittyOp::Delete(command.clone()),
         };
-        merge_staged(handles, &mut staged, batch);
+        merge_staged(handles, &mut staged, erases, batch);
         let transmitted = matches!(operation, KittyOp::Transmit(..));
         let (message, removed) = {
             let mut images = handles.inline_images.lock();
             // The clock is read only while the counters are on, to time the store's hold.
             let locked_at = handles.frame_counters.as_ref().map(|_| Instant::now());
             let previous = images.revision();
-            let (message, mut removed) = apply_kitty(&mut images, operation);
+            let mut removed = erases.apply(&mut images);
+            let named = images.flight().move_kitty(&mut operation);
+            let (message, replaced) = apply_kitty(&mut images, operation);
+            removed.extend(replaced);
             // Only a stored or placed image moves the cursor; a refusal leaves it where it is. The
             // held entry is the newest, read before the trim may drop it.
             // Successful numbered operations append the resolved image under this same lock.
@@ -175,6 +301,11 @@ where
                 if let Some(tag) = images.last().and_then(|image| image.kitty) {
                     command.image_id = tag.image_id;
                 }
+            }
+            // A command that draws at a cell and is not refused appends the image it drew.
+            let stored = images.last().filter(|_| message == Some("OK")).map(key_of);
+            if let (Some(stored), Some(named)) = (stored, named) {
+                images.flight().note_stored(stored, named);
             }
             let held = message == Some("OK") && command.moves_cursor();
             if let Some(tag) = images.last().and_then(|entry| entry.kitty).filter(|_| held) {
@@ -213,28 +344,48 @@ where
             push_reply(&mut replies, &command, message);
         }
     }
-    merge_staged(handles, &mut staged, batch);
+    merge_staged(handles, &mut staged, erases, batch);
     (replies, moves)
 }
 
-/// Merge staged ordinary images into the pane's store, dropping evicted buffers after the lock.
-fn merge_staged(handles: &PaneVtHandles, staged: &mut Vec<InlineImage>, batch: MediaBatch) {
-    if staged.is_empty() {
-        // When: staged is empty, no lock is taken.
-        return;
+/// Merge staged ordinary images into the pane's store, unless there are none.
+fn merge_staged(
+    handles: &PaneVtHandles,
+    staged: &mut Vec<InlineImage>,
+    erases: &mut PendingErases,
+    batch: MediaBatch,
+) {
+    if !staged.is_empty() {
+        // Without staged images no lock is taken, and erases wait for the next image.
+        store_staged(handles, staged, erases, batch);
     }
-    let evicted = {
+}
+
+/// Apply the waiting erases and append `staged` under one lock, dropping removed buffers after it.
+fn store_staged(
+    handles: &PaneVtHandles,
+    staged: &mut Vec<InlineImage>,
+    erases: &mut PendingErases,
+    batch: MediaBatch,
+) {
+    let removed = {
         let mut images = handles.inline_images.lock();
         let previous = images.revision();
-        images.append(staged);
-        let removed = super::super::media::trim_inline_images_charged(
+        let mut removed = erases.apply(&mut images);
+        if !staged.is_empty() {
+            // Only an image to add edits the list; an erase that removed nothing keeps its revision.
+            let flight = images.flight();
+            staged.iter_mut().for_each(|image| flight.move_image(image));
+            images.append(staged);
+        }
+        removed.extend(super::super::media::trim_inline_images_charged(
             &mut images,
             &handles.inline_media_charge,
-        );
+        ));
         images.record_batch(previous, batch);
         removed
     };
-    drop(evicted);
+    drop(removed);
 }
 
 /// Append `command`'s reply for `message`, unless its quiet mode or missing id suppresses it.
@@ -259,3 +410,11 @@ mod spawn_pane_media_file_tests;
 #[cfg(test)]
 #[path = "spawn_pane_media_inflate_tests.rs"]
 mod spawn_pane_media_inflate_tests;
+
+#[cfg(test)]
+#[path = "spawn_pane_media_erase_tests.rs"]
+mod spawn_pane_media_erase_tests;
+
+#[cfg(test)]
+#[path = "spawn_pane_media_resize_tests.rs"]
+mod spawn_pane_media_resize_tests;

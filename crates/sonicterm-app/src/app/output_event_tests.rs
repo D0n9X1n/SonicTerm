@@ -4,7 +4,7 @@ use super::*;
 use crate::app::redraw::{FrameSettlement, RedrawCause};
 
 /// A main window plus a visible child window whose tab 0 is active and tab 1 is in the background.
-fn owners() -> (App, WindowId, WindowId) {
+pub(super) fn owners() -> (App, WindowId, WindowId) {
     let mut app = App::new(
         sonicterm_cfg::theme::Theme::default(),
         sonicterm_cfg::config::Config::default(),
@@ -26,12 +26,12 @@ fn native_requests() -> u64 {
 }
 
 /// The pane shown by tab `tab_index` of window `id`.
-fn tab_pane(app: &App, id: WindowId, tab_index: usize) -> u64 {
+pub(super) fn tab_pane(app: &App, id: WindowId, tab_index: usize) -> u64 {
     app.registry.windows[&id].tab_states[tab_index].active_pane
 }
 
 /// Parse `bytes` as the pane's VT worker would: publish the batch and bump its output generation.
-fn worker_batch(app: &App, id: WindowId, pane_id: u64, bytes: &[u8]) -> Vec<Vec<u8>> {
+pub(super) fn worker_batch(app: &App, id: WindowId, pane_id: u64, bytes: &[u8]) -> Vec<Vec<u8>> {
     let handles = crate::app::spawn_pane::PaneVtHandles::from_pane_state(
         &app.registry.windows[&id].panes[&pane_id],
     );
@@ -368,7 +368,7 @@ fn idle_geometry_adoption_never_credits_an_echo_check() {
     *pane.redraw_target.lock() = Some(main);
     let before = pane.display_view().unwrap().clone();
     pane.parser.lock().resize(40, 12);
-    pane.resize_pty(pane_id, 40, 12);
+    pane.resize_pty(pane_id, 40, 12, (0, 0));
     pane.request_view(pane.display_key());
     assert!(pane.service_local_view());
     assert_eq!(worker_flush(&app, main, pane_id), [main]);

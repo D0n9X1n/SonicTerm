@@ -15,6 +15,13 @@ pub(in crate::app) struct ConfigState {
     pub(in crate::app) runtime_config_path: Option<std::path::PathBuf>,
     /// Startup config, theme and keymap load outcomes, until the first main window records them.
     pub(in crate::app) startup_loads: Option<super::config_apply::StartupLoads>,
+    /// The system's appearance as last reported; dark until something reports it.
+    pub(in crate::app) system_appearance: sonicterm_cfg::theme::Appearance,
+    /// The desktop is asked for its appearance; winit reports it everywhere but on Linux.
+    #[cfg(target_os = "linux")]
+    pub(in crate::app) watching_appearance: bool,
+    /// What is wrong with the config, theme and keymap files as last loaded.
+    pub(in crate::app) load_problems: super::load_problems::LoadProblems,
     /// The open theme picker's original theme and loaded candidates; `None` when it is closed.
     pub(in crate::app) theme_picker: Option<super::overlays::ThemePickerState>,
 }

@@ -30,6 +30,9 @@ cargo build -p sonicterm-engine
   package relies on the bundled Symbols Nerd Font Mono loading from them without
   installation, ahead of system fallback. The text face is the platform default
   (`config::DEFAULT_MONOSPACE_FAMILIES`), and a missing configured family falls back to it.
+- `FontChoice` carries the user's `[font]` family, fallbacks and features to every stack. A family
+  name converts to one, so code that needs no additions passes the name alone. Listed fallbacks
+  come before the built-in chain, except that a missing primary takes the platform face first.
 
 ## Cross-references
 - Consumes: `sonicterm-font-config`, `sonicterm-font`, `sonicterm-text`,

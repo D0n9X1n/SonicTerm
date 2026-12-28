@@ -107,7 +107,7 @@ Common defaults are:
 | Focus panes | `Cmd+Shift+H/J/K/L` | `Alt+Shift+H/J/K/L` |
 | Search | `Cmd+F` | `Alt+F` |
 | READONLY mode | `Cmd+[` | `Alt+[` |
-| Quick-select URLs | `Cmd+Shift+Space` | `Alt+Shift+Space` |
+| Quick select a URL, path or Git hash | `Cmd+Shift+Space` | `Alt+Shift+Space` |
 | Broadcast to current tab | `Cmd+Shift+B` | `Alt+Shift+B` |
 | Reload config | `Cmd+R` | `Alt+R` |
 
@@ -115,6 +115,23 @@ Each pane owns a separate child PTY. A tab can contain a split-pane tree. You ca
 reorder tabs, drag them between SonicTerm windows, or drag a tab away to create
 a window. The live pane and PTY move with the tab; the shell does not restart.
 Closing a split closes its PTY. Closing the final pane closes the tab.
+
+SonicTerm asks once before you close a pane, a tab or a window, or quit, when a
+program would end with it. The page is part of the command palette, opens in the window
+that closes, and names up to five programs. **Cancel** is highlighted; `Escape` cancels
+too, and only the button above it closes. A shell waiting at its prompt asks nothing,
+nor does a job in its background. An editor, a build, `ssh`, a script or a second
+shell counts as a program. So does a shell started to run one command, by a launcher
+(`-e bash -c …`) or by `[terminal] shell_args`, and a `shell` that SonicTerm does not
+know as a shell. SonicTerm only looks at which process holds the terminal
+and never waits for it, so a program that does not respond can still be closed; one
+that cannot be read counts as running. Windows has no foreground process to read, so
+there anything the shell started counts, and a WSL pane is known to be busy only when
+its shell marks commands with OSC 133. Set `[terminal] confirm_close` to `"never"` or
+`"always"` to change this. A pane whose program ended by itself, and one an agent
+closes, close without the page. So does an app that the system ends, for example
+**Quit** in the macOS Dock menu or logging out.
+
 Splitting a zoomed pane exits zoom, restores the split layout, and focuses the
 new pane in both main and torn-out windows. A refused split leaves zoom and
 focus unchanged; refusal in a live child window never redirects the split to
@@ -141,12 +158,25 @@ command keeps printing, the same text stays at the top even after history is ful
 and each new line evicts the oldest row. Lowering `terminal.scrollback` on reload
 keeps the pinned text too. If the pinned row itself is dropped, the view moves to
 the oldest row still retained; when no history remains, as after `CSI 3 J` erases
-it (many `clear` commands send it), the view follows live output again.
+it (many `clear` commands send it) or you run **Clear Scrollback** (`Cmd+K` on macOS,
+`Ctrl+Shift+K` elsewhere), the view follows live output again.
 
 A full-screen program on the alternate screen shows its own screen. When it exits,
 the view returns to the pinned row, shifted by any history dropped in the meantime.
 The pinned row travels with its pane into other tabs and windows. Scrolling to the
 bottom, or submitting input with Enter, follows live output again.
+
+### Resize a pane
+
+A new width wraps long lines again, in scrollback too, so a narrower pane shows the whole line on
+more rows and a wider one joins them. A lower pane keeps the newest output and moves older rows
+into scrollback; a higher one brings them back. The selection, a view scrolled into history, the
+current search match and images stay on their text. A block selection is cleared when its text no longer
+forms a rectangle. Full-screen programs draw themselves again.
+The line you are typing is left to the shell when it marks its prompt; without the marks, some
+prompts leave a part of the old one behind, as in other terminals.
+
+On Windows a higher pane shows blank rows instead of bringing scrollback back.
 
 ### Search retained output
 
@@ -210,6 +240,18 @@ another pane's name is kept and shows when that pane becomes active. **Rename Ac
 Tab** wins over both, and clearing the rename brings back the automatic or OSC 1 body.
 The window title never shows an OSC 1 name. This follows WezTerm and is an intentional
 difference from kitty and Ghostty, which ignore OSC 1.
+
+### Bell
+
+When a program rings the bell in a tab you are not looking at, a bell icon appears
+before that tab's title until you visit the tab. The status line does not have to be
+on. A ring in the active tab adds no icon.
+
+When the window does not have focus, a ring also asks the system for attention. On
+macOS the Dock icon bounces once, but only while no SonicTerm window has focus. On
+Windows the taskbar button flashes. On Linux the window manager gets an attention
+request, which some ignore. This happens once, however often programs ring, until you
+focus the window. SonicTerm plays no sound.
 
 ### Program status marker
 
@@ -290,7 +332,24 @@ application IDs, and the Dock application label are unchanged.
 
 Drag to select cells. Double-click to select a word. Triple-click to select a
 line. Continue dragging after a double- or triple-click to extend by whole words
-or lines. SonicTerm does not auto-copy when the button is released.
+or lines.
+
+To select more than one screen, hold the drag past the pane's top or bottom edge:
+the pane scrolls through its history and the selection grows with it, faster the
+farther out the pointer is. It stops when the pointer comes back inside, the button
+is released, or no more lines are left. The alternate screen has no history, so it
+does not scroll.
+
+**Shift-click** moves the end of the selection to the clicked cell and keeps its
+start, so you can select a line, scroll away with the wheel, and Shift-click the
+last one. Whole words, whole lines and blocks stay whole. With nothing selected,
+Shift-click starts a new selection.
+
+**Alt-drag** (Option on macOS) selects a block: the same columns of every row. A
+block copies with a line break between rows, wrapped rows included, without the
+blanks at each row's end, and never cuts a wide character in half. Alt-Shift-click
+turns the current selection into a block. Some Linux desktops keep Alt-drag for
+moving windows; change that setting there.
 
 A drag belongs to the pane where it started. Over another pane, a gap, or outside
 the window, the selection extends only to that pane's nearest cell. If the parser
@@ -303,8 +362,15 @@ the drag.
 
 Mouse-aware terminal applications can request the left button and drag motion.
 In such a TUI, start with **Shift-drag** to bypass mouse reporting and make a
-local SonicTerm selection. The choice is made on the initial button press and
-lasts until release.
+local SonicTerm selection, or **Alt-Shift-drag** for a block. There Shift always
+starts a new selection instead of extending one. The choice is made on the initial
+button press and lasts until release.
+
+On Linux a finished selection is also copied to the primary selection, and a
+middle-click pastes it; the clipboard keeps what you copied with the shortcut. On
+macOS and Windows, which have no primary selection, `[terminal] copy_on_select = true`
+copies it to the clipboard instead; it is off there by default. A plain click or a
+blank selection copies nothing. See [Configuration](Configuration).
 
 Use the platform copy shortcut after selecting. A successful explicit copy on
 the alternate screen clears that selection and removes its highlight. A failed
@@ -363,8 +429,15 @@ of the window they land on, not to the pane under the pointer, and to that
 pane's broadcast receivers when it is the broadcast source. SonicTerm encodes
 the paste separately for each pane that receives it.
 
-Pasted text is sent unchanged. A pane whose program has turned on bracketed
-paste gets the text inside bracketed-paste markers; other panes get plain text.
+On Linux a middle-click pastes the primary selection into the pane under the
+pointer and focuses that pane. It does nothing in READONLY, and a program that
+tracks the mouse gets the click instead unless you hold Shift.
+
+Only the line ends of pasted text change, so text copied on Windows pastes the
+same as any other. A pane whose program has turned on bracketed paste gets the text
+inside bracketed-paste markers, with each Windows line end (CR LF) sent as one LF.
+Other panes get plain text in which every line end is one CR, as if you pressed
+Enter, so a shell runs each complete line.
 
 A program can ask for paste events instead (mode 5522 of kitty's clipboard
 protocol). A paste then sends that pane a notice listing the clipboard's types,

@@ -15,7 +15,7 @@ use crate::url_open::validate;
 fn query_separators_remain_inside_click_target() {
     let uri = "https://dev.azure.com/example/project/_git/repo?path=%2Fsrc%2Ffile.cs&line=1&lineEnd=10&_a=contents";
     for col in 0..uri.len() {
-        let found = url_at_byte(uri, col).unwrap();
+        let found = find_url_at(uri, col).unwrap();
         assert_eq!(found.url, uri);
         assert_eq!(found.end, uri.len());
         assert!(validate(&found.url).is_ok());
@@ -27,7 +27,7 @@ fn query_separators_remain_inside_click_target() {
 fn parenthesized_urls_have_the_same_target_as_plain_urls() {
     let uri = "https://leetcode.com/";
     for (text, start) in [(uri.to_string(), 0), (format!("LeetCode ({uri})"), 10)] {
-        let found = url_at_byte(&text, start + 8).expect("URL inside prose wrapper");
+        let found = find_url_at(&text, start + 8).expect("URL inside prose wrapper");
         assert_eq!(found.url, uri);
         assert_eq!((found.start, found.end), (start, start + uri.len()));
     }
@@ -173,24 +173,26 @@ fn multibyte_char_terminates_url_body_without_panic() {
 fn char_col_and_byte_col_lookups_agree_across_a_multibyte_prefix() {
     // `😀` (U+1F600) is 4 bytes but one char/one grid column.
     let text = "😀http://x.com";
+    let at_char = |col| target_candidates_at_char_col_for_style(text, col, PathStyle::Posix, false);
     // Char column 1 is the 'h' at byte 4 — inside the URL.
-    let by_char = url_at_char_col(text, 1).expect("char col 1 is inside the url");
-    let by_byte = url_at_byte(text, 4).expect("byte 4 is inside the url");
-    assert_eq!(by_char, by_byte);
-    assert_eq!(by_char.url, "http://x.com");
-    assert_eq!(by_char.start, 4);
+    let by_char = at_char(1);
+    let by_byte = find_url_at(text, 4).expect("byte 4 is inside the url");
+    assert_eq!(by_char.len(), 1);
+    assert_eq!(by_char[0].target, DetectedTarget::Uri(by_byte.url.clone()));
+    assert_eq!((by_char[0].start, by_char[0].end), (by_byte.start, by_byte.end));
+    assert_eq!((by_byte.url.as_str(), by_byte.start), ("http://x.com", 4));
 
     // Char column 0 is the emoji — before the URL — so no hit, and the
     // byte at 0 is likewise outside the URL span.
-    assert!(url_at_char_col(text, 0).is_none(), "emoji column is not the url");
-    assert!(url_at_byte(text, 0).is_none(), "byte 0 is not in the url span");
+    assert!(at_char(0).is_empty(), "emoji column is not the url");
+    assert!(find_url_at(text, 0).is_none(), "byte 0 is not in the url span");
 }
 
 #[test]
 fn char_col_beyond_text_returns_none() {
     let text = "😀http://x.com";
-    assert!(url_at_char_col(text, 9999).is_none());
-    assert!(url_at_byte(text, 9999).is_none());
+    assert!(target_candidates_at_char_col_for_style(text, 9999, PathStyle::Posix, true).is_empty());
+    assert!(find_url_at(text, 9999).is_none());
 }
 
 // ---- the load-bearing invariant ----------------------------------------

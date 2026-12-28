@@ -271,7 +271,7 @@ fn reload_fixture() -> (App, Keymap) {
     };
     let empty = Keymap { bindings: Vec::new(), ..custom_keymap() };
     let mut app = App::new(Theme::default(), config, empty.clone());
-    app.configs.keymap_loader = Some(Box::new(|_| Ok(custom_keymap())));
+    app.configs.keymap_loader = Some(Box::new(|_| Ok((custom_keymap(), None))));
     (app, empty)
 }
 
@@ -390,7 +390,7 @@ fn session_palette_reload_preserves_identity_and_replaces_hints_and_bindings() {
             }
             assert_palette(actual, &expected);
             expected.set_keymap(&empty, &chinese);
-            app.configs.keymap_loader = Some(Box::new(move |_| Ok(empty.clone())));
+            app.configs.keymap_loader = Some(Box::new(move |_| Ok((empty.clone(), None))));
             app.apply_new_config(app.config.clone());
             assert_palette(&app.interaction.command_palette, &expected);
             app.interaction.command_palette.set_query("");

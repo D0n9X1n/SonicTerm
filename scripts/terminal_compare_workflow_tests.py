@@ -48,7 +48,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-15' }}\n", self.text)
         self.assertEqual(re.findall(r"(?m)^ +if: (.+)$", self.text), ["inputs.package != ''", "always()"])
         self.assertNotIn("continue-on-error", self.text)
-        self.assertIn("BLOCKS: ${{ inputs.blocks || '10' }}\n", self.text)
+        self.assertIn("BLOCKS: ${{ inputs.blocks || '5' }}\n", self.text)
         self.assertEqual(self.text.count('report --require-lead "$RELEASE"'), 1)
         self.assertIn("defaults:\n  run:\n    shell: bash\n", self.text, "this shell fails a pipe whose first command fails")
         # The numbers reach the summary before the exit status decides, and the raw file is kept either way.

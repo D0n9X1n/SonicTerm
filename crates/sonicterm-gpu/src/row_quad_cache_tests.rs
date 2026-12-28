@@ -45,8 +45,9 @@ fn projected_row_hash_distinguishes_viewport_slots_for_the_same_absolute_row() {
         sonicterm_types::Color::Rgb(120, 40, 80),
         Default::default(),
     )];
-    let hash =
-        |top, slot| row_quad_hash(top, slot, &row, 1, 10.0, 20.0, 8.0, 24.0, 80.0, 60.0, None);
+    let hash = |top, slot| {
+        row_quad_hash_cells(top, slot, row.iter(), 1, 10.0, 20.0, 8.0, 24.0, 80.0, 60.0, None)
+    };
 
     assert_eq!(hash(10, 0), hash(10, 0), "unchanged placement must remain cacheable");
     assert_ne!(hash(10, 0), hash(9, 1), "absolute row 10 moved down one screen row");
@@ -58,8 +59,9 @@ fn absolute_invalidation_preserves_peer_panes_and_other_rows() {
     let mut cache = LineQuadCache::new();
     cache.resize(3);
     let row = [Cell::default()];
-    let hash =
-        |top, slot| row_quad_hash(top, slot, &row, 1, 10.0, 20.0, 0.0, 0.0, 80.0, 60.0, None);
+    let hash = |top, slot| {
+        row_quad_hash_cells(top, slot, row.iter(), 1, 10.0, 20.0, 0.0, 0.0, 80.0, 60.0, None)
+    };
     let first = hash(10, 0);
     let shifted = hash(9, 1);
     cache.insert(1, 10, first, CachedRowQuads::default());

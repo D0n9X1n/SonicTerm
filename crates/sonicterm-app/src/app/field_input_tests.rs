@@ -64,3 +64,13 @@ fn plain_edits_keep_the_core_mapping() {
         );
     }
 }
+
+/// A key bound to `send_text` keeps its search meaning while a search is open, so Shift+Enter
+/// bound to a newline still finds the previous match; other bindings run as before.
+#[test]
+fn an_open_search_keeps_the_keys_bound_to_send_text() {
+    let send = Action::SendText(sonicterm_types::TypedText("\n".into()));
+    assert!(search_keeps_key(&send));
+    assert!(search_keeps_key(&Action::OpenSearch));
+    assert!(!search_keeps_key(&Action::NewTab));
+}

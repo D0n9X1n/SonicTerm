@@ -182,7 +182,7 @@ impl App {
         };
         window.set_ime_allowed(true);
         let settings = sonicterm_gpu::core::RendererSettings {
-            font_family: &self.config.font.family,
+            font_family: crate::app::live_font::font_choice(&self.config.font),
             font_dirs: &self.fonts.font_dirs,
             font_size: self.config.font.size,
             line_height_mult: self.config.font.line_height,
@@ -561,7 +561,7 @@ impl App {
     /// since macOS and Windows focus no minimized window, then focus it, and ask for attention, which
     /// is all a Wayland client may do (the compositor alone moves focus there). Unit tests without a
     /// native window record the request instead.
-    fn focus_native_window(&self, window_id: WindowId) {
+    pub(super) fn focus_native_window(&self, window_id: WindowId) {
         #[cfg(test)]
         self.testing.test_focus_requests.borrow_mut().push(window_id);
         let Some(window) =
@@ -969,6 +969,7 @@ fn report_window_state(
         sel_status: Default::default(),
         ime_discarded_at: None,
         alert_settings: None,
+        attention_asked: false,
         hover_detection: super::path_target::HoverDetectionCache::default(),
         notification: None,
         hidden: false,

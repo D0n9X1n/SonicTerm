@@ -199,6 +199,18 @@ fn search_bar_position_is_window_anchored() {
     assert_eq!(4000.0 - (two.border.x + two.border.w), SEARCH_BAR_MARGIN);
 }
 
+/// The search bar text before the caret: the prompt, then the displayed query up to its caret.
+fn search_query_caret_prefix(search: &SearchState, preedit: &str) -> String {
+    let display = search_query_display(search, preedit);
+    format!("{SEARCH_BAR_PROMPT}{}", &display.text[..display.caret])
+}
+
+/// The palette query text before the caret, any preedit included.
+fn command_palette_query_caret_prefix(palette: &CommandPalette, preedit: &str) -> String {
+    let display = command_palette_query_display(palette, preedit);
+    display.text[..display.caret].to_owned()
+}
+
 #[test]
 fn caret_prefix_reaches_the_marker_free_label_suffix() {
     let mut search = SearchState::new();

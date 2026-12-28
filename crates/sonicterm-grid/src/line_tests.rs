@@ -372,7 +372,7 @@ fn cold_history_eject_preserves_a_single_rich_cell_and_its_buffer() {
     line.set_content_seq(41);
     line.set_soft_wrapped_from_previous(true);
     let released = line
-        .compact_for_history(&mut None)
+        .compact_for_history(&mut None, &mut RowBuffers::default())
         .map(|ejected| ejected.cells)
         .expect("uniform singleton");
     assert_eq!(released.as_ptr(), buffer);
@@ -395,7 +395,10 @@ fn compress_releasing_and_history_leave_mixed_rich_cells_intact() {
     let mut line = original.clone();
     assert!(line.compress_releasing().is_none());
     assert_eq!(line, original);
-    assert!(line.compact_for_history(&mut None).map(|ejected| ejected.cells).is_none());
+    assert!(line
+        .compact_for_history(&mut None, &mut RowBuffers::default())
+        .map(|ejected| ejected.cells)
+        .is_none());
     assert!(line.storage().is_flat());
     assert_eq!(line, original);
 }
@@ -934,7 +937,7 @@ fn short_history_prefix_keeps_interior_fill_cells_in_place() {
         let interior: Vec<_> = cells[prefix..128 - prefix - 1].iter().map(address).collect();
         let mut line = Line::from_flat(cells);
         let released = line
-            .compact_for_history(&mut None)
+            .compact_for_history(&mut None, &mut RowBuffers::default())
             .map(|ejected| ejected.cells)
             .expect("profitable trim");
         assert!(line.iter().eq(original.iter()));

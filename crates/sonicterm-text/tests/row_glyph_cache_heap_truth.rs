@@ -75,7 +75,7 @@ fn row(width: usize) -> CachedRow {
                 end_col: 1,
                 style: UnderlineStyle::Single,
                 color: Color::Default,
-                strikethrough: false,
+                line: sonicterm_text::row_glyph_cache::DecorationLine::Underline,
             };
             width / 8
         ],

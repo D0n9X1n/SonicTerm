@@ -52,20 +52,6 @@ fn set_difference_and_intersections_preserve_expected_members() {
 
     assert_eq!(ranges(&set.difference(&other)), vec![0..5, 25..30]);
     assert_eq!(ranges(&set.intersection(&other)), vec![5..10, 20..25]);
-    assert_eq!(ranges(&set.intersection_with_range(8..22)), vec![8..10, 20..22]);
-}
-
-#[test]
-fn add_and_remove_sets_apply_every_range() {
-    let mut set = RangeSet::new();
-    set.add_range(0..5);
-    let mut other = RangeSet::new();
-    other.add_range(5..10);
-    other.add_range(20..25);
-    set.add_set(&other);
-    assert_eq!(ranges(&set), vec![0..10, 20..25]);
-    set.remove_set(&other);
-    assert_eq!(ranges(&set), vec![0..5]);
 }
 
 #[test]

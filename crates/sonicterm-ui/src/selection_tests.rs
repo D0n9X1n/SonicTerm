@@ -234,6 +234,7 @@ fn multiline_copy_omits_whitespace_separated_right_edge_frame_glyphs() {
     let selection = Selection {
         start: (0, 0),
         end: (2, grid.cols - 1),
+        block: false,
         anchored: true,
         pane_id: None,
         content_seq: 0,
@@ -261,6 +262,7 @@ fn partial_final_row_selection_omits_coherent_right_edge_frame() {
     let selection = Selection {
         start: (0, 0),
         end: (2, 3),
+        block: false,
         anchored: true,
         pane_id: None,
         content_seq: 0,
@@ -317,6 +319,7 @@ fn as_text_spans_scrollback_into_live_region() {
     let sel = Selection {
         start: (0, 0),
         end: (1, 10),
+        block: false,
         anchored: true,
         pane_id: None,
         content_seq: 0,
@@ -335,6 +338,7 @@ fn as_text_stops_at_unavailable_absolute_row() {
     let sel = Selection {
         start: (0, 0),
         end: (50, 5),
+        block: false,
         anchored: true,
         pane_id: None,
         content_seq: 0,
@@ -359,6 +363,7 @@ fn anchored_selection(grid: &Grid, start_row: u64, end_row: u64) -> Selection {
     Selection {
         start: (start_row, 2),
         end: (end_row, 7),
+        block: false,
         anchored: true,
         pane_id: Some(PANE_ID),
         content_seq: grid.content_seq(),
@@ -542,6 +547,7 @@ fn an_anchored_single_cell_is_invalidated_when_its_alt_row_changes() {
     let mut selection = Selection {
         start: (4, 2),
         end: (4, 2),
+        block: false,
         anchored: true,
         pane_id: Some(PANE_ID),
         content_seq: grid.content_seq(),
@@ -623,6 +629,7 @@ fn scrollback_eviction_rebases_a_surviving_primary_selection() {
     let mut selection = Selection {
         start: (1, 0),
         end: (1, 0),
+        block: false,
         anchored: true,
         pane_id: Some(PANE_ID),
         content_seq: grid.content_seq(),
@@ -647,6 +654,7 @@ fn primary_write_then_scroll_still_invalidates_the_selected_history_row() {
     let mut selection = Selection {
         start: (0, 0),
         end: (0, 0),
+        block: false,
         anchored: true,
         pane_id: Some(PANE_ID),
         content_seq: grid.content_seq(),
@@ -670,6 +678,7 @@ fn scrollback_eviction_clears_a_range_that_lost_selected_rows() {
     let mut selection = Selection {
         start: (0, 0),
         end: (1, 0),
+        block: false,
         anchored: true,
         pane_id: Some(PANE_ID),
         content_seq: grid.content_seq(),
@@ -778,13 +787,15 @@ fn wide_glyph_ending_at_the_margin_joins_the_wrapped_row() {
 }
 
 /// A wide glyph that cannot fit in the last column wraps early and leaves that
-/// column blank. The grid records no provenance for the blank, so the copy keeps
-/// it like any other selected trailing cell on a soft-wrapped row.
+/// column blank. The grid marks the row, so the copy leaves that blank out, and
+/// keeps one that was printed.
 #[test]
-fn early_wide_wrap_keeps_the_blank_last_column() {
+fn early_wide_wrap_leaves_out_the_blank_last_column() {
     let grid = printed_grid(8, 2, "abcdefg中");
     assert!(grid.row(1).soft_wrapped_from_previous());
-    assert_eq!(copy_region((0, 0), (1, 1)).as_text(&grid), "abcdefg 中");
+    assert_eq!(copy_region((0, 0), (1, 1)).as_text(&grid), "abcdefg中");
+    let spaced = printed_grid(8, 2, "abcdefg 中");
+    assert_eq!(copy_region((0, 0), (1, 1)).as_text(&spaced), "abcdefg 中");
 }
 
 /// A combining mark on the last cell before a wrap stays with its base

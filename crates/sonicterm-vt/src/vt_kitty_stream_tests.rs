@@ -150,7 +150,7 @@ fn kitty_numbered_commands_yield_before_da1_unless_silent() {
         assert_eq!(taken, if yields { wire.len() - 3 } else { wire.len() });
         assert_eq!(replies.is_empty(), yields);
         if yields {
-            assert_eq!(parser.advance_with_replies(&wire.as_bytes()[taken..]).2, b"\x1b[?62;c");
+            assert_eq!(parser.advance_with_replies(&wire.as_bytes()[taken..]).2, b"\x1b[?62;4c");
         }
     }
 }
@@ -163,7 +163,7 @@ fn kitty_idless_queries_are_silently_refused() {
         let wire = format!("\x1b_G{control},s=1,v=1;AAAAAA==\x1b\\\x1b[c");
         let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
         assert!(kitty_events(events).is_empty(), "{control} must not reach the decoder");
-        assert_eq!(replies, b"\x1b[?62;c");
+        assert_eq!(replies, b"\x1b[?62;4c");
         assert_eq!(pool.live_captures(), 0);
     }
 }
@@ -573,9 +573,9 @@ fn kitty_invalid_number_header_replies_in_order() {
         let (events, replies) = feed_with_replies(&mut parser, wire.as_bytes());
         assert!(kitty_events(events).is_empty());
         let expected = if quiet == 2 {
-            "\x1b[?62;c"
+            "\x1b[?62;4c"
         } else {
-            "\x1b_GI=13;EINVAL:invalid command\x1b\\\x1b[?62;c"
+            "\x1b_GI=13;EINVAL:invalid command\x1b\\\x1b[?62;4c"
         };
         assert_eq!(replies, expected.as_bytes());
         assert_eq!(pool.live_captures(), 0);

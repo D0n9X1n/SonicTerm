@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use smallvec::SmallVec;
 #[cfg(test)]
-use sonicterm_cfg::url_scan::{bare_name_at_char_col_for_style, find_targets_for_style};
+use sonicterm_cfg::url_scan::find_targets_for_style;
 use sonicterm_cfg::url_scan::{
     target_candidates_at_char_col_for_style, DetectedTarget, PathStyle, TargetMatch,
 };

@@ -124,9 +124,7 @@ impl App {
                 // shell output wraps at the old width until the OS window
                 // is resized. The actual resize is delegated to
                 // `resize_visible_panes` which routes through the pure
-                // helper `resize_panes_to_rects` — the path tested by
-                // `close_sibling_pane_resizes_survivor_to_full_width` in
-                // `crates/sonicterm-app/tests/per_pane_resize.rs`.
+                // helper `resize_panes_to_rects`.
                 self.resize_visible_panes();
                 if let Some(active_id) = self.active_pane_id() {
                     if let Some(renderer) = self.main_renderer_mut() {

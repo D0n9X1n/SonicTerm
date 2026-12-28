@@ -7,7 +7,7 @@ use crate::shaper::{new_shaper, FontShaper, PresentationWidth};
 use anyhow::{Context, Error};
 use config::{
     configuration, ConfigHandle, DisplayPixelGeometry, FontAttributes, FontRasterizerSelection,
-    FontWeight, TextStyle,
+    TextStyle,
 };
 use diagnostic_timing::{RequestTiming, Timing};
 use std::cell::{Cell, RefCell};
@@ -411,14 +411,6 @@ impl FallbackResolveInfo {
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Entity {
-    Title,
-    CommandPalette,
-    CharSelect,
-    PaneSelect,
-}
-
 /// Loaded-face identity includes native point size because bitmap-strike
 /// selection and shaping metrics can differ even when the text style is equal.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -442,10 +434,6 @@ struct FontConfigInner {
     locator: Arc<dyn FontLocator + Send + Sync>,
     font_dirs: RefCell<Arc<FontDatabase>>,
     built_in: RefCell<Arc<FontDatabase>>,
-    title_font: RefCell<Option<Rc<LoadedFont>>>,
-    pane_select_font: RefCell<Option<Rc<LoadedFont>>>,
-    char_select_font: RefCell<Option<Rc<LoadedFont>>>,
-    command_palette_font: RefCell<Option<Rc<LoadedFont>>>,
     fallback_channel: RefCell<Option<Sender<FallbackResolveInfo>>>,
     /// Shared by every stack cloned from this configuration; never replaced on a reset.
     notice: Arc<FallbackNotice>,
@@ -484,10 +472,6 @@ impl FontConfigInner {
             fonts: RefCell::new(HashMap::new()),
             locator,
             metrics: RefCell::new(HashMap::new()),
-            title_font: RefCell::new(None),
-            pane_select_font: RefCell::new(None),
-            char_select_font: RefCell::new(None),
-            command_palette_font: RefCell::new(None),
             font_scale: RefCell::new(1.0),
             dpi: RefCell::new(dpi),
             config: RefCell::new(config.clone()),
@@ -515,8 +499,7 @@ impl FontConfigInner {
         *self.cancel.borrow_mut() = Arc::new(AtomicBool::new(false));
     }
 
-    // Lock order: fonts -> config, cancel, title_font, pane_select_font, char_select_font,
-    // command_palette_font, metrics, font_dirs (serially).
+    // Lock order: fonts -> config, cancel, metrics, font_dirs (serially).
     fn config_changed(&self, config: &ConfigHandle) -> anyhow::Result<()> {
         let mut fonts = self.fonts.borrow_mut();
         *self.config.borrow_mut() = config.clone();
@@ -527,10 +510,6 @@ impl FontConfigInner {
         // The new configuration starts with no unresolved codepoints; older results are discarded.
         self.notice.reset(self.face_epoch.get());
         self.cancel_queued_fallback();
-        self.title_font.borrow_mut().take();
-        self.pane_select_font.borrow_mut().take();
-        self.char_select_font.borrow_mut().take();
-        self.command_palette_font.borrow_mut().take();
         self.metrics.borrow_mut().clear();
         *self.font_dirs.borrow_mut() = Arc::new(FontDatabase::with_font_dirs(config)?);
         Ok(())
@@ -592,8 +571,7 @@ impl FontConfigInner {
         }
     }
 
-    // Lock order: font_scale -> dpi -> fonts -> cancel -> metrics -> title_font ->
-    // pane_select_font -> char_select_font -> command_palette_font, each released first.
+    // Lock order: font_scale -> dpi -> fonts -> cancel -> metrics, each released first.
     pub fn change_scaling(&self, font_scale: f64, dpi: usize) -> (f64, usize) {
         let prior_font = *self.font_scale.borrow();
         let prior_dpi = *self.dpi.borrow();
@@ -605,14 +583,6 @@ impl FontConfigInner {
         // The notice stays; requests for the dropped faces are obsolete.
         self.cancel_queued_fallback();
         self.metrics.borrow_mut().clear();
-        self.title_font.borrow_mut().take();
-        // E4: a DPI/scale change must drop the chrome font caches too,
-        // not just title_font — otherwise the command palette / char-select /
-        // pane-select chrome would re-rasterize at the old DPI. Mirror the full
-        // invalidation that `config_changed` performs.
-        self.pane_select_font.borrow_mut().take();
-        self.char_select_font.borrow_mut().take();
-        self.command_palette_font.borrow_mut().take();
 
         (prior_font, prior_dpi)
     }
@@ -624,15 +594,6 @@ impl FontConfigInner {
 
     pub fn get_font_scale(&self) -> f64 {
         *self.font_scale.borrow()
-    }
-
-    pub fn get_dpi(&self) -> usize {
-        *self.dpi.borrow()
-    }
-
-    pub fn default_font_metrics(&self, myself: &Rc<Self>) -> Result<FontMetrics, Error> {
-        let font_size = self.config.borrow().font_size;
-        self.default_font_metrics_at_size(myself, font_size)
     }
 
     fn default_font_metrics_at_size(
@@ -721,26 +682,6 @@ impl FontConfiguration {
         self.inner.config.borrow().clone()
     }
 
-    /// Returns the cached or newly resolved window-title font.
-    pub fn title_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
-        self.inner.title_font(&self.inner)
-    }
-
-    /// Returns the cached or newly resolved command-palette font.
-    pub fn command_palette_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
-        self.inner.command_palette_font(&self.inner)
-    }
-
-    /// Returns the cached or newly resolved pane-selection font.
-    pub fn pane_select_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
-        self.inner.pane_select_font(&self.inner)
-    }
-
-    /// Returns the cached or newly resolved character-selection font.
-    pub fn char_select_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
-        self.inner.char_select_font(&self.inner)
-    }
-
     /// Given a text style, load (with caching) the font that best
     /// matches according to the fontconfig pattern at the configured size.
     pub fn resolve_font(&self, style: &TextStyle) -> anyhow::Result<Rc<LoadedFont>> {
@@ -785,16 +726,6 @@ impl FontConfiguration {
         self.inner.get_font_scale()
     }
 
-    /// Returns the active rasterization DPI.
-    pub fn get_dpi(&self) -> usize {
-        self.inner.get_dpi()
-    }
-
-    /// Returns cached metrics for the configured baseline font.
-    pub fn default_font_metrics(&self) -> Result<FontMetrics, Error> {
-        self.inner.default_font_metrics(&self.inner)
-    }
-
     /// Returns cached metrics for the baseline font at an explicit point size.
     pub fn default_font_metrics_at_size(&self, font_size: f64) -> Result<FontMetrics, Error> {
         self.inner.default_font_metrics_at_size(&self.inner, font_size)
@@ -835,6 +766,13 @@ fn first_report(message: &str) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(message.to_owned())
+}
+
+/// Show the user `message` once in this process, however many windows and sizes meet the problem.
+fn report_once(message: &str) {
+    if first_report(message) {
+        config::show_error(message);
+    }
 }
 
 #[cfg(test)]

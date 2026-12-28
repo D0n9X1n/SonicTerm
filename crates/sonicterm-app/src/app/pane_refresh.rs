@@ -95,18 +95,10 @@ pub(super) fn propagate_theme_to_pane_parsers(
     reports
 }
 
-/// Resize `parser` for a terminal geometry change. Off Windows a rows shrink under a live prompt
-/// keeps the cursor's row visible ([`sonicterm_vt::vt::Parser::resize_terminal`]). Windows clips
-/// as before until a ConPTY app smoke shows its post-resize repaint does not duplicate the
-/// scrolled rows. The grid changes before the fallible PTY resize and is never rolled back.
-pub(super) fn resize_terminal_grid(parser: &mut sonicterm_vt::vt::Parser, cols: u16, rows: u16) {
-    if cfg!(windows) {
-        // When: `cfg!(windows)` holds, ConPTY's repaint after a resize is unproven, so clip.
-        parser.resize(cols, rows);
-    } else {
-        // When: not `windows`, the shell's redraw follows the kept cursor row.
-        parser.resize_terminal(cols, rows);
-    }
+/// The cell size `parser` was last told, as the PTY takes it: whole pixels, zero while unknown.
+pub(super) fn cell_px(parser: &sonicterm_vt::vt::Parser) -> (u16, u16) {
+    let axis = |size_px: u32| u16::try_from(size_px).unwrap_or(u16::MAX);
+    parser.cell_pixel_size().map_or((0, 0), |(width, height)| (axis(width), axis(height)))
 }
 
 /// Resize every pane in `panes` to `(cols, rows)`: both the parser's
@@ -120,16 +112,16 @@ pub(super) fn resize_terminal_grid(parser: &mut sonicterm_vt::vt::Parser, cols: 
 #[doc(hidden)]
 pub fn resize_all_panes(panes: &HashMap<u64, PaneState>, cols: u16, rows: u16) {
     for (pane_id, pane) in panes {
-        resize_terminal_grid(
-            &mut crate::app::frame_counters::lock_parser(&pane.parser),
-            cols,
-            rows,
-        );
-        pane.resize_pty(*pane_id, cols, rows);
+        let cell_px = {
+            let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
+            parser.resize(cols, rows);
+            cell_px(&parser)
+        };
+        pane.resize_pty(*pane_id, cols, rows, cell_px);
     }
 }
 
-/// Resize each pane in `panes` to the cells that fit inside its own
+/// Resize each pane of `window` to the cells that fit inside its own
 /// `sonicterm_ui::pane::Rect` (window-pixel logical rect produced by
 /// `PaneTree::layout`). `cell_w` / `cell_h` are the logical cell metrics
 /// from the renderer (`Renderer::cell_size()`).
@@ -141,26 +133,30 @@ pub fn resize_all_panes(panes: &HashMap<u64, PaneState>, cols: u16, rows: u16) {
 /// so TUIs like vim/htop draw past their visible border and the wrap
 /// column is wrong on resize).
 ///
+/// What the window holds by row and column in a pane, such as its selection,
+/// moves with its text (`resize_anchors.rs`).
+///
 /// CLAUDE.md §4: uses `parser.lock()` (NOT `try_lock`) — same as
 /// `resize_all_panes`. Call sites are app-thread (WindowEvent::Resized
 /// and config-live-reload), not the render hot path, so the lock is
 /// safe and a dropped resize would leave the grid wrong-sized for the
 /// next burst of pty output.
 ///
-/// `rects` whose `id` is missing from `panes` are silently skipped
+/// `rects` whose `id` is missing from the window are silently skipped
 /// (covers the brief window during tab close where the layout list
 /// includes a pane that was just removed).
-///
 pub fn resize_panes_to_rects(
-    panes: &HashMap<u64, PaneState>,
+    window: &mut WindowState,
     rects: &[(u64, sonicterm_ui::pane::Rect)],
     cell_w: f32,
     cell_h: f32,
     content_inset: [f32; 4],
 ) {
     let [left, right, top, bottom] = content_inset;
+    let copy_mode_pane =
+        window.tab_states.get(window.tabs.active_index()).map(|tab| tab.active_pane);
     for (id, rect) in rects {
-        let Some(pane) = panes.get(id) else {
+        let Some(pane) = window.panes.get_mut(id) else {
             // When: `id` names a pane already removed from `panes` — the layout
             // list still carries it mid tab-close — so skip rather than resize it.
             continue;
@@ -171,18 +167,42 @@ pub fn resize_panes_to_rects(
             (content_w / cell_w).floor() as u64,
             (content_h / cell_h).floor() as u64,
         );
+        let mut elsewhere = None;
+        let holders = super::resize_anchors::CellHolders {
+            pane_id: *id,
+            viewport: (&mut pane.viewport_anchor, &mut pane.viewport_top_abs),
+            selection: &mut window.selection,
+            select_anchor: &mut window.select_anchor,
+            search: window
+                .tab_states
+                .iter_mut()
+                .filter(|tab| tab.active_pane == *id)
+                .find_map(|tab| tab.search.as_mut()),
+            copy_mode: if copy_mode_pane == Some(*id) {
+                &mut window.copy_mode
+            } else {
+                &mut elsewhere
+            },
+            images: &pane.inline_images,
+            image_charge: &pane.inline_media_charge,
+        };
         let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
         // The clock is read only while the counters are on, to time the resize's parser hold.
         let locked_at = pane.frame_counters.as_ref().map(|_| std::time::Instant::now());
-        resize_terminal_grid(&mut parser, cols, rows);
+        // The grid changes before the fallible PTY resize and is never rolled back.
+        let selection_moved = holders.resize(&mut parser, cols, rows);
         // The cell size sizes a kitty image placed without `c` or `r`, and so its cursor move.
         parser.set_cell_pixel_size(cell_w, cell_h);
+        let cell_px = cell_px(&parser);
         drop(parser);
         if let (Some(counters), Some(locked_at)) = (&pane.frame_counters, locked_at) {
             let held_us = u64::try_from(locked_at.elapsed().as_micros()).unwrap_or(u64::MAX);
             counters.vt.resize_hold.record_us(held_us);
         }
-        pane.resize_pty(*id, cols, rows);
+        pane.resize_pty(*id, cols, rows, cell_px);
+        if selection_moved {
+            window.bump_selection_epoch();
+        }
     }
 }
 

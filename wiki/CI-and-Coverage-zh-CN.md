@@ -31,6 +31,10 @@ job 在确切 head 上那次符合条件的运行中的 SUCCESS，按 run id 读
 [与其他终端对比](Development-and-Release-zh-CN#与其他终端对比)）。pull request 或分支 push 从不启动它，它也从不作为
 pull request 证据。
 
+`.github/workflows/upstream-benchmarks.yml`（`Upstream benchmarks`）在 macOS、Windows 或 Linux 上，于 SonicTerm 和其他终端中运行
+kitty 与 Alacritty 自己的基准测试。只有人能启动它，也没有任何流程等待它（见
+[运行其他项目的基准测试](Development-and-Release-zh-CN#运行其他项目的基准测试)）。
+
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
 合并，也不能启用 auto-merge。macOS、Windows 与 Ubuntu job 必须都在完全相同的已审核 head
 commit 上成功结束后才能合并。Windows 成功是强制条件，因为只有该 job 能可靠编译并运行

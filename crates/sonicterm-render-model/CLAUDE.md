@@ -3,14 +3,12 @@
 ## Purpose
 Renderer-agnostic frame model without wgpu or winit dependencies. Production
 passes borrowed `PaneRender` inputs and explicit UI state to `GpuRenderer`.
-`RenderInputs` and the dormant `Painter` trait remain public compatibility
-surfaces; `boundary` is the active grid/config/UI dependency seam.
+`boundary` is the active grid/config/UI dependency seam.
 
 ## Key files
 - `pane_render.rs` - pane frame/model assembly.
 - `geometry.rs` - rectangles, sizes, and layout helpers.
-- `inputs.rs` - render input structs from app/grid/UI state.
-- `painter.rs` - legacy, unimplemented drawing-command compatibility trait.
+- `inputs.rs` - the link preview and the hovered target's fragments.
 - `lib.rs` - public exports.
 
 ## Local gate

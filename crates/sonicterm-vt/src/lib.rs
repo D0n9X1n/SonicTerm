@@ -1,7 +1,5 @@
 //! sonicterm-vt — VT/ANSI parser for SonicTerm Terminal.
 //!
-//! `sonicterm-core` re-exports this crate's contents for back-compat.
-//!
 //! Depends on `sonicterm-grid` for the `Grid` mutated by the `Performer`.
 
 #![deny(missing_docs)]

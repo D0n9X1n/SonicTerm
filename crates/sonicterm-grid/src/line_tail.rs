@@ -8,7 +8,7 @@
 //! wrong: a caller gets either named columns, which move the column past them, or the whole
 //! storage, which forgets it.
 
-use super::{line_packed::plain_ascii, same_as_fill, Cell, LineStorage};
+use super::{line_packed::plain_ascii, same_as_fill, Cell, LineStorage, RowBuffers};
 
 const SOFT_WRAPPED_FROM_PREVIOUS: u64 = 1 << 63;
 const TAIL_SHIFT: u32 = 55;
@@ -25,8 +25,11 @@ const PLAIN_MASK: u64 = TAIL_CODES << PLAIN_SHIFT;
 const UNBOXED: u64 = 1 << 46;
 /// Everything known about the cells, which any change not described to this module forgets.
 const FACTS_MASK: u64 = TAIL_MASK | PLAIN_MASK | UNBOXED;
+/// The row above ends in a blank column that is no part of the line both belong to, because the wide
+/// character this row starts with did not fit there. Set only with the wrap mark.
+const WRAP_PADDED: u64 = 1 << 45;
 /// The largest content stamp a row can hold; a stamp saturates here instead of reaching the flags.
-pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = UNBOXED - 1;
+pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = WRAP_PADDED - 1;
 
 /// What a row knew about its cells before a writer borrowed some of them.
 #[derive(Clone, Copy)]
@@ -97,6 +100,12 @@ impl StampedStorage {
     #[inline]
     pub(super) fn unboxed(&self) -> bool {
         self.stamp & UNBOXED != 0
+    }
+
+    /// Record that no cell owns rare attributes, after a caller took every box.
+    pub(super) fn set_unboxed(&mut self) {
+        self.stamp |= UNBOXED;
+        debug_assert!(self.facts_hold());
     }
 
     /// Replace the storage with another form of the same cells, none of which owns rare attributes.
@@ -201,19 +210,26 @@ impl StampedStorage {
         }
     }
 
-    /// Take the storage out with its cells dropped but its buffers kept, leaving an empty row.
-    pub(super) fn take_emptied(&mut self) -> LineStorage {
+    /// Take the storage out with its cells dropped, leaving an empty row. Its buffers stay, and
+    /// `buffers` keeps the boxes the cells owned.
+    pub(super) fn take_emptied(&mut self, buffers: &mut RowBuffers) -> LineStorage {
         let unboxed = self.unboxed();
         let mut storage = std::mem::replace(self.storage_mut(), LineStorage::Flat(Vec::new()));
-        if let LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } = &mut storage {
-            // When: the storage is Flat or Trimmed, its cell buffer can become another row's.
-            if unboxed {
-                // When: `unboxed` is known, forgetting the cells leaks nothing.
-                // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
-                unsafe { cells.set_len(0) };
-            } else {
-                // When: `unboxed` is not known, the vector drops whatever the cells own.
-                cells.clear();
+        match &mut storage {
+            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
+                // When: the storage is Flat or Trimmed, its cell buffer can become another row's.
+                if unboxed {
+                    // When: `unboxed` is known, forgetting the cells leaks nothing.
+                    // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
+                    unsafe { cells.set_len(0) };
+                } else {
+                    // When: `unboxed` is not known, the boxes that the cells own are kept.
+                    buffers.empty(cells);
+                }
+            }
+            LineStorage::Packed { row, .. } => row.empty_palette(buffers),
+            LineStorage::Cluster(_) | LineStorage::Colored(_) => {
+                // When: the storage is Cluster or Colored, its few cells or codes go with it.
             }
         }
         storage
@@ -284,7 +300,17 @@ impl StampedStorage {
     }
 
     pub(super) fn set_soft_wrapped(&mut self, wrapped: bool) {
-        self.stamp = self.stamp & !SOFT_WRAPPED_FROM_PREVIOUS | u64::from(wrapped) << 63;
+        self.stamp =
+            self.stamp & !(SOFT_WRAPPED_FROM_PREVIOUS | WRAP_PADDED) | u64::from(wrapped) << 63;
+    }
+
+    pub(super) fn wrap_padded(&self) -> bool {
+        self.stamp & WRAP_PADDED != 0
+    }
+
+    pub(super) fn set_wrap_padded(&mut self) {
+        debug_assert!(self.soft_wrapped());
+        self.stamp |= WRAP_PADDED;
     }
 
     /// Forget the stamp, the wrap mark and all but that no cell owns rare attributes.

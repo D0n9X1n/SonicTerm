@@ -7,7 +7,7 @@ use crate::lib_tests::RasterCase;
 /// fields so the no-op and continuation checks cannot depend on font discovery.
 fn spinner_test_metrics(case: RasterCase) -> RenderMetrics {
     RenderMetrics {
-        descender: PixelLength::new(0.0),
+        descender: crate::glue::PixelLength::new(0.0),
         descender_row: 0,
         descender_plus_two: 0,
         underline_height: case.underline,

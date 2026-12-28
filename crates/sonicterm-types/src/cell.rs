@@ -79,6 +79,11 @@ bitflags::bitflags! {
         /// Printed while the shell's OSC 133 state was input; read only by prompt click-to-move,
         /// never by rendering, so [`Cell`]'s hash ignores it.
         const PROMPT_INPUT  = 1 << 10;
+        /// A line along the top of the cell.
+        const OVERLINE      = 1 << 11;
+        /// A wide character that has only the one column of a grid one column wide. It is drawn and
+        /// read as any other cell, and takes its second column when the grid has one for it.
+        const NARROWED      = 1 << 12;
     }
 }
 
@@ -150,8 +155,8 @@ pub struct Cell {
     /// Externalized rare attributes (hyperlink, grapheme cluster
     /// extras). `None` for the overwhelming majority of cells.
     /// Access via [`Cell::hyperlink`] / [`Cell::extras`] /
-    /// [`Cell::set_hyperlink`] / [`Cell::set_extras`] /
-    /// [`Cell::take_extras`] — direct access is intentionally
+    /// [`Cell::set_hyperlink`] / [`Cell::set_extras`] —
+    /// direct access is intentionally
     /// limited to keep the box lifecycle (alloc on first rare
     /// attr, collapse to `None` when last clears) in one place.
     fat: Option<Box<FatAttributes>>,
@@ -190,6 +195,13 @@ impl Cell {
         self.fat.as_ref().and_then(|fat| fat.extras.as_ref()).map(ClusterText::as_str)
     }
 
+    /// The length in bytes of the trailing zero-width cluster, zero for none.
+    #[inline]
+    pub fn extras_len(&self) -> usize {
+        let extras = self.fat.as_ref().and_then(|fat| fat.extras.as_ref());
+        extras.map_or(0, ClusterText::byte_len)
+    }
+
     /// Read this cell's underline style. Cells without a fat style use the
     /// terminal default: a single straight underline.
     #[inline]
@@ -201,6 +213,23 @@ impl Cell {
     #[inline]
     pub fn underline_color(&self) -> Option<Color> {
         self.fat.as_ref().and_then(|fat| fat.underline_color)
+    }
+
+    /// What this cell's marks are, when they are its only rare attribute and short: zeros without any.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn marks_key(&self) -> Option<[u64; 3]> {
+        match self.fat.as_deref() {
+            None => Some([0; 3]),
+            Some(FatAttributes {
+                hyperlink: None,
+                extras: Some(marks),
+                underline_style: None,
+                underline_color: None,
+            }) => marks.short_key(),
+            Some(_) => None,
+        }
     }
 
     /// Set the hyperlink id, allocating [`FatAttributes`] on first
@@ -306,19 +335,6 @@ impl Cell {
         }
     }
 
-    /// Take the extras cluster out, leaving `None`. Collapses the
-    /// box if nothing else remains.
-    #[inline]
-    pub fn take_extras(&mut self) -> Option<Box<str>> {
-        let taken = self.fat.as_mut().and_then(|fat| fat.extras.take());
-        if let Some(fat) = &self.fat {
-            if fat.is_empty() {
-                self.fat = None;
-            }
-        }
-        taken.map(ClusterText::into_boxed_str)
-    }
-
     /// Append a zero-width character to this cell's cluster.
     pub fn push_extra(&mut self, character: char) {
         let fat = self.fat.get_or_insert_default();
@@ -337,6 +353,43 @@ impl Cell {
             None => self.fat = Some(Box::new(marks)),
         }
         (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
+    }
+
+    /// Become `plain` with a link and an underline of its own, in the box this cell already owns.
+    #[doc(hidden)]
+    pub fn reuse_with_link(
+        &mut self,
+        plain: &Self,
+        hyperlink: Option<HyperlinkId>,
+        style: UnderlineStyle,
+        underline_color: Option<Color>,
+    ) {
+        let underline_style = (style != UnderlineStyle::Single).then_some(style);
+        let own = FatAttributes { hyperlink, extras: None, underline_style, underline_color };
+        match &mut self.fat {
+            Some(fat) if !own.is_empty() => **fat = own,
+            fat => *fat = (!own.is_empty()).then(|| Box::new(own)),
+        }
+        (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
+    }
+
+    /// Become a copy of `template`, in the box this cell already owns when both have one. A run of
+    /// linked or underlined text over other such text then allocates nothing.
+    #[doc(hidden)]
+    #[inline]
+    pub fn reuse_with(&mut self, template: &Self) {
+        match (&mut self.fat, &template.fat) {
+            (Some(own), Some(new)) if own.extras.is_none() && new.extras.is_none() => {
+                // Neither has extras, so nothing is dropped or cloned and the rest is copied.
+                own.hyperlink = new.hyperlink;
+                own.underline_style = new.underline_style;
+                own.underline_color = new.underline_color;
+            }
+            (Some(own), Some(new)) => **own = FatAttributes::clone(new),
+            (own, new) => own.clone_from(new),
+        }
+        (self.ch, self.fg, self.bg, self.flags) =
+            (template.ch, template.fg, template.bg, template.flags);
     }
 
     /// Heap bytes this cell owns for rare attributes: the box and any cluster text outside it.

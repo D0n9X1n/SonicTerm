@@ -4,6 +4,7 @@
 #![warn(clippy::min_ident_chars)]
 
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, UnderlineStyle};
 use sonicterm_grid::hyperlink::HyperlinkId;
@@ -19,7 +20,7 @@ mod heap_counter;
 mod history_rows;
 use heap_counter::{alloc_events, live, PEAK};
 use history_rows::{
-    share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
+    share_letters, share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
 };
 
 fn check_heap(grid: &Grid, before: isize) -> usize {
@@ -54,8 +55,9 @@ fn store_without_codes(line: &mut Line) {
     }
 }
 
-/// Make the cells that every row in the color of a build line shares, before a test measures.
+/// Make the cells that rows share for a build line's color and for letters beyond ASCII, before a test measures.
 fn share_build_style() {
+    share_letters(EDITOR);
     share_style(&Cell::plain('x', BUILD_COLOR, Color::Default, CellFlags::empty()));
 }
 
@@ -144,7 +146,7 @@ fn cold_history_equal_content_saves_a_fifth_including_indexes() {
 /// No-hit search isolates scratch from result storage. The bound covers the entire matcher
 /// and transient grid allocations, including a buffer freed before the operation returns.
 #[test]
-fn cold_history_search_and_resize_stay_within_one_block() {
+fn cold_history_search_and_resize_never_expand_the_history() {
     share_build_style();
     let before = live();
     let (mut grid, retained) = corpus(EDITOR, Path::Parser);
@@ -172,9 +174,19 @@ fn cold_history_search_and_resize_stay_within_one_block() {
     PEAK.set(start);
     grid.resize(COLUMNS - 1, ROWS);
     grid.resize(COLUMNS, ROWS);
-    assert!(PEAK.get() - start <= limit as isize);
+    // The rows move to a new ring of slots. No row is expanded for it.
+    let ring = DEPTH * size_of::<Line>();
+    assert!(PEAK.get() - start <= (limit + ring) as isize);
     assert!(check_heap(&grid, before) <= retained + limit);
-    // Cut a wide lead at the edge of the first row, then widen: no clipped glyph may return.
+    // Narrow the screen until a wide character no longer fits on the first row, then widen it. The rows
+    // stay packed meanwhile, and the text comes back whole.
+    let text = |grid: &Grid| {
+        let mut hasher = DefaultHasher::new();
+        grid.scrollback_iter().for_each(|row| row.hash(&mut hasher));
+        hasher.finish()
+    };
+    grid.set_scrollback_limit(16 * DEPTH);
+    let whole = text(&grid);
     let edge = grid
         .scrollback_row(0)
         .unwrap()
@@ -185,19 +197,17 @@ fn cold_history_search_and_resize_stay_within_one_block() {
     PEAK.set(start);
     grid.resize(edge as u16 + 1, ROWS);
     assert_eq!(grid.scrollback_row(0).unwrap()[edge], Cell::default());
-    assert!(PEAK.get() - start <= limit as isize);
-    // Permanent growth of the clipped, still hot rows is not a decode buffer.
-    PEAK.set(live());
+    assert_eq!(grid.scrollback_row(1).unwrap()[0].flags, CellFlags::WIDE);
+    assert!(grid.scrollback_len() > DEPTH);
+    // Most rows are made anew, one at a time: as cells all of them would take four times `retained`.
+    assert!((PEAK.get() - start) as usize <= retained / 2);
+    let start = live();
+    PEAK.set(start);
     grid.resize(COLUMNS, ROWS);
-    assert!(PEAK.get() - live() <= limit as isize);
+    assert!((PEAK.get() - start) as usize <= retained / 2);
+    assert!(check_heap(&grid, before) <= retained);
     assert_eq!(grid.scrollback_len(), DEPTH);
-    assert!(grid
-        .scrollback_iter()
-        .all(|row| row.get_range(edge + 1, 120).all(|cell| *cell == Cell::default())));
-    assert!(
-        check_heap(&grid, before)
-            <= retained + limit + 256 * usize::from(COLUMNS) * size_of::<Cell>()
-    );
+    assert_eq!(text(&grid), whole);
 }
 
 /// Pinned cold rows stay shared until a real edit; eviction transfers their charge exactly once.
@@ -205,12 +215,14 @@ fn cold_history_search_and_resize_stay_within_one_block() {
 #[test]
 fn cold_history_frozen_rich_rows_survive_partial_eviction_and_grid_drop() {
     share_style(&Cell::plain('x', Color::Default, Color::Default, CellFlags::PROMPT_INPUT));
+    let text = "aaaa 中文 cafe\u{301} https://example.org/aaaa";
+    share_letters(&[text]);
     let before = live();
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(120, 3), None, CaptureStagingPool::new());
     parser.grid_mut().set_scrollback_limit(DEPTH);
     for index in 0..1024 {
-        write_row(parser.grid_mut(), 0, "aaaa 中文 cafe\u{301} https://example.org/aaaa");
+        write_row(parser.grid_mut(), 0, text);
         let row = parser.grid_mut().row_mut(0);
         row[0].flags.insert(CellFlags::PROMPT_INPUT);
         row[1].set_hyperlink(Some(HyperlinkId(index + 1)));
@@ -294,9 +306,21 @@ fn cold_history_batch_cap_limits_one_parser_turn() {
 /// Check the entire hot suffix, not just its last row.
 #[test]
 fn cold_history_hot_window_keeps_exactly_the_newest_256_rows() {
-    let (grid, _) = corpus(&["   Compiling café v1.0.105"], Path::Parser);
-    for index in 0..DEPTH {
-        assert_eq!(packed(&grid, index), index < DEPTH - 256, "row {index}");
+    let mut parser =
+        Parser::new_with_staging_pool(Grid::new(COLUMNS, ROWS), None, CaptureStagingPool::new());
+    parser.grid_mut().set_scrollback_limit(DEPTH);
+    let screens = DEPTH / usize::from(ROWS);
+    for _ in 0..screens {
+        for row in 0..ROWS {
+            write_colored_start(parser.grid_mut(), row);
+        }
+        parser.advance(format!("\x1b[{ROWS}S").as_bytes());
+    }
+    let grid = parser.grid();
+    let kept = screens * usize::from(ROWS);
+    assert_eq!(grid.scrollback_len(), kept);
+    for index in 0..kept {
+        assert_eq!(packed(grid, index), index < kept - 256, "row {index}");
     }
 }
 
@@ -397,8 +421,9 @@ fn cold_history_selection_keeps_wrap_provenance_words_and_ranges() {
     let mut grid = wrapped_history();
     grid.compact_cold_history();
     for index in 0..3 {
-        assert!(packed(&grid, index));
         let row = grid.scrollback_row(index).unwrap();
+        // Its few characters beyond ASCII may already have a shared place, which is smaller still.
+        assert!(matches!(row.storage(), LineStorage::Packed { .. } | LineStorage::Colored(_)));
         assert_eq!(row.soft_wrapped_from_previous(), index == 1);
         assert_eq!(Some(row), direct.scrollback_row(index));
         assert_eq!(
@@ -418,12 +443,13 @@ fn cold_history_selection_keeps_wrap_provenance_words_and_ranges() {
     assert_eq!(range.as_text(&grid), range.as_text(&direct));
 }
 
-/// A clipped wide lead, hyperlink and combining extras disappear permanently. Compare
-/// each surviving colored cell at both widths, and require even the retired boxes to be gone.
+/// Packed rows wrap to the same rows as unpacked ones, and links and combining marks go with their
+/// characters. Compare each cell at both widths, and require every link to stay reachable.
 #[test]
-fn cold_history_resize_matches_unpacked_prefix_and_evicts_clipped_attributes() {
+fn cold_history_resize_matches_unpacked_rows_and_keeps_their_attributes() {
     let build = || {
         let mut grid = Grid::new(COLUMNS, 1);
+        grid.set_scrollback_limit(4096);
         for index in 0..384 {
             write_row(
                 &mut grid,
@@ -450,18 +476,16 @@ fn cold_history_resize_matches_unpacked_prefix_and_evicts_clipped_attributes() {
     let original = direct.scrollback_row(0).unwrap().clone();
     let edge = original.iter().position(|cell| cell.flags.contains(CellFlags::WIDE)).unwrap();
     assert!(original.iter().any(|cell| cell.extras() == Some("\u{301}")));
+    // At the first width a wide character no longer fits on its row, so the text takes several rows.
+    let mut narrow_rows = 0;
     for width in [edge as u16 + 1, COLUMNS] {
         direct.resize(width, 1);
         cold.resize(width, 1);
-        assert_eq!(cold.scrollback_len(), 384);
+        assert_eq!(cold.scrollback_len(), direct.scrollback_len());
         for (index, row) in cold.scrollback_iter().enumerate() {
             let expected = direct.scrollback_row(index).unwrap();
             assert_eq!(row, expected, "width {width}, row {index}");
-            assert!(row.get_range(0, edge).eq(expected.get_range(0, edge)));
-            assert_eq!(row[edge], Cell::default());
             assert_eq!(row.fat_attribute_bytes(), expected.fat_attribute_bytes());
-            assert_eq!(row[2].extras(), Some("\u{308}"));
-            assert!(!row.iter().any(|cell| cell.extras() == Some("\u{301}")));
             assert_eq!(
                 cold.row_content_seq_at_abs(index as u64),
                 direct.row_content_seq_at_abs(index as u64)
@@ -469,7 +493,11 @@ fn cold_history_resize_matches_unpacked_prefix_and_evicts_clipped_attributes() {
         }
         links.clear();
         cold.collect_live_hyperlinks(&mut links);
-        assert_eq!(links, HashSet::from([HyperlinkId(41)]));
+        assert_eq!(links, HashSet::from([HyperlinkId(7), HyperlinkId(41)]));
         assert!(packed(&cold, 0));
+        narrow_rows = narrow_rows.max(cold.scrollback_len());
     }
+    assert!(narrow_rows > 384);
+    assert_eq!(cold.scrollback_len(), 384);
+    assert_eq!(cold.scrollback_row(0), Some(&original));
 }

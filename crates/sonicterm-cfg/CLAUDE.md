@@ -1,7 +1,7 @@
 # sonicterm-cfg
 
 ## Purpose
-Configuration, themes, keymaps, bundled/user asset lookup, dimensions,
+Configuration, themes, keymaps, bundled/user asset lookup,
 and target safety. This crate is the only place that should parse
 `sonicterm.toml`, theme TOML, keymap TOML, and clickable URI/path text.
 
@@ -10,15 +10,17 @@ and target safety. This crate is the only place that should parse
   `config_persist.rs`, `config_status_save.rs`, and `config_template.rs` own atomic persistence,
   comment-preserving status-list edits, and the starter template.
 - `tab_icons.rs` - raw icon override validation, normalized-key collision checks, and per-entry warnings.
-- `theme.rs` - theme schema and named/path loading.
+- `theme.rs` - theme schema and named/path loading; `theme_choice.rs` - the `theme` key's plain and
+  light/dark forms.
 - `keymap.rs` - keymap schema and action binding resolution.
+- `file_problem.rs` - how the three loaders read and parse a file, and the file, line and reason a
+  failed load shows; never put the file's text in them.
 - `assets.rs` - bundled and user asset directory lookup.
 - `url_scan.rs` / `url_open.rs` - typed URL/path detection and safe URI-open policy;
   `url_open/windows.rs`, `url_open/macos.rs`, and `url_open/linux.rs` (every Unix
   except macOS) hold each OS's dispatch.
 - `launch_url.rs` - `ssh:`/`x-man-page:` link grammar: split, decode each component
   once, validate, then build the fixed client argv. Rejections carry no link text.
-- `dimension.rs` - size/unit helpers shared with font and UI code.
 
 ## Local gate
 ```bash

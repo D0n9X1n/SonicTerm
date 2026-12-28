@@ -98,11 +98,11 @@ impl GpuRenderer {
     /// device + pipelines, the FontStack shaping and rasterization stacks, the glyph atlas,
     /// and seeds the initial cell metrics from `theme`'s configured
     /// font family / size / line height.
-    pub fn new(
+    pub fn new<'names>(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
     ) -> Result<Self> {
         let span = tracing::debug_span!(target: "render_timing", "renderer_init", window_id = ?window.id(), role = settings.role, shared = false);
         let _entered = span.enter();
@@ -128,11 +128,11 @@ impl GpuRenderer {
     ///
     /// A new visible destination configures its own surface immediately. Compatible
     /// windows share immutable programs, never mutable buffers or atlases.
-    pub fn new_with_shared_context(
+    pub fn new_with_shared_context<'names>(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
     ) -> Result<Self> {
         let _ = event_loop;
@@ -141,19 +141,19 @@ impl GpuRenderer {
 
     /// Prepare a hidden spare on the live device. On macOS Metal, call
     /// [`Self::activate_warm_surface`] after sizing and before revealing the window.
-    pub fn new_warm_with_shared_context(
+    pub fn new_warm_with_shared_context<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
     ) -> Result<Self> {
         Self::build_shared(window, theme, settings, shared, SurfaceStart::Spare)
     }
 
-    fn build_shared(
+    fn build_shared<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
         surface_start: SurfaceStart,
     ) -> Result<Self> {
@@ -177,10 +177,10 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// Finish a negotiated startup on its window's event-loop thread without requesting another device or surface.
-    pub fn finish_startup(
+    pub fn finish_startup<'names>(
         prepared: RecoveredContext,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
     ) -> Result<Self> {
         let window = Arc::clone(prepared.window());
         let span = tracing::debug_span!(target: "render_timing", "renderer_init", window_id = ?window.id(), role = settings.role, prepared = true);
@@ -244,10 +244,10 @@ impl GpuRenderer {
 impl GpuRenderer {
     // Ordering: `LIVE_RENDERERS.fetch_add(1, Ordering::AcqRel)`, pairing with
     // the `Ordering::AcqRel` decrement in `Drop`. Publishes no payload.
-    pub(super) async fn new_async(
+    pub(super) async fn new_async<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         bootstrap: RendererBootstrap<'_>,
         surface_start: SurfaceStart,
     ) -> Result<Self> {
@@ -263,6 +263,7 @@ impl GpuRenderer {
             role,
             glyph_atlas_start,
         } = settings;
+        let fonts: FontChoice<'_> = font_family.into();
         let font_weight_scale = effective_font_weight_scale(font_weight_scale);
         let [padding_left, padding_right, padding_top, padding_bottom] = padding;
         let size = window.inner_size();
@@ -273,7 +274,7 @@ impl GpuRenderer {
             let fs_dpi = (72.0 * sf).round() as usize;
             let timing = InitTiming::begin("font_stacks");
             let font_stacks =
-                renderer_font_stacks(font_family, font_size, fs_dpi, font_weight_scale, font_dirs);
+                renderer_font_stacks(fonts, font_size, fs_dpi, font_weight_scale, font_dirs);
             InitTiming::finish(timing, InitOutcome::Returned);
             let timing = InitTiming::begin("cell_metrics");
             let (cell_w, natural_cell_h) =
@@ -570,40 +571,11 @@ impl GpuRenderer {
         let cursor_color = cursor_color_from_theme(theme);
         let cursor_text_color = cursor_text_color_from_theme(theme);
         let selection_color = hex_to_premultiplied_rgba(theme.colors.selection_bg.0.as_str(), 0.5);
-        let tab_bar_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 1.0);
         let tab_active_bg = hex_to_premultiplied_rgba(theme.colors.tab.active_bg.0.as_str(), 1.0);
-        let tab_inactive_bg =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_bg.0.as_str(), 1.0);
         let tab_active_fg = hex_to_chrome_color(theme.colors.tab.active_fg.0.as_str());
         let tab_inactive_fg = hex_to_chrome_color(theme.colors.tab.inactive_fg.0.as_str());
-        let tab_separator =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_fg.0.as_str(), 0.45);
-        // Hyperlink visuals: theme-aware. Use the theme's cursor color as the
-        // accent (every bundled theme designates it). Underline reads as
-        // deliberate at high opacity; the tint behind the run is subtle.
-        let hyperlink_underline = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), 0.9);
         let splitter_color = splitter_color_from_theme(theme);
-        let tint_alpha = match theme.appearance {
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Dark => {
-                // When: `Appearance::Dark` — dark needs more accent before
-                // the hyperlink tint reads as tinted at all.
-                0.14
-            }
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Light => {
-                // When: `Appearance::Light` — 0.14 reads as a highlighter
-                // stripe over the text rather than a hint beneath it.
-                0.10
-            }
-        };
-        let hyperlink_tint = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), tint_alpha);
-        let search_highlight =
-            hex_to_premultiplied_rgba(theme.colors.bright.yellow.0.as_str(), 0.35);
         let search_fg = hex_to_chrome_color(theme.colors.foreground.0.as_str());
-        let search_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 0.95);
-        // Cosmic-text Buffer / Metrics allocations deleted.
-        // Chrome strings are shape+raster'd on demand inside `render()`
-        // through `chrome_text::layout(...)`; there is no persistent
-        // per-overlay text buffer to size at construction.
 
         if !errors.accepts_gpu_work() {
             // When: `accepts_gpu_work` fails after creation, the pipelines may be invalid.
@@ -666,7 +638,9 @@ impl GpuRenderer {
             frame_texture_trimmed: false,
             frame_texture_installs: 0,
             graphics_ledger,
-            font_family: font_family.to_string(),
+            font_family: fonts.family.to_string(),
+            font_fallback: fonts.fallback.to_vec(),
+            font_features: fonts.features.to_vec(),
             font_dirs: font_dirs.to_vec(),
             font_size,
             line_height,
@@ -699,20 +673,13 @@ impl GpuRenderer {
             window_focused: true,
             pane_focus_flash: None,
             selection_color,
-            tab_bar_bg,
             tab_active_bg,
-            tab_inactive_bg,
             tab_active_fg,
             tab_inactive_fg,
             tab_close_override: None,
             hover_cursor: None,
-            tab_separator,
-            hyperlink_underline,
             splitter_color,
-            hyperlink_tint,
-            search_highlight,
             search_fg,
-            search_bg,
             last_frame_key: None,
             last_recolor: crate::cursor::RecolorRecord::default(),
             last_tab_ink: crate::cursor::RecolorBounds::Empty,
@@ -757,7 +724,7 @@ impl GpuRenderer {
             // `shape_cache` field deleted with the cosmic-text path.
             font_stack: font_stacks.body,
             tab_title_font: TabTitleFont::new(
-                font_family,
+                fonts.family,
                 font_size,
                 font_weight_scale,
                 sf,
@@ -779,7 +746,6 @@ impl GpuRenderer {
             unattributed_apply: false,
             fallback_waker: None,
             drag_chip: None,
-            async_loader: None,
         };
         if configured {
             renderer.record_surface_request();

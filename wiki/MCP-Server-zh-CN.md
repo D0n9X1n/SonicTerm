@@ -221,7 +221,7 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
   `rows` 限制行数。每页最多 32,768 个单元格，并受回复大小限制。把 `next_row` 作为下一次的
   `first_row`，直到它为 `null`。单行也放不下时返回 `row_too_large`。遇到 `busy` 时原地重试。
   每行按样式和字符宽度分段。颜色为 `"default"`、`{"indexed": n}` 或 `{"rgb": [r, g, b]}`。每段包括下划线
-  样式和颜色、粗体、暗淡、斜体、删除线、反色、闪烁、隐藏、最长 2 KiB 的超链接和 U+10EEEE 占位符标记。
+  样式和颜色、粗体、暗淡、斜体、删除线、上划线、反色、闪烁、隐藏、最长 2 KiB 的超链接和 U+10EEEE 占位符标记。
   更长的链接会被省略，不会截短。
 - `inspect_pane` 报告光标位置（`col` 为 0 到 `cols - 1`，写满的行也是如此）、可见性、形状和闪烁，单元格和像素尺寸、标题、备用屏幕、粘贴、鼠标、
   焦点、Kitty 键盘、同步输出及自动换行模式。缺少的像素尺寸为 `null`。解析器正忙时返回 `busy: true`，
@@ -295,7 +295,7 @@ agent 对话的任何东西）都能用它认领，其能力与以你的身份�
 | 工具 | 作用 |
 | --- | --- |
 | `create_pane` | 在某个窗格旁打开辅助窗格：向右或向下拆分，或在其窗口中新开标签页。焦点不移动。给出 `argv` 时直接运行该程序，程序退出后窗格保留，因此可用带 `exit` 的 `wait_for` 和 `read_pane` 读取其结束情况。没有标题或标题为空白的新标签页会立即以该程序的文件名命名，否则为 `shell`。 |
-| `send_text` | 输入文本；程序要求时以括号粘贴方式发送；`submit` 追加回车。至多 64 KiB。程序要求括号粘贴时，含有括号粘贴标记的文本以 `invalid_arguments` 拒绝。报告 `delivery`：窗格的 writer 在 250 ms 内把它写入并 flush 到 PTY 时为 `written`（从不代表程序已读取），仍在等待时为 `queued`，writer 先停止时为 `failed`。 |
+| `send_text` | 输入文本；程序要求时以括号粘贴方式发送；`submit` 追加回车。行尾的改变与[粘贴](Usage-zh-CN#粘贴文字与拖入文件)相同。至多 64 KiB。程序要求括号粘贴时，含有括号粘贴标记的文本以 `invalid_arguments` 拒绝。报告 `delivery`：窗格的 writer 在 250 ms 内把它写入并 flush 到 PTY 时为 `written`（从不代表程序已读取），仍在等待时为 `queued`，writer 先停止时为 `failed`。 |
 | `send_keys` | 发送具名按键（`Enter`、`Tab`、`Escape`、方向键、`Home`、`End`、`PageUp`、`PageDown`、`F1`–`F12`、单个字符），每个可加 `Ctrl+`、`Alt+` 或 `Shift+` 前缀，并按窗格的键盘模式编码。至多 64 个键；有一个未知名称则什么都不发送。与 `send_text` 一样报告 `delivery`。 |
 | `send_mouse` | 向 `pane_id` 发送 1 至 64 个 `events`。使用与 `send_text` 相同的写入检查。窗格必须可见（`not_visible`），且所在窗口不能有命令面板、选择器或其他输入覆盖层（`overlay_open`）。 |
 | `resize` | 用 `window_index` 或 `pane_id` 指定一个窗口，须能控制所有标签页中的每个窗格，包括隐藏窗格。用 `width_px` 和 `height_px` 指定内部物理像素，或在活动标签页未拆分时用 `cols` 和 `rows` 指定网格大小。 |

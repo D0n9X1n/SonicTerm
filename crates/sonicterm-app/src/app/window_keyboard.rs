@@ -3,7 +3,7 @@
 
 use sonicterm_cfg::keymap::Action;
 use sonicterm_gpu::core::GpuRenderer;
-use sonicterm_grid::grid::Grid;
+use sonicterm_grid::grid::{CellFlags, Grid};
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::selection::plain_text_from_grid_range;
 use winit::{
@@ -182,7 +182,7 @@ impl App {
                     ) {
                         FieldBinding::Clipboard { chord, action } => Some((chord, action)),
                         FieldBinding::Other { chord, action, primary: true }
-                            if !matches!(action, Action::OpenSearch) =>
+                            if !super::field_input::search_keeps_key(&action) =>
                         {
                             Some((chord, action))
                         }
@@ -367,6 +367,12 @@ impl App {
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             if focused {
                 window.ime_cursor_throttle.reset();
+                if std::mem::take(&mut window.attention_asked) {
+                    // The window was visited. X11 keeps the hint until it is withdrawn.
+                    if let Some(native) = window.window.as_ref() {
+                        native.request_user_attention(None);
+                    }
+                }
             }
             window.ime.cancel();
             if !focused {
@@ -447,7 +453,7 @@ pub(super) enum ImeRoute {
 }
 
 impl App {
-    fn handle_window_copy_key(&mut self, win_id: WindowId, key: &Key) {
+    pub(super) fn handle_window_copy_key(&mut self, win_id: WindowId, key: &Key) {
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id has disappeared, copy navigation cannot select a peer's grid.
             return;
@@ -473,13 +479,14 @@ impl App {
         let mut should_copy = false;
         let mut should_exit = false;
         let mut copied_text = None;
-        if let Some(quick_select) = state.quick_select.as_ref() {
+        if let Some(quick_select) = state.quick_select.as_mut() {
             // When: quick_select owns key input, non-hint keys retain its table instead of navigating the grid.
             match key {
                 Key::Named(NamedKey::Escape) => should_exit = true,
+                Key::Named(NamedKey::Backspace) => quick_select.untype(),
                 Key::Character(text) => {
                     if let Some(value) =
-                        text.chars().next().and_then(|hint| quick_select.text_for_hint(hint))
+                        text.chars().next().and_then(|letter| quick_select.type_letter(letter))
                     {
                         copied_text = Some(value.to_owned());
                         should_exit = true;
@@ -584,10 +591,11 @@ impl App {
     }
 }
 
-fn copy_mode_selected_text(state: &CopyModeState, grid: &Grid) -> Option<String> {
+pub(super) fn copy_mode_selected_text(state: &CopyModeState, grid: &Grid) -> Option<String> {
     let (start, end) = state.selected_range()?;
-    if start == end {
-        // When: start equals end, the copy-mode range contains no text.
+    let narrowed = grid.row_at_abs(start.1 as u64).and_then(|row| row.get(start.0));
+    if start == end && !narrowed.is_some_and(|cell| cell.flags.contains(CellFlags::NARROWED)) {
+        // When: start equals end, the range has no text, unless the cell is all of a wide character.
         return None;
     }
     let out = plain_text_from_grid_range(grid, (start.0, start.1 as u64), (end.0, end.1 as u64));

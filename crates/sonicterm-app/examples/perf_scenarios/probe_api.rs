@@ -354,7 +354,7 @@ impl Probe {
         }
         if self.plan.scrollback_rows > 1_000 {
             notes.push(format!(
-                "Scrollback asks for {} rows; the per-pane cell budget clamps it, and scrollback_rows_retained records what was kept.",
+                "Scrollback asks for {} rows; the per-pane memory budget may keep fewer, and scrollback_rows_retained records what was kept.",
                 self.plan.scrollback_rows
             ));
         }

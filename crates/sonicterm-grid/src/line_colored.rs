@@ -1,15 +1,23 @@
-//! History rows of colored ASCII text, stored as one two-byte code per character.
+//! History rows of colored text, or of text in another script than Latin, stored as one two-byte code
+//! per column.
 //!
-//! In a colored log nearly every pair of character and color occurs once in its row, so a palette of
-//! the row's own cells would be as large as the cells. Tables that all rows share hold those pairs
-//! instead: a fixed one for the palette colors, and one that takes in the other styles that programs
-//! keep using ([`learned`]). Readers borrow their cells, and a row holds nothing but codes.
+//! In a colored log nearly every pair of character and color occurs once in its row, and in a Chinese
+//! text nearly every character does, so a palette of the row's own cells would be as large as the cells.
+//! Tables that all rows share hold them instead: a fixed one for the palette colors, one that takes in
+//! the other styles that programs keep using ([`learned`]), and one for characters outside ASCII and
+//! letters with marks ([`shared`]). Readers borrow their cells, and a row holds nothing but codes.
 
-use super::{line_packed::plain_ascii, same_as_fill, Cell, CellFlags, Ejected, Line, LineStorage};
+use super::{
+    line_packed::plain_ascii, same_as_fill, Cell, CellFlags, Ejected, Line, LineStorage, PackedRow,
+    RowBuffers,
+};
 use sonicterm_types::cell::Color;
 
 #[path = "line_colored_learned.rs"]
 mod learned;
+
+#[path = "line_colored_shared.rs"]
+mod shared;
 
 /// Codes below this are plain ASCII characters in the default colors.
 const FIRST_STYLED_CODE: u16 = 128;
@@ -60,6 +68,9 @@ const fn styled_cells() -> [Cell; STYLES * CHARACTERS] {
 
 /// Codes from here on are cells of [`learned`] styles.
 const FIRST_LEARNED_CODE: u16 = FIRST_STYLED_CODE + (STYLES * CHARACTERS) as u16;
+/// Codes from here on are cells of [`shared`] characters: a quarter of all codes, which the characters in
+/// daily use of any script fit in.
+const FIRST_SHARED_CODE: u16 = 3 << 14;
 
 /// The code of a blank in `cell`'s style, if a table has that style. The default style's codes are
 /// the characters themselves, so its blank is where its printable characters start.
@@ -98,6 +109,10 @@ fn character_of(cell: &Cell) -> Option<u16> {
 
 /// The code whose cell equals `cell`, if there is one.
 fn code_of(cell: &Cell) -> Option<u16> {
+    if shared::outside_styles(cell) {
+        // When: outside_styles holds, only the table of characters can have the cell.
+        return shared::code_of(cell);
+    }
     Some(style_of(cell)? + character_of(cell)?)
 }
 
@@ -122,6 +137,11 @@ impl ColoredRow {
         self.width_and_codes.shrink_to_fit();
     }
 
+    /// Columns stored; the last one repeats to the width.
+    pub(super) fn stored(&self) -> usize {
+        self.width_and_codes.len() - 1
+    }
+
     /// The logical width.
     #[inline]
     pub(super) fn width(&self) -> usize {
@@ -131,6 +151,10 @@ impl ColoredRow {
     #[inline]
     pub(super) fn cell(&self, column: usize) -> &'static Cell {
         let code = self.width_and_codes[(column + 1).min(self.width_and_codes.len() - 1)];
+        if code >= FIRST_SHARED_CODE {
+            // When: code is FIRST_SHARED_CODE or more, it names a character outside ASCII or with marks.
+            return shared::cell(code);
+        }
         if code >= FIRST_LEARNED_CODE {
             // When: code is FIRST_LEARNED_CODE or more, a program's own style holds the cell.
             return learned::cell(code);
@@ -141,21 +165,52 @@ impl ColoredRow {
         }
     }
 
+    /// The codes of a packed row of `width` columns, if every cell of its palette has one and they take
+    /// less than the palette does.
+    fn from_palette(packed: &PackedRow, width: usize) -> Option<Self> {
+        let bytes = (packed.codes.len() + 1) * size_of::<u16>();
+        if packed.cells.is_empty() || bytes >= packed.palette_bytes() + packed.codes.len() {
+            // When: there are no palette `cells`, or `bytes` saves nothing, the row stays as it is.
+            return None;
+        }
+        let mut names = [0u16; 256];
+        let names = names.get_mut(..packed.cells.len())?;
+        for (index, (name, cell)) in names.iter_mut().zip(&packed.cells).enumerate() {
+            let Some(code) = code_of(cell) else {
+                // When: code_of finds none, the palette's other characters are counted as well.
+                shared::note(&packed.cells[index + 1..]);
+                return None;
+            };
+            *name = code;
+        }
+        let start = usize::from(packed.palette_start);
+        let codes = packed.codes.iter().map(|&code| {
+            // A code below the palette is the character itself.
+            usize::from(code).checked_sub(start).map_or(u16::from(code), |index| names[index])
+        });
+        let mut width_and_codes = Vec::with_capacity(packed.codes.len() + 1);
+        width_and_codes.push(u16::try_from(width).ok()?);
+        width_and_codes.extend(codes);
+        Some(Self { width_and_codes })
+    }
+
     /// Encode `cells`, the start of a row of `width` columns, into `spare`'s buffer when it fits without
     /// much waste, else into a new one. Returns whether it allocated. `None`, with nothing reserved or
-    /// taken, when some cell has no code or another form is smaller. While `runs_apply` is set, a row of
+    /// taken, when some cell has no code or another form is smaller. Cells of [`shared`] have one only while
+    /// `characters` is set. While `runs_apply` is set, a row of
     /// at most [`MAX_RUNS`] repeats is declined too; it stays set only if that alone declined the row.
     fn encode(
         cells: &[Cell],
         width: usize,
+        characters: bool,
         runs_apply: &mut bool,
         spare: &mut Option<LineStorage>,
     ) -> Option<(Self, bool)> {
         if cells.len() < USUAL_CODES {
-            Self::encode_in::<USUAL_CODES>(cells, width, runs_apply, spare)
+            Self::encode_in::<USUAL_CODES>(cells, width, characters, runs_apply, spare)
         } else {
             // When: cells and the width before them exceed USUAL_CODES, only the longest scratch may do.
-            Self::encode_in::<MAX_CODES>(cells, width, runs_apply, spare)
+            Self::encode_in::<MAX_CODES>(cells, width, characters, runs_apply, spare)
         }
     }
 
@@ -163,6 +218,7 @@ impl ColoredRow {
     fn encode_in<const SCRATCH: usize>(
         cells: &[Cell],
         width: usize,
+        characters: bool,
         runs_apply: &mut bool,
         spare: &mut Option<LineStorage>,
     ) -> Option<(Self, bool)> {
@@ -172,11 +228,32 @@ impl ColoredRow {
         let len = cells.len() + 1;
         let codes = scratch.get_mut(..len)?;
         codes[0] = u16::try_from(width).ok()?;
-        let (mut styled, mut runs) = (0, 0);
-        let (mut style, mut blank, mut previous) = (cells.first()?, 0, 0);
+        // What the cells that are not plain would take in a palette of the row's own.
+        let (mut own_bytes, mut runs) = (0, 0);
+        let (mut style, mut blank, mut previous) = (None, 0, 0);
         for (index, (cell, slot)) in cells.iter().zip(&mut codes[1..]).enumerate() {
-            if index == 0 || cell.fg != style.fg || cell.bg != style.bg || cell.flags != style.flags
-            {
+            if shared::outside_styles(cell) {
+                // When: outside_styles holds, the table of characters has the cell or none has.
+                if !characters {
+                    // When: `characters` is off, the caller has a faster form for the row.
+                    return None;
+                }
+                let Some(code) = shared::code_of(cell) else {
+                    // When: code_of finds none, the row's characters may earn places for the rows to come.
+                    shared::note(&cells[index + 1..]);
+                    return None;
+                };
+                // The second halves of wide characters are one cell in a palette too.
+                let own = usize::from(!cell.flags.contains(CellFlags::WIDE_CONT));
+                own_bytes += own * (size_of::<Cell>() + super::line_storage::cell_fat_bytes(cell));
+                *slot = code;
+                runs += usize::from(code != previous);
+                previous = code;
+                continue;
+            }
+            if style.is_none_or(|style: &Cell| {
+                cell.fg != style.fg || cell.bg != style.bg || cell.flags != style.flags
+            }) {
                 // When: `cell` differs from `style`, its place in the tables is looked up, once for the run.
                 let Some(code) = style_of(cell) else {
                     // When: style_of finds none, the row's styles may earn a place for the rows to come.
@@ -184,20 +261,20 @@ impl ColoredRow {
                     return None;
                 };
                 blank = code;
-                style = cell;
+                style = Some(cell);
             }
             let code = blank + character_of(cell)?;
             *slot = code;
-            styled += usize::from(code >= FIRST_STYLED_CODE);
+            own_bytes += usize::from(code >= FIRST_STYLED_CODE) * size_of::<Cell>();
             runs += usize::from(code != previous);
             previous = code;
         }
-        // A row of bytes has a header and one cell for each styled character. Text without any stays
+        // A row of bytes has a header and one cell for each such character. Text without any stays
         // there, so that how the output was split cannot decide a row's form and with it its size.
         let bytes = len * size_of::<u16>();
-        let packed = size_of::<super::PackedRow>() + cells.len() + styled * size_of::<Cell>();
-        if styled == 0 || bytes > packed {
-            // When: `styled` is zero or `packed` is less than `bytes`, leave the row to that form.
+        let packed = size_of::<super::PackedRow>() + cells.len() + own_bytes;
+        if own_bytes == 0 || bytes > packed {
+            // When: `own_bytes` is zero or `packed` is less than `bytes`, leave the row to that form.
             return None;
         }
         if ask_for_runs && runs <= MAX_RUNS && runs * size_of::<super::Cluster>() < bytes {
@@ -225,10 +302,16 @@ impl ColoredRow {
     }
 }
 
+/// Heap bytes that the tables shared by all rows of the process hold. No grid is charged for them.
+#[doc(hidden)]
+pub fn shared_table_bytes() -> usize {
+    learned::heap_bytes() + shared::heap_bytes()
+}
+
 impl LineStorage {
-    /// Resize a colored row. Returns false only after converting one whose new `fill` has no code to
-    /// flat storage.
-    pub(super) fn resize_colored(&mut self, width: usize, fill: &Cell) -> bool {
+    /// Resize a colored row. Returns false only after converting to flat storage one whose new `fill` has
+    /// no code, or one that is cut inside a wide character while `repair_wide` asks for its repair.
+    pub(super) fn resize_colored(&mut self, width: usize, fill: &Cell, repair_wide: bool) -> bool {
         let Self::Colored(row) = self else { unreachable!("colored resize") };
         if width == 0 {
             // When: width is zero, no code is left to repeat.
@@ -241,9 +324,13 @@ impl LineStorage {
             return false;
         };
         let len = row.width();
+        if width < len && repair_wide && row.cell(width - 1).flags.contains(CellFlags::WIDE) {
+            // When: the last column left has a WIDE lead, the flat path puts the fill there.
+            self.to_flat();
+            return false;
+        }
         let codes = &mut row.width_and_codes;
         if width < len {
-            // No code is half of a wide pair, so any column can be the last one.
             codes.truncate(width + 1);
             super::shrink_vec_if_excessive(codes);
         } else if code_of(fill) != codes.last().copied() {
@@ -270,6 +357,7 @@ impl Line {
         &mut self,
         runs_apply: &mut bool,
         spare: &mut Option<LineStorage>,
+        buffers: &mut RowBuffers,
     ) -> Option<Ejected> {
         let ask_for_runs = std::mem::take(runs_apply);
         let LineStorage::Flat(cells) = self.row.storage() else {
@@ -277,13 +365,21 @@ impl Line {
             return None;
         };
         let fill = cells.last()?;
+        // Looking a character up takes longer than moving its cell to a palette, so while output runs only
+        // rows with marks do it, which save a box for each. Other text waits for the cold pass.
+        let characters = !self.row.unboxed();
         // Most rows of another kind already differ in their first cell, which saves reading the rest.
-        if style_of(&cells[0]).is_none() {
+        if shared::outside_styles(&cells[0]) {
+            // When: outside_styles holds for the first cell, only the table of characters can have it.
+            if !characters {
+                // When: `characters` is off, a palette stores the row for now.
+                return None;
+            }
+        } else if style_of(&cells[0]).is_none() {
             // When: style_of finds none, the row's styles may earn a place for the rows to come.
             learned::note(cells);
             return None;
         }
-        character_of(&cells[0])?;
         let text = &cells[..self.row.tail_start()];
         if self.row.plain() || text.iter().chain([fill]).all(plain_ascii) {
             // When: the row is plain, bytes store it in less.
@@ -293,10 +389,16 @@ impl Line {
         let stored = (last + 2).min(cells.len());
         *runs_apply = ask_for_runs;
         let (row, allocated) =
-            ColoredRow::encode(&cells[..stored], cells.len(), runs_apply, spare)?;
+            ColoredRow::encode(&cells[..stored], cells.len(), characters, runs_apply, spare)?;
         let mut released = std::mem::take(self.as_vec_mut());
-        // SAFETY: every stored cell has a code, so none owns rare attributes, and the fill is one of them.
-        unsafe { super::refill_prefix(&mut released, stored) };
+        if !characters {
+            // When: `characters` is off, the row is known to own no rare attributes.
+            // SAFETY: every stored cell owns nothing, so forgetting them leaks nothing.
+            unsafe { super::refill_prefix(&mut released, stored) };
+        } else {
+            // When: `characters` is on, a cell can own the box of its marks, which is kept for a later one.
+            buffers.blank_prefix(&mut released, stored);
+        }
         self.row.set_unboxed_storage(LineStorage::Colored(row));
         Some(Ejected { cells: released, allocated })
     }
@@ -306,6 +408,15 @@ impl Line {
         let (cells, len) = match self.row.storage() {
             LineStorage::Flat(cells) => (cells, cells.len()),
             LineStorage::Trimmed { cells, len } => (cells, *len),
+            LineStorage::Packed { row, len } => {
+                // When: storage is Packed, its palette can be named by codes too.
+                let Some(row) = ColoredRow::from_palette(row, *len) else {
+                    // When: from_palette declines, the row keeps its palette.
+                    return false;
+                };
+                self.row.set_unboxed_storage(LineStorage::Colored(row));
+                return true;
+            }
             _ => {
                 // When: storage has another form, it is compact already.
                 return false;
@@ -317,7 +428,7 @@ impl Line {
         };
         let last = cells.iter().rposition(|cell| !same_as_fill(cell, fill));
         let stored = last.map_or(1, |index| index + 2).min(cells.len());
-        let Some((row, _)) = ColoredRow::encode(&cells[..stored], len, &mut false, &mut None)
+        let Some((row, _)) = ColoredRow::encode(&cells[..stored], len, true, &mut false, &mut None)
         else {
             // When: encode declines, keep the source's exact storage.
             return false;

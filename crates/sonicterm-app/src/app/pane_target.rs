@@ -154,8 +154,15 @@ impl App {
         let child = self.registry.windows.get(&location.window_id).ok_or(TargetError::PaneGone)?;
         match (child.renderer.as_ref(), child.window.as_ref()) {
             (Some(renderer), Some(window)) => {
-                let (cols, rows) = size.unwrap_or_else(|| renderer.cells());
-                Ok(self.spawn_pane_state_for_child(pane_id, cols, rows, window.clone(), launch))
+                let cells = size.unwrap_or_else(|| renderer.cells());
+                let cell_size = renderer.cell_size();
+                Ok(self.spawn_pane_state_for_child(
+                    pane_id,
+                    cells,
+                    cell_size,
+                    window.clone(),
+                    launch,
+                ))
             }
             // A headless test child has neither; it still owns a pane without a PTY.
             (None, None) => {
@@ -242,22 +249,17 @@ impl App {
             // When: `windows` no longer holds `window_id`, there is nothing to size.
             return;
         };
-        if let Some(geometry) = self.window_geometry(window_id) {
-            let rects = Self::compute_tab_pane_rects(
-                window,
-                tab_index,
-                geometry.viewport,
-                geometry.renderer,
-            );
-            resize_panes_to_rects(
-                &window.panes,
-                &rects,
-                geometry.cell_w,
-                geometry.cell_h,
-                geometry.inset,
-            );
-        }
         let visible = window.tabs.active_index() == tab_index;
+        let sizes = self.window_geometry(window_id).map(|geometry| {
+            let (viewport, renderer) = (geometry.viewport, geometry.renderer);
+            let rects = Self::compute_tab_pane_rects(window, tab_index, viewport, renderer);
+            (rects, geometry.cell_w, geometry.cell_h, geometry.inset)
+        });
+        if let (Some((rects, cell_w, cell_h, inset)), Some(window)) =
+            (sizes, self.registry.windows.get_mut(&window_id))
+        {
+            resize_panes_to_rects(window, &rects, cell_w, cell_h, inset);
+        }
         if is_main {
             // Own the new pane now, as a keyboard split does, so its memory has an owner.
             self.reconcile_pane_owners();

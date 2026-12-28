@@ -712,11 +712,11 @@ fn transferred_nested_tabs_resize_visible_leaves_and_preserve_zoom_hidden_sizes(
                 let (mut pane, _, fail) = pane_with_failing_resize();
                 fail.store(false, Ordering::Relaxed);
                 let pty = pane.pty.as_mut().unwrap();
-                let original = std::mem::replace(&mut pty.resize, Box::new(|_, _| Ok(())));
+                let original = std::mem::replace(&mut pty.resize, Box::new(|_, _, _| Ok(())));
                 let calls = calls.clone();
-                pty.resize = Box::new(move |cols, rows| {
+                pty.resize = Box::new(move |cols, rows, cell_px| {
                     calls.lock().push((id, cols, rows));
-                    original(cols, rows)
+                    original(cols, rows, cell_px)
                 });
                 panes.insert(id, pane);
             }
@@ -809,11 +809,11 @@ fn attaching_a_split_tab_uses_only_final_destination_pane_sizes() {
         let mut panes = HashMap::new();
         for (id, mut pane) in ids.into_iter().zip([first, second]) {
             let pty = pane.pty.as_mut().unwrap();
-            let original = std::mem::replace(&mut pty.resize, Box::new(|_, _| Ok(())));
+            let original = std::mem::replace(&mut pty.resize, Box::new(|_, _, _| Ok(())));
             let calls = calls.clone();
-            pty.resize = Box::new(move |cols, rows| {
+            pty.resize = Box::new(move |cols, rows, cell_px| {
                 calls.lock().push((id, cols, rows));
-                original(cols, rows)
+                original(cols, rows, cell_px)
             });
             panes.insert(id, pane);
         }

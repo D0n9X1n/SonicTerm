@@ -70,7 +70,7 @@ fn startup_latency_serial_path_keeps_the_driver_on_its_owner() {
 #[test]
 fn startup_latency_first_paint_dependencies_are_ready_before_renderer_publication() {
     let source = include_str!("core_init.rs").split_whitespace().collect::<String>();
-    let constructor = source.split_once("asyncfnnew_async(").unwrap().1;
+    let constructor = source.split_once("asyncfnnew_async<").unwrap().1;
     let fresh = constructor
         .split_once("RendererBootstrap::Fresh(event_loop)=>{")
         .unwrap()

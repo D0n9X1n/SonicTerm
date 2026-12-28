@@ -347,15 +347,6 @@ impl PidToken {
     }
 }
 
-/// One OS process's name and memory figure, or `None` when it does not exist.
-#[must_use]
-pub fn sample_process(pid: u32) -> Option<ChildProcess> {
-    let never_cancelled = AtomicBool::new(false);
-    let table = platform::table(&never_cancelled)?;
-    let name = table.name(pid)?;
-    Some(ChildProcess { pid, depth: 0, name, memory: table.memory(pid) })
-}
-
 /// This process's threads, grouped by name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSummary {

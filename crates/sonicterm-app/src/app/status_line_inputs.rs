@@ -181,6 +181,7 @@ fn sel_identity(
             pane_id,
             start,
             end,
+            block: false,
             on_alt_screen: grid.is_alt(),
             scrollback_evicted: grid.scrollback_evicted(),
             content_stamp,
@@ -196,6 +197,7 @@ fn sel_identity(
         pane_id,
         start: (usize::from(start.1), start.0),
         end: (usize::from(end.1), end.0),
+        block: selection.block,
         on_alt_screen: selection.on_alt_screen,
         scrollback_evicted: selection.scrollback_evicted,
         content_stamp: 0,
@@ -234,7 +236,8 @@ impl SelStatus {
             // When: the identity was counted already, its content is unchanged.
             return None;
         }
-        let (extent, cells_read) = selection_extent_counted(grid, identity.start, identity.end);
+        let count = if identity.block { block_extent_counted } else { selection_extent_counted };
+        let (extent, cells_read) = count(grid, identity.start, identity.end);
         self.counted = Some((identity, extent));
         Some(cells_read)
     }

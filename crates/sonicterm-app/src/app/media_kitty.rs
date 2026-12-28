@@ -7,10 +7,13 @@
 //! buffer and `id` when an image has several placements, and retention counts that buffer once.
 
 use sonicterm_render_model::{InlineImage, KittyShow, KittyTag};
-use sonicterm_vt::vt::{KittyAction, KittyCommand, KittyDelete, MediaEvent};
+use sonicterm_vt::vt::{
+    EraseScope, ImageErase, KittyAction, KittyCommand, KittyDelete, MediaEvent,
+};
 
 use super::{
-    decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra, ImageList,
+    decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra,
+    ImageAnchor, ImageList, NOWHERE,
 };
 
 /// Wire errors contain fixed text only. Never include an OS error or the transmitted path.
@@ -157,6 +160,24 @@ fn show_for(command: &KittyCommand) -> KittyShow {
     } else {
         // When: neither a Transmit action nor virtual_placement applies, a=T draws at the capture cursor.
         KittyShow::Anchored { cols: command.cols, rows: command.rows }
+    }
+}
+
+impl KittyOp {
+    /// The cell this draws its image at: the row, the column and the scroll count. `None` if it only stores
+    /// or deletes one, or shows it through placeholder cells, which have places of their own.
+    pub(in crate::app) fn drawn_at(&mut self) -> Option<(&mut u16, &mut u16, &mut u64)> {
+        let (command, cell) = match self {
+            KittyOp::Transmit(command, image, _) => {
+                (command, (&mut image.row, &mut image.col, &mut image.scroll_mark))
+            }
+            KittyOp::Place(command, row, col, mark) => (command, (row, col, mark)),
+            KittyOp::Delete(_) => {
+                // When: the operation is a Delete, it names an image and no cell.
+                return None;
+            }
+        };
+        matches!(show_for(command), KittyShow::Anchored { .. }).then_some(cell)
     }
 }
 
@@ -343,8 +364,8 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
             newest_id(images.view(), command.image_number),
             command.delete == Some(KittyDelete::ByNumberFree),
         ),
-        Some(KittyDelete::Unsupported) | None => {
-            // When: delete names another selector, this subset ignores it rather than guessing at visibility.
+        Some(KittyDelete::Visible | KittyDelete::VisibleFree | KittyDelete::Unsupported) | None => {
+            // When: delete names the visible placements, the parser raised it as an erase; others are ignored.
             return Vec::new();
         }
     };
@@ -372,18 +393,72 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
         removed.extend(take_where(images, |entry| tag_of(entry).image_id == id));
     } else if !still_placed {
         // When: still_placed is false without free, the data stays as an unshown upload.
-        if let (false, Some(mut kept)) = (has_upload, removed.pop()) {
-            let source_px = tag_of(&kept).source_px;
-            kept.kitty = Some(KittyTag {
-                image_id: id,
-                image_number: tag_of(&kept).image_number,
-                placement_id: 0,
-                show: KittyShow::Upload,
-                source_px,
-                source_rect: [0, 0, source_px.0, source_px.1],
-            });
-            images.edit().push(kept);
+        if let (false, Some(kept)) = (has_upload, removed.pop()) {
+            images.edit().push(into_upload(kept));
         }
+    }
+    removed
+}
+
+/// A deleted placement's entry as the unshown upload that keeps its image's data.
+fn into_upload(mut entry: InlineImage) -> InlineImage {
+    let tag = tag_of(&entry);
+    entry.kitty = Some(KittyTag {
+        placement_id: 0,
+        show: KittyShow::Upload,
+        source_rect: [0, 0, tag.source_px.0, tag.source_px.1],
+        ..tag
+    });
+    entry
+}
+
+/// Remove the images `erase` covers, returning the entries for the caller to drop after it releases
+/// the image lock. Uploads are not on the screen, and a virtual placement draws only through the
+/// placeholder cells, which the erase already cleared, so both stay. A list with no covered image is
+/// only read. `anchor` tells where an image is, counted as the erase counts.
+pub(in crate::app) fn erase_images(
+    images: &mut impl ImageList,
+    erase: &ImageErase,
+    anchor: impl Fn(&InlineImage) -> ImageAnchor,
+) -> Vec<InlineImage> {
+    let text = erase.scope() == EraseScope::Text;
+    let keeps_data = erase.scope() == EraseScope::KittyPlacements;
+    take_placements(images, keeps_data, |entry| {
+        let (boxed, source_px) = match entry.kitty {
+            Some(KittyTag { show: KittyShow::Anchored { cols, rows }, source_rect, .. }) => {
+                ((cols, rows), (source_rect[2], source_rect[3]))
+            }
+            None if text => ((0, 0), (entry.width, entry.height)),
+            _ => {
+                // When: the entry is not drawn at its anchor, or is no kitty image a kitty delete names.
+                return false;
+            }
+        };
+        erase.covers(anchor(entry), boxed, source_px)
+    })
+}
+
+/// Remove the images whose cell a resize cut, which it moved to [`NOWHERE`]. A kitty image keeps its data,
+/// since its program was told that the terminal has it. One without a cell of its own has none to lose.
+pub(in crate::app) fn take_unplaced(images: &mut impl ImageList) -> Vec<InlineImage> {
+    take_placements(images, true, |entry| entry.draws_at_anchor() && entry.scroll_mark == NOWHERE)
+}
+
+/// Move the entries matching `gone` out of `images`. With `keeps_data`, an image that a kitty command can
+/// still name stays as an upload once no placement of it is left.
+fn take_placements(
+    images: &mut impl ImageList,
+    keeps_data: bool,
+    gone: impl FnMut(&InlineImage) -> bool,
+) -> Vec<InlineImage> {
+    let mut removed = take_where(images, gone);
+    if keeps_data && !removed.is_empty() {
+        // One entry of each addressable image left unplaced stays as an upload.
+        let mut held: std::collections::HashSet<u32> =
+            images.view().iter().map(|entry| tag_of(entry).image_id).collect();
+        held.insert(0);
+        let kept = removed.extract_if(.., |entry| held.insert(tag_of(entry).image_id));
+        images.edit().extend(kept.map(into_upload));
     }
     removed
 }

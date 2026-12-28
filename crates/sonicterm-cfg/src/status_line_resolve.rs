@@ -63,14 +63,11 @@ impl StatusLineConfig {
     pub fn resolve(&self) -> Result<ResolvedStatusLine> {
         if !UPDATE_INTERVAL_RANGE_MS.contains(&self.update_interval_ms) {
             // `update_interval_ms` is outside 500..=60000, sampling cadence is unusable.
-            bail!(
-                "status_line.update_interval_ms must be in 500..=60000, got {}",
-                self.update_interval_ms
-            );
+            bail!("status_line.update_interval_ms must be in 500..=60000");
         }
         let Some(font_scale) = StatusFontScale::from_f64(self.font_scale) else {
             // `font_scale` is outside 0.3..=1.0 or not a number, so no strip size follows from it.
-            bail!("status_line.font_scale must be in 0.3..=1.0, got {}", self.font_scale);
+            bail!("status_line.font_scale must be in 0.3..=1.0");
         };
         let [preset_left, preset_center, preset_right] = self.preset.lists();
         let lists = [
@@ -232,17 +229,11 @@ impl StatusLineConfig {
         let interval = self.accessibility.announce_min_interval_ms;
         if !ANNOUNCE_MIN_INTERVAL_RANGE_MS.contains(&interval) {
             // The interval is outside 1000..=60000, so announcements would flood or never repeat.
-            bail!(
-                "status_line.accessibility.announce_min_interval_ms must be in 1000..=60000, got {interval}"
-            );
+            bail!("status_line.accessibility.announce_min_interval_ms must be in 1000..=60000");
         }
         if mem.critical_mib < mem.warn_mib {
             // `critical_mib < warn_mib`, the red level would sit below the amber one.
-            bail!(
-                "status_line.segment.mem.critical_mib ({}) must be >= warn_mib ({})",
-                mem.critical_mib,
-                mem.warn_mib
-            );
+            bail!("status_line.segment.mem.critical_mib must be >= warn_mib");
         }
         Ok(ResolvedStatusLine {
             enabled: self.enabled,

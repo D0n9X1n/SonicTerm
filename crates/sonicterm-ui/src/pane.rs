@@ -73,78 +73,6 @@ impl Rect {
     }
 }
 
-fn coalesce_splitter_rects(mut splitters: Vec<SplitterRect>) -> Vec<SplitterRect> {
-    let eps = 0.01_f32;
-    let mut changed = true;
-    while changed {
-        changed = false;
-        'outer: for first_index in 0..splitters.len() {
-            for second_index in (first_index + 1)..splitters.len() {
-                if let Some(merged) =
-                    merge_splitter(splitters[first_index], splitters[second_index], eps)
-                {
-                    // When: `merge_splitter` returned `Some`, restart the scan because removal shifts indices.
-                    splitters[first_index] = merged;
-                    splitters.remove(second_index);
-                    changed = true;
-                    break 'outer;
-                }
-            }
-        }
-    }
-    splitters
-}
-
-fn merge_splitter(first: SplitterRect, second: SplitterRect, eps: f32) -> Option<SplitterRect> {
-    if first.axis != second.axis {
-        // When: `first.axis` differs from `second.axis`, the seams cross rather than continue one line.
-        return None;
-    }
-
-    match first.axis {
-        SplitAxis::Vertical => {
-            // When: `first.axis` is Vertical, the seams may only join along a shared x and width.
-            if (first.rect.x - second.rect.x).abs() > eps
-                || (first.rect.w - second.rect.w).abs() > eps
-            {
-                // When: `first.rect.x` or `first.rect.w` differs beyond `eps`, the seams sit on separate columns.
-                return None;
-            }
-            let top = first.rect.y.min(second.rect.y);
-            let bottom = (first.rect.y + first.rect.h).max(second.rect.y + second.rect.h);
-            let combined_h = first.rect.h + second.rect.h;
-            if bottom - top - combined_h > eps {
-                // When: the span exceeds `combined_h`, a gap separates the seams, so they are not one run.
-                return None;
-            }
-            Some(SplitterRect {
-                axis: first.axis,
-                rect: Rect::new(first.rect.x, top, first.rect.w, bottom - top),
-            })
-        }
-        SplitAxis::Horizontal => {
-            // When: `first.axis` is Horizontal, the seams may only join along a shared y and height.
-            if (first.rect.y - second.rect.y).abs() > eps
-                || (first.rect.h - second.rect.h).abs() > eps
-            {
-                // When: `first.rect.y` or `first.rect.h` differs beyond `eps`, the seams sit on separate rows.
-                return None;
-            }
-            let left = first.rect.x.min(second.rect.x);
-            let right = (first.rect.x + first.rect.w).max(second.rect.x + second.rect.w);
-            let combined_w = first.rect.w + second.rect.w;
-            if right - left - combined_w > eps {
-                // When: the span exceeds `combined_w`, a gap separates the seams, so they are not one run.
-                return None;
-            }
-            Some(SplitterRect {
-                axis: first.axis,
-                rect: Rect::new(left, first.rect.y, right - left, first.rect.h),
-            })
-        }
-    }
-}
-
 impl PaneTree {
     /// Build a single-pane tree that starts unzoomed.
     pub fn leaf(id: PaneId) -> Self {
@@ -422,23 +350,6 @@ impl PaneTree {
         }
     }
 
-    /// Recursively compute 1px splitter seams between adjacent leaves.
-    ///
-    /// The returned rects are interior seams only: no perimeter edges are
-    /// emitted. Pane rectangles still tile `outer` with no gaps; callers draw
-    /// these seams on top at the shared outer boundary, before applying any
-    /// per-pane cell padding inside each pane.
-    pub fn splitter_rects(&self, outer: Rect, thickness: f32) -> Vec<SplitterRect> {
-        if self.zoomed_pane_id().is_some_and(|id| self.contains_pane(id)) {
-            // When: `zoomed_pane_id` names a leaf here, one pane covers the tab and hides every seam.
-            return Vec::new();
-        }
-
-        let mut out = Vec::new();
-        self.splitter_rects_into(outer, thickness.max(0.0), &mut out);
-        coalesce_splitter_rects(out)
-    }
-
     /// Find the splitter seam under a point, identified for a later drag.
     ///
     /// The returned [`SplitterId`] records the child path taken, so a drag can
@@ -669,42 +580,6 @@ impl PaneTree {
                     }
                 }
             }
-        }
-    }
-
-    fn splitter_rects_into(&self, outer: Rect, thickness: f32, out: &mut Vec<SplitterRect>) {
-        match self {
-            PaneTree::Leaf { .. } => {
-                // When: `self` is a `Leaf`, it has no interior boundary, so it contributes no seam.
-            }
-            PaneTree::Split { axis, ratio, first, second, .. } => match axis {
-                SplitAxis::Vertical => {
-                    let first_width = outer.w * *ratio;
-                    let first_rect = Rect::new(outer.x, outer.y, first_width, outer.h);
-                    let second_rect =
-                        Rect::new(outer.x + first_width, outer.y, outer.w - first_width, outer.h);
-                    let seam_x = outer.x + first_width - thickness * 0.5;
-                    out.push(SplitterRect {
-                        axis: *axis,
-                        rect: Rect::new(seam_x, outer.y, thickness, outer.h),
-                    });
-                    first.splitter_rects_into(first_rect, thickness, out);
-                    second.splitter_rects_into(second_rect, thickness, out);
-                }
-                SplitAxis::Horizontal => {
-                    let first_height = outer.h * *ratio;
-                    let first_rect = Rect::new(outer.x, outer.y, outer.w, first_height);
-                    let second_rect =
-                        Rect::new(outer.x, outer.y + first_height, outer.w, outer.h - first_height);
-                    let seam_y = outer.y + first_height - thickness * 0.5;
-                    out.push(SplitterRect {
-                        axis: *axis,
-                        rect: Rect::new(outer.x, seam_y, outer.w, thickness),
-                    });
-                    first.splitter_rects_into(first_rect, thickness, out);
-                    second.splitter_rects_into(second_rect, thickness, out);
-                }
-            },
         }
     }
 

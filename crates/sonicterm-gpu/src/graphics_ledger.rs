@@ -19,9 +19,8 @@
 //! requests, and GL ignores latency, so on those backends the surface figure is
 //! an estimate and is marked as one.
 //!
-//! Not counted: the legacy `TextPipeline` and `QuadPipeline` instance buffers,
-//! which no renderer builds in production, and the test-only retained-frame
-//! readback buffer, which belongs to the test that copied the frame out.
+//! Not counted: the test-only retained-frame readback buffer, which belongs to
+//! the test that copied the frame out.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

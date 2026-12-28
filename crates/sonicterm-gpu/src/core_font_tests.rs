@@ -7,7 +7,7 @@ use super::*;
 fn body_title_and_footer_stacks_share_configuration_and_native_size_identity() {
     // Contract: chrome roles share font configuration but retain distinct native size identities.
     let core_src = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let helper_start = core_src.find("fn renderer_font_stacks(").expect("stack builder");
+    let helper_start = core_src.find("fn renderer_font_stacks<").expect("stack builder");
     let helper_end = core_src[helper_start..]
         .find("fn software_block_glyph_target_rect(")
         .map(|offset| helper_start + offset)
@@ -34,14 +34,14 @@ fn body_title_and_footer_stacks_share_configuration_and_native_size_identity() {
     assert!(title_metrics.cell_h > body_metrics.cell_h);
     assert!(footer_metrics.cell_h < body_metrics.cell_h);
 
-    let set_font_start = core_src.find("    pub fn set_font(").expect("set_font exists");
+    let set_font_start = core_src.find("    pub fn set_font<").expect("set_font exists");
     let set_font_end = core_src[set_font_start..]
         .find("\n    pub fn set_scale_factor(")
         .map(|offset| set_font_start + offset)
         .expect("set_font has a bounded body");
     let set_font = &core_src[set_font_start..set_font_end];
     assert!(
-        set_font.contains("renderer_font_stacks(family, size, dpi, weight_scale, &self.font_dirs)")
+        set_font.contains("renderer_font_stacks(fonts, size, dpi, weight_scale, &self.font_dirs)")
     );
     // The body stack is installed through the seam that also attaches the fallback waker.
     let install =
@@ -51,7 +51,7 @@ fn body_title_and_footer_stacks_share_configuration_and_native_size_identity() {
         "the body seam installs the new body stack"
     );
     for assignment in [
-        "self.tab_title_font.set_font(family, size, weight_scale, new_stacks.tab_title);",
+        "self.tab_title_font.set_font(fonts.family, size, weight_scale, new_stacks.tab_title);",
         "self.palette_footer_font_stack = new_stacks.palette_footer;",
         "self.status_line_font_stack = new_stacks.status_line;",
     ] {
@@ -161,7 +161,7 @@ fn face_replacement_sites_clear_both_caches() {
         );
         assert!(body.contains("row_glyph_cache.invalidate_all()"), "{signature} beside the rows");
     }
-    let set_font = item_body(&source, "pub fn set_font(");
+    let set_font = item_body(&source, "pub fn set_font<");
     assert!(set_font.contains("self.adopt_font_stacks("), "set_font adopts through the seam");
     assert!(!set_font.contains("clear_runs"), "and does not clear on its own");
     let seam = item_body(&source, "pub fn __test_adopt_body_font_stack(");
@@ -186,4 +186,10 @@ fn a_measured_font_is_handed_to_the_renderer_built_next() {
     let larger = build(26.0).body.expect("a body font").cell_metrics_raster_px().expect("metrics");
     assert!(larger.cell_h as f32 > cell_h, "another size is loaded, not borrowed");
     assert!(MEASURED.take().is_none(), "and the measured font is let go");
+    measure();
+    let features = ["-calt".to_string()];
+    let listed = FontChoice { features: &features, ..FontChoice::from("Roboto") };
+    let wanted = body_identity(listed, 13.0, 144, 1.0, &directories);
+    let (measured, _) = MEASURED.take().expect("a measured font");
+    assert!(measured != wanted, "a font without the user's features is another font");
 }

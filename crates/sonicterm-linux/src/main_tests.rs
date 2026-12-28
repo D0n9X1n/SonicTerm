@@ -350,3 +350,24 @@ fn bundled_font_directory_holds_only_the_symbols_font_and_its_license() {
 fn config_and_font_stack_share_the_default_family() {
     assert_eq!(sonicterm_cfg::config::DEFAULT_FONT_FAMILY, sonicterm_engine::DEFAULT_FONT_FAMILY);
 }
+
+/// The default theme and keymap load from the packaged assets, and a name that no asset has is reported.
+#[cfg(target_os = "linux")]
+#[test]
+fn default_assets_load_without_an_error() {
+    let config = linux_default_config();
+    assert!(load_theme(config.theme.startup_name()).1.is_none());
+    assert!(load_keymap(&config.keymap).1.is_none());
+    assert!(load_theme("no-such-theme").1.is_some());
+    assert!(load_keymap("no-such-keymap").1.is_some());
+}
+
+/// The launcher entry belongs to the whole app, and stopping it before any progress was reported starts nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_launcher_entry_without_progress_stops_at_once() {
+    use sonicterm_app::taskbar_progress::TaskbarProgressBackend;
+    let mut entry = launcher_progress::LauncherEntry::default();
+    assert!(!entry.per_window());
+    entry.shutdown();
+}

@@ -133,7 +133,7 @@ const IMAGE_PROBE_REPLIES: [(&str, &str, &[u8]); 3] = [
     (
         "kitty-graphics-query-then-da1",
         "\x1b_Gi=32,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c",
-        b"\x1b_Gi=32;OK\x1b\\\x1b[?62;c",
+        b"\x1b_Gi=32;OK\x1b\\\x1b[?62;4c",
     ),
 ];
 

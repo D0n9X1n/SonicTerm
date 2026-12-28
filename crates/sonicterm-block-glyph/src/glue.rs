@@ -220,29 +220,6 @@ impl Bitmap {
     pub fn height(&self) -> u32 {
         self.height
     }
-
-    /// Debug-print the pixel buffer at info level. Inherent on the
-    /// concrete type to match wezterm's `impl Image { pub fn log_bits }`
-    /// — customglyph's `buffer.log_bits()` call site at upstream
-    /// `customglyph.rs:6000` resolves here.
-    pub fn log_bits(&self) {
-        log::info!("Bitmap pixels:");
-        let row_stride = (self.width as usize) * 4;
-        for pixel_y in 0..self.height as usize {
-            let mut line = String::new();
-            for pixel_x in 0..self.width as usize {
-                let off = pixel_y * row_stride + pixel_x * 4;
-                line.push_str(&format!(
-                    "{:02x}{:02x}{:02x}{:02x} ",
-                    self.bgra[off],
-                    self.bgra[off + 1],
-                    self.bgra[off + 2],
-                    self.bgra[off + 3]
-                ));
-            }
-            log::info!("{}", line);
-        }
-    }
 }
 
 impl BitmapImage for Bitmap {
@@ -291,10 +268,8 @@ impl BlockRasterTile {
 /// `RenderMetrics`-shaped record customglyph reads. Structurally
 /// identical to the subset of WezTerm render metrics customglyph reads.
 ///
-/// Customglyph reads only `cell_size`, `underline_height`, and
-/// (under the `PolyWithCustomMetrics` arm of `block_sprite`)
-/// constructs a `RenderMetrics` struct literal naming all six fields,
-/// so all six are present here as well.
+/// Customglyph reads only `cell_size` and `underline_height`; the other
+/// fields keep upstream's shape.
 #[derive(Copy, Clone, Debug)]
 pub struct BlockCellMetrics {
     pub descender: PixelLength,

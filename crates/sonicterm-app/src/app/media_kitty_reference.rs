@@ -137,8 +137,8 @@ fn delete(images: &mut Vec<InlineImage>, command: &KittyCommand) -> Vec<InlineIm
             newest_id(images, command.image_number),
             command.delete == Some(KittyDelete::ByNumberFree),
         ),
-        Some(KittyDelete::Unsupported) | None => {
-            // When: delete names another selector, this subset ignores it rather than guessing at visibility.
+        Some(KittyDelete::Visible | KittyDelete::VisibleFree | KittyDelete::Unsupported) | None => {
+            // When: delete names the visible placements, the parser raised it as an erase; others are ignored.
             return Vec::new();
         }
     };

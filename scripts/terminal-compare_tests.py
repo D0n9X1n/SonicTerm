@@ -9,6 +9,7 @@ import copy
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -40,10 +41,11 @@ posix_only = unittest.skipIf(os.name == "nt", "a pseudo-terminal needs a POSIX h
 def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
     """A valid record of `terminal` that read every case at `speed_mib_s`."""
     cases = {}
-    for case in compare.CASES:
+    for case in compare.workload.CASES:
         size, digest = compare.payload_facts(case, 1)
+        elapsed_ns = int(size / 1048576 * 1e9 / speed_mib_s)
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
-                       "elapsed_ns": int(size / 1048576 * 1e9 / speed_mib_s)}
+                       "writes_ns": [elapsed_ns] * compare.workload.WRITES}
     return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
             "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}
@@ -65,19 +67,7 @@ def fake_app(folder, executable="fake", version="v1.2.3"):
     return app
 
 
-class WorkloadTests(unittest.TestCase):
-    def test_every_case_sends_repeatable_valid_text_of_its_own(self):
-        """Terminals are comparable only on the same bytes, and each case has to stress something else."""
-        payloads = {case: compare.workload(case, 1 << 20) for case in compare.CASES}
-        self.assertEqual(len(set(payloads.values())), len(compare.CASES))
-        for case, payload in payloads.items():
-            self.assertEqual(payload, compare.workload(case, 1 << 20), case)
-            self.assertGreaterEqual(len(payload), 1 << 20, case)
-            payload.decode("utf-8")
-            self.assertNotIn(compare.QUERY, payload, "only the end of a case may ask for a reply")
-        self.assertTrue(payloads["plain"].isascii())
-        self.assertFalse(payloads["unicode"].isascii())
-
+class PercentileTests(unittest.TestCase):
     def test_percentile_is_a_measured_value(self):
         self.assertEqual(compare.percentile(range(1, 101), 50), 50)
         self.assertEqual(compare.percentile(range(1, 101), 99), 99)
@@ -123,7 +113,9 @@ class ProbeTests(unittest.TestCase):
                                         time.sleep(0.05)
                                 Path(f"{marker}.seen").touch()
                     with contextlib.suppress(BlockingIOError, OSError):
-                        pending += os.read(terminal, 1 << 20)
+                        # A read returns little at a time, and looking for markers after each would take most of the test.
+                        for _ in range(256):
+                            pending += os.read(terminal, 1 << 20)
                     asked = list(query.finditer(pending))
                     for match in asked:
                         count += 1
@@ -149,6 +141,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(result["replies_ns"]), 100)
         for case, entry in result["cases"].items():
             self.assertEqual((entry["bytes"], entry["sha256"]), compare.payload_facts(case, 1), case)
+            self.assertEqual(len(entry["writes_ns"]), compare.workload.WRITES, case)
 
     def test_a_window_resized_after_the_start_is_not_measured(self):
         """The record would claim a grid the run did not keep, even when the window was put back."""
@@ -172,6 +165,44 @@ class ProbeTests(unittest.TestCase):
     def test_a_stage_the_launcher_did_not_sample_ends_the_run(self):
         """Going on would charge the stage with CPU time read after it."""
         self.assertIn("idle-start", self.drive(acknowledge=False)["error"])
+
+
+class MeasureTests(unittest.TestCase):
+    def test_each_case_starts_in_its_modes_and_leaves_none_behind(self):
+        """The next case, and the memory read at the end, would otherwise meet margins or another screen."""
+        writes, asked = [], []
+
+        class Answering:
+            """A console whose terminal answers each cursor query with the cell it asks about."""
+            def write(self, data):
+                writes.append(bytes(data))
+                asked[:] = re.findall(rb"\x1b\[(\d+);(\d+)H\x1b\[6n\Z", data[-32:])
+
+            def read(self, _left_s):
+                return b"\x1b[%s;%sR" % asked[0]
+
+            def size(self):
+                return compare.COLS, compare.ROWS
+
+            def resized(self):
+                return False
+
+            drop_input = watch_resizes = request_grid = lambda self: None
+
+        args = types.SimpleNamespace(out="unused", settle_s=0, samples=0, idle_s=0, block=7, mib=1)
+        with mock.patch.object(compare, "mark"), mock.patch.object(compare.time, "sleep"):
+            cases = compare.measure(args, Answering())["cases"]
+        self.assertEqual(list(cases), [*compare.workload.CASES[7:], *compare.workload.CASES[:7]])
+        stage = 3 + 2 * compare.workload.WRITES
+        rest = writes[-stage * len(cases):]
+        for number, case in enumerate(cases):
+            enter, warm_up, *turns, leave = rest[stage * number:stage * (number + 1)]
+            homes, outputs = turns[::2], turns[1::2]
+            self.assertEqual((enter, leave), (compare.workload.enter(case), compare.workload.leave(case)))
+            self.assertEqual(homes, [b"\x1b[H"] * compare.workload.WRITES)
+            output = compare.workload.payload(case, compare.workload.size_bytes(case, 1))
+            self.assertTrue(all(sent.startswith(output) and sent.endswith(compare.QUERY) for sent in outputs), case)
+            self.assertLessEqual(len(warm_up), len(outputs[0]))
 
 
 class LaunchTests(unittest.TestCase):
@@ -309,7 +340,7 @@ class RecordTests(unittest.TestCase):
     def test_cpu_time_needs_ordered_samples_at_both_ends(self):
         """A lost or late mark would otherwise count another stage's CPU time."""
         sample = record()
-        keys = [f"{case}-{edge}" for case in (*compare.CASES, "idle") for edge in ("start", "end")]
+        keys = [f"{case}-{edge}" for case in (*compare.workload.CASES, "idle") for edge in ("start", "end")]
         stages = {key: {"cpu_s": index * 0.5, "at_s": index * 2.0} for index, key in enumerate(keys)}
         compare.add_cpu(sample, stages)
         self.assertEqual({case["cpu_s"] for case in sample["cases"].values()}, {0.5})
@@ -328,7 +359,8 @@ class RecordTests(unittest.TestCase):
             "replies": lambda entry: entry.update(replies_ns=[1] * 99),
             "hash": lambda entry: entry["cases"]["color"].update(sha256="0" * 64),
             "case": lambda entry: entry["cases"].pop("screen"),
-            "time": lambda entry: entry["cases"]["plain"].update(elapsed_ns=0),
+            "time": lambda entry: entry["cases"]["plain"].update(writes_ns=[0] * compare.workload.WRITES),
+            "a write missing": lambda entry: entry["cases"]["plain"]["writes_ns"].pop(),
             "cpu": lambda entry: entry["cases"]["plain"].update(cpu_s=-0.2),
             "nan": lambda entry: entry.update(startup_ms=float("nan")),
             "peak below end": lambda entry: entry.update(peak_footprint_bytes=1),
@@ -360,10 +392,40 @@ class RecordTests(unittest.TestCase):
                 data = json.loads(out.read_text())
                 self.assertEqual([len(data["records"]), len(data["problems"])], [2, 2])
                 self.assertEqual(data["left_out"], {"Ghostty": "not here"})
-                compare.check_document(data)
+                compare.table().check_document(data)
                 args.app.append("kitty=/three")
                 with self.assertRaises(compare.Failed):
                     compare.run(args)
+
+    def measured(self, slower, blocks=5, terminals=("SonicTerm", compare.PREVIOUS, "kitty")):
+        """The file of a run in which SonicTerm's output takes twice as long in the blocks `slower`."""
+        def run_one(name, _app, block, _args):
+            return record(name, block, 50 if name == "SonicTerm" and block in slower else 100)
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder, "out.json")
+            args = argparse.Namespace(app=[f"{name}=/one" for name in terminals], blocks=blocks, samples=100, mib=1, out=out,
+                                      pause_s=0, wezterm_front_end=None, left_out=[])
+            with mock.patch.object(compare, "run_one", side_effect=run_one), \
+                    mock.patch.object(compare, "machine", return_value="chip"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                compare.run(args)
+            return json.loads(out.read_text())
+
+    def test_only_a_suspected_loss_adds_five_rounds_of_both_builds(self):
+        """An ordinary comparison stays at five, and the other terminals have no part in this question."""
+        data = self.measured(slower=range(5))
+        added = [(entry["terminal"], entry["block"]) for entry in data["records"][15:]]
+        self.assertEqual(sorted(added), sorted((name, block) for name in ("SonicTerm", compare.PREVIOUS) for block in range(5, 10)))
+        self.assertEqual(data["added_blocks"], 5)
+        self.assertIn("Output speed, plain (MiB/s)", data["suspected"])
+        compare.table().check_document(data)
+        with self.assertRaises(compare.Failed):
+            compare.table().check_document({**data, "records": data["records"][:-1]})
+        for ordinary in (self.measured(slower=range(3)), self.measured(slower=range(4), blocks=4),
+                         self.measured(slower=range(10), blocks=10), self.measured(range(5), terminals=("SonicTerm", "kitty"))):
+            self.assertEqual((ordinary["added_blocks"], ordinary["suspected"]), (0, []))
+            self.assertEqual(len(ordinary["records"]), len(ordinary["terminals"]) * ordinary["blocks"])
 
     def test_empty_or_endless_settings_are_refused(self):
         for text in ("0", "-1", "nan", "inf"):
@@ -382,7 +444,7 @@ class ReportTests(unittest.TestCase):
             output = io.StringIO()
             try:
                 with contextlib.redirect_stdout(output):
-                    compare.report(types.SimpleNamespace(file=path, require_lead=require_lead))
+                    compare.table().report(types.SimpleNamespace(file=path, require_lead=require_lead))
             except compare.Failed as error:
                 return output.getvalue(), str(error)
             return output.getvalue(), None
@@ -395,6 +457,8 @@ class ReportTests(unittest.TestCase):
         row = next(line for line in table.splitlines() if line.startswith("| Output speed, plain"))
         self.assertIn("| 100 (100–100) | **200** (200–200) |", row)
         self.assertIn("Valid runs out of 2: SonicTerm 2, kitty 1. Failed runs: 1.", table)
+        self.assertIn("1 MiB per output case and half of that for fullscreen, region, controls, combining, strings, "
+                      "images, each sent 3 times in a row.", table)
         self.assertIn("kitty, block 1: the grid is 80x24", table)
 
     def plain_row(self, table):
@@ -467,21 +531,26 @@ class ReportTests(unittest.TestCase):
         with mock.patch.multiple(rules, **small):
             return self.report(data, require_lead="v1.6.4")
 
-    def against_previous(self, worse_blocks=10, **changes):
-        """A comparison SonicTerm leads, in whose first `worse_blocks` rounds its record gets `changes`."""
-        records = [record(name, block, speed) for block in range(10)
-                   for name, speed in (("SonicTerm", 100), (compare.PREVIOUS, 100), ("kitty", 10))]
+    def against_previous(self, worse_blocks=5, worse_later=5, **changes):
+        """A comparison SonicTerm leads, in whose first `worse_blocks` rounds its record gets `changes`. Five more
+        rounds of both builds follow, `worse_later` of them with the changes too, or none if that is None."""
+        speeds = {"SonicTerm": 100, compare.PREVIOUS: 100, "kitty": 10}
+        later = 0 if worse_later is None else 5
+        records = [record(name, block, speed) for block in range(5 + later)
+                   for name, speed in speeds.items() if block < 5 or name != "kitty"]
         for entry in records:
             entry["startup_ms"] = 900.0 if entry["terminal"] == "kitty" else entry["startup_ms"]
-            if entry["terminal"] == "SonicTerm" and entry["block"] < worse_blocks:
+            if entry["terminal"] == "SonicTerm" and (
+                    entry["block"] < worse_blocks if entry["block"] < 5 else entry["block"] < 5 + worse_later):
                 entry |= {key: change(entry[key]) for key, change in changes.items()}
         names = ("SonicTerm", compare.PREVIOUS, "kitty")
-        return self.small_lead(document(records, terminals=names, blocks=10))
+        return self.small_lead({**document(records, terminals=names, blocks=5), "added_blocks": later,
+                                "suspected": ["a row"] if later else []})
 
     def test_a_row_that_got_clearly_worse_stops_a_release_that_still_leads(self):
         """Each change costs at most the row it is in, so counting best rows alone would publish all of them."""
         def slower_output(cases):
-            return {case: {**entry, "elapsed_ns": entry["elapsed_ns"] * 2} for case, entry in cases.items()}
+            return {case: {**entry, "writes_ns": [value * 2 for value in entry["writes_ns"]]} for case, entry in cases.items()}
 
         for row, changes in (
             ("Start to program running (ms)", {"startup_ms": lambda value: value * 1.5}),
@@ -491,30 +560,53 @@ class ReportTests(unittest.TestCase):
         ):
             with self.subTest(row):
                 table, error = self.against_previous(**changes)
-                self.assertIn("**which stops the release**", table)
+                self.assertIn("which **stops the release**", table)
                 self.assertRegex(error, r"^clearly worse than the previous release: .*" + re.escape(row))
                 # A slow machine can explain some rounds, so they are reported and decide nothing.
-                table, error = self.against_previous(worse_blocks=7, **changes)
-                self.assertIsNone(error)
-                self.assertIn(f"- {row}: ", table)
-                self.assertIn("so in 7 of 10 blocks, which can be chance", table)
-                self.assertIn(f"| {row} | ", table)
+                for later, counted in (None, "3 of 5"), (4, "7 of 10"):
+                    table, error = self.against_previous(3, later, **changes)
+                    self.assertIsNone(error)
+                    self.assertIn(f"- {row}: ", table)
+                    self.assertIn(f"so in {counted} blocks, which can be chance", table)
+                    self.assertIn(f"| {row} | ", table)
 
-    def test_a_loss_of_twice_the_limit_needs_one_round_less(self):
-        """Two good rounds may not carry a release whose output takes twice as long in all others."""
-        for factor, stopped in (2, True), (1.15, False):
-            def slower(cases):
-                return {case: {**entry, "elapsed_ns": int(entry["elapsed_ns"] * factor)} for case, entry in cases.items()}
+    def slower(self, factor):
+        """A change that makes every output take `factor` times as long."""
+        return {"cases": lambda cases: {case: {**entry, "writes_ns": [value * factor for value in entry["writes_ns"]]}
+                                        for case, entry in cases.items()}}
 
-            table, error = self.against_previous(worse_blocks=8, cases=slower)
-            self.assertEqual("clearly worse" in (error or ""), stopped, table)
-            self.assertIn("| Output speed, color (MiB/s) | " + ("-50.0%" if stopped else "-13.0%") + " | 8 of 10 blocks |", table)
+    def test_ten_rounds_decide_and_spare_a_round_or_two(self):
+        """Five rounds alone would refuse builds that did not change: chance fills five rounds far more often than ten."""
+        for factor, worse_later, stopped in ((2, 5, True), (2, 3, True), (2, 2, False), (1.15, 4, True), (1.15, 3, False)):
+            with self.subTest(factor=factor, worse_later=worse_later):
+                table, error = self.against_previous(5, worse_later, **self.slower(factor))
+                self.assertEqual("clearly worse" in (error or ""), stopped, table)
+                self.assertIn(f"| {5 + worse_later} of 10 blocks |", table)
+
+    def test_a_loss_that_five_rounds_suspect_stays_open_until_five_more_ran(self):
+        """A file without them must neither pass nor be called a loss."""
+        for factor, worse_blocks, suspected in ((2, 5, True), (2, 4, True), (2, 3, False), (1.15, 5, True), (1.15, 4, False)):
+            with self.subTest(factor=factor, worse_blocks=worse_blocks):
+                table, error = self.against_previous(worse_blocks, None, **self.slower(factor))
+                self.assertEqual("needs 5 more rounds of both builds" in (error or ""), suspected, table)
+                self.assertNotIn("clearly worse", error or "")
+                self.assertEqual("which five more rounds must decide" in table, suspected, table)
+
+    def test_the_added_rounds_are_reported_and_change_nothing_else(self):
+        """The other terminals did not run in them, so the table and the lead rest on the first five alone."""
+        table, error = self.against_previous(5, 0, **self.slower(2))
+        self.assertIsNone(error)
+        self.assertIn("\nFive rounds suspected a loss since the previous release in a row, so 5 more rounds of only SonicTerm "
+                      "and SonicTerm previous followed. All 10 decide about losses; the table above has the first 5.\n", table)
+        self.assertIn("| **50** (50–50) | 100 (100–100) | 10 (10–10) |", self.plain_row(table))
+        self.assertIn("Valid runs out of 5: SonicTerm 5, SonicTerm previous 5, kitty 5. Failed runs: 0.", table)
+        self.assertNotIn("more rounds", self.against_previous(0, None)[0])
 
     def test_a_small_loss_or_any_gain_does_not_stop_a_release(self):
         """Two builds of the same code differ by a few percent, and an idle one by a share of nearly nothing."""
         for changes in ({}, {"startup_ms": lambda value: value * 1.2}, {"startup_ms": lambda value: value / 9},
                         {"idle_cpu_percent": lambda value: value + 0.2}):
-            table, error = self.against_previous(**changes)
+            table, error = self.against_previous(worse_later=None, **changes)
             self.assertIsNone(error)
             self.assertIn("by more than the limit: no row.", table)
 
@@ -525,7 +617,7 @@ class ReportTests(unittest.TestCase):
         table, error = self.small_lead(data)
         self.assertIsNone(error)
         self.assertIn("| **100** (100–100) | 105 (105–105) | 50 (50–50) |", self.plain_row(table))
-        self.assertIn("Best rows out of 12: SonicTerm 12, kitty 7.", table)
+        self.assertIn("Best rows out of 18: SonicTerm 18, kitty 7.", table)
 
     def test_the_newest_published_release_must_be_the_pinned_one(self):
         """An older pin would hide a loss made in between, and both systems need the same one."""
@@ -559,12 +651,14 @@ class ReportTests(unittest.TestCase):
             return {**data, "records": [entry for entry in data["records"] if entry not in lost], "problems": problems}
 
         with mock.patch.object(self, "small_lead", side_effect=lambda data: data):
-            worse = self.against_previous(worse_blocks=9, peak_footprint_bytes=lambda value: value * 2)
-            same = self.against_previous()
-        self.assertIn("clearly worse", self.small_lead(changed(worse, {0, 3, 4, 5}, "kitty"))[1])
-        self.assertIsNone(self.small_lead(changed(same, {0, 3, 4, 5}, "kitty"))[1])
+            worse = self.against_previous(peak_footprint_bytes=lambda value: value * 2)
+            same = self.against_previous(worse_later=None)
+        self.assertIn("clearly worse", self.small_lead(changed(worse, {0, 3}, "kitty"))[1])
+        self.assertIsNone(self.small_lead(changed(same, {0, 3}, "kitty"))[1])
         self.assertIsNone(self.small_lead(changed(same, {0}, compare.PREVIOUS))[1])
         self.assertIn("too few blocks have both builds", self.small_lead(changed(same, {0, 1}, compare.PREVIOUS))[1])
+        self.assertIn("clearly worse", self.small_lead(changed(worse, {7}, compare.PREVIOUS))[1])
+        self.assertIn("too few blocks have both builds", self.small_lead(changed(worse, {7, 8}, compare.PREVIOUS))[1])
 
     def test_a_row_may_be_worse_by_exactly_its_limit(self):
         """Rounding must not turn the largest loss that is allowed into a refusal, in either direction."""
@@ -579,20 +673,25 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(rules.beyond("Idle CPU (%)", True, 0.25, 0.0))
         self.assertTrue(rules.beyond("Idle CPU (%)", True, 0.26, 0.0))
 
-    def test_no_terminal_always_runs_right_after_another(self):
-        """What one app leaves behind, such as a warm machine, must not always meet the same one."""
-        names = list("abcde")
-        orders = [compare.order_of(names, block) for block in range(10)]
-        self.assertTrue(all(sorted(order) == names for order in orders))
-        self.assertEqual([order[0] for order in orders[:5]], names)
-        for first, second in zip(names, names[1:]):
-            self.assertEqual(sum(order.index(first) < order.index(second) for order in orders), 5)
+    def test_every_two_terminals_are_neighbours_equally_often(self):
+        """What one app leaves behind, such as a warm machine, must not always meet the same one. A release has
+        as many rounds as terminals, so this holds after that many."""
+        for count in (2, 3, 4, 5):
+            names = list("abcde"[:count])
+            orders = [compare.order_of(names, block) for block in range(2 * count)]
+            self.assertEqual([order[0] for order in orders[:count]], names)
+            for place in range(count):
+                self.assertEqual(sorted(order[place] for order in orders[:count]), names, "each has each place once")
+            follows = [[pair for order in part for pair in zip(order, order[1:])] for part in (orders[:count], orders)]
+            for first, second in itertools.combinations(names, 2):
+                self.assertEqual(sum(set(pair) == {first, second} for pair in follows[0]), 2, (first, second))
+                self.assertEqual(follows[1].count((first, second)), follows[1].count((second, first)))
 
     def test_a_lead_needs_every_terminal_and_block_of_a_release(self):
         """A rival that is not in the file at all looks beaten: here the missing one is best in every row."""
         builds = {compare.PREVIOUS: rules.pinned_previous("macOS").removeprefix("v")}
         for system, names in rules.LEAD_TERMINALS.items():
-            def comparison(taking_part, blocks=10):
+            def comparison(taking_part, blocks=5):
                 records = [record(name, block, {"SonicTerm": 100, compare.PREVIOUS: 100, names[-1]: 200}.get(name, 50),
                                   builds.get(name, "1.6.4"))
                            for name in taking_part for block in range(blocks)]
@@ -604,16 +703,16 @@ class ReportTests(unittest.TestCase):
                 self.assertIn(f"needs {names[-1]} in", self.report(comparison(names[:-1]), require_lead="v1.6.4")[1])
                 with mock.patch.dict(rules.LEAD_TERMINALS, {system: names[:-1]}):
                     self.assertIsNone(self.report(comparison(names[:-1]), require_lead="v1.6.4")[1])
-                    table, error = self.report(comparison(names[:-1], blocks=9), require_lead="v1.6.4")
+                    table, error = self.report(comparison(names[:-1], blocks=4), require_lead="v1.6.4")
                 self.assertIn("too few", error)
                 # Someone who tries a short comparison still sees the counts.
-                self.assertIn("Best rows out of 12: SonicTerm 12", table)
+                self.assertIn("Best rows out of 18: SonicTerm 18", table)
 
     def test_a_lead_in_most_rows_passes_and_still_names_the_lost_ones(self):
-        """The two reply rows are lost, five output rows are won and the other five are shared."""
+        """The two reply rows are lost, eleven output rows are won and the other five are shared."""
         table, error = self.lead(record("kitty", speed_mib_s=50), replies_ns=[200_000] * 100)
         self.assertIsNone(error)
-        self.assertIn("\nBest rows out of 12: SonicTerm 10, kitty 7.\n", table)
+        self.assertIn("\nBest rows out of 18: SonicTerm 16, kitty 7.\n", table)
         self.assertIn("- Idle query reply, p50 (ms): SonicTerm 0.2, kitty 0.1\n", table)
         self.assertEqual(table.count("\n- "), 2, table)
         self.assertIn("**SonicTerm leads, and no row is clearly worse", table)
@@ -623,14 +722,14 @@ class ReportTests(unittest.TestCase):
         slower_start = {"startup_ms": 300.0}
         faster_idle = {"idle_cpu_percent": 0.05}
         for name, other, changes, counts in (
-            ("every row shared", record("kitty"), {}, "SonicTerm 12, kitty 12"),
-            ("one row each", {**record("kitty"), **faster_idle}, {"startup_ms": 100.0}, "SonicTerm 11, kitty 11"),
-            ("behind", record("kitty"), slower_start, "SonicTerm 11, kitty 12"),
+            ("every row shared", record("kitty"), {}, "SonicTerm 18, kitty 18"),
+            ("one row each", {**record("kitty"), **faster_idle}, {"startup_ms": 100.0}, "SonicTerm 17, kitty 17"),
+            ("behind", record("kitty"), slower_start, "SonicTerm 17, kitty 18"),
         ):
             with self.subTest(name):
                 table, error = self.lead(other, **changes)
                 self.assertIn("does not lead", error)
-                self.assertIn(f"Best rows out of 12: {counts}.", table)
+                self.assertIn(f"Best rows out of 18: {counts}.", table)
                 self.assertIn("| Output speed, plain (MiB/s) |", table)
                 self.assertIn("**SonicTerm does not lead:** it must be best in more rows than kitty.", table)
 
@@ -638,7 +737,7 @@ class ReportTests(unittest.TestCase):
         """Being ahead of one terminal is not enough when another one is ahead of SonicTerm."""
         table, error = self.lead(record("kitty", speed_mib_s=50), record("Ghostty", speed_mib_s=200))
         self.assertIn("does not lead", error)
-        self.assertIn("Best rows out of 12: SonicTerm 7, kitty 7, Ghostty 12.", table)
+        self.assertIn("Best rows out of 18: SonicTerm 7, kitty 7, Ghostty 18.", table)
         self.assertIn("**SonicTerm does not lead:** it must be best in more rows than kitty and Ghostty.", table)
         self.assertIn("- Output speed, plain (MiB/s): SonicTerm 100, Ghostty 200\n", table)
 

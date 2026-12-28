@@ -67,7 +67,7 @@ fn measured_cell(
 ) -> Option<(f32, f32)> {
     let font = &config.font;
     let (cell_w, cell_h) = sonicterm_gpu::core::measure_font_cell(
-        &font.family,
+        crate::app::live_font::font_choice(font),
         font.size,
         scale as f32,
         font.effective_weight_scale(),

@@ -41,3 +41,19 @@ fn a_font_or_scale_change_changes_the_stored_tab_width() {
         "a larger scale kept the width: {larger_font} -> {larger_scale}"
     );
 }
+
+/// Fallback fonts and features are not in the width key, so a new stack at the same family and size
+/// still makes the next measurement shape every title again.
+#[test]
+fn a_new_stack_at_the_same_size_measures_titles_again() {
+    let _lock = font_fixture_lock();
+    let mut tabs = TabBar::new();
+    tabs.push(Tab::new("cargo build"));
+    let now = Instant::now();
+    let stack = || Some(crate::lib_tests::tracked_font_stack(15.0));
+    let mut font = TabTitleFont::new("Rec Mono St.Helens", 14.0, 1.0, 1.0, stack());
+    assert_eq!(font.measure(&mut tabs, false, false, now).measured, 1);
+    assert_eq!(font.measure(&mut tabs, false, false, now).measured, 0);
+    font.set_font("Rec Mono St.Helens", 14.0, 1.0, stack());
+    assert_eq!(font.measure(&mut tabs, false, false, now).measured, 1);
+}

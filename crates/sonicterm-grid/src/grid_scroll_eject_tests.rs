@@ -67,9 +67,10 @@ fn cold_history_eject_preserves_rich_runs_and_borrowed_metadata() {
     assert_eq!(runs.iter().map(|run| run.count).collect::<Vec<_>>(), [23, 1, 16, 40]);
     let view = grid.freeze_view(Some(1));
     assert!(std::ptr::eq(view.row_at_abs(1).unwrap(), grid.row_at_abs(1).unwrap()));
+    // Narrower and wider again, the row holds the same cells, and the view keeps its own.
     grid.resize(23, 1);
     grid.resize(80, 1);
-    assert!(grid.scrollback_row(1).unwrap().get_range(23, 80).all(|cell| *cell == Cell::default()));
+    assert_eq!(grid.scrollback_row(1), Some(&original));
     grid.clear_scrollback();
     assert_eq!(view.row_at_abs(1), Some(&original));
     assert_eq!(view.row_content_seq_at_abs(1), Some(stamp));
@@ -231,7 +232,7 @@ fn cold_history_eject_requires_a_safe_profitable_fill() {
     }
 }
 
-/// A two-column glyph beside a repeated prefix must read and clip like the flat row, packed or as
+/// A two-column glyph beside a repeated prefix must read and resize like the flat row, packed or as
 /// runs. Ordinary text and a fifth run remain trimmed even when a colored prefix has long repeats.
 #[test]
 fn cold_history_eject_keeps_text_and_wide_boundaries() {
@@ -255,7 +256,7 @@ fn cold_history_eject_keeps_text_and_wide_boundaries() {
         assert!(row[32].flags.contains(CellFlags::WIDE));
         assert!(row[33].flags.contains(CellFlags::WIDE_CONT));
         let clustered = row.is_clustered();
-        for width in [33, 80] {
+        for width in [34, 80] {
             expected.resize(usize::from(width), Cell::default());
             grid.resize(width, 1);
             assert_eq!(grid.scrollback_row(0), Some(&expected));

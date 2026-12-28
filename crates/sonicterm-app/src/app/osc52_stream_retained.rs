@@ -4,7 +4,7 @@
 //! has processed SelectionClear and released the bytes.
 
 use super::super::clipboard_worker::TargetOutcome;
-use super::ClipLease;
+use super::{ClipLease, ClipTargets};
 
 /// One selection's share of a write's lease: the native copy that selection may now hold.
 #[derive(Debug)]
@@ -57,10 +57,11 @@ impl RetainedCopies {
         settle(&mut self.primary, shares.primary);
     }
 
-    /// A user copy replaced the clipboard selection, so its retained copy is gone; PRIMARY keeps
-    /// its own.
-    pub(in crate::app) fn release_clipboard(&mut self) {
-        self.clipboard = None;
+    /// A user copy replaced `targets`, so their retained copies are gone; the other selection
+    /// keeps its own.
+    pub(in crate::app) fn release(&mut self, targets: ClipTargets) {
+        self.clipboard.take_if(|_| targets.clipboard);
+        self.primary.take_if(|_| targets.primary);
     }
 
     /// Bytes the retained leases hold.

@@ -192,6 +192,8 @@ pub struct WindowState {
     pub(crate) ime_discarded_at: Option<std::time::Instant>,
     /// The alerts segment's settings while this window's strip lists `alerts`; `None` marks nothing.
     pub(crate) alert_settings: Option<sonicterm_cfg::status_line::AlertsSettings>,
+    /// A ring asked the system for attention for this window, which has had no focus since.
+    pub(crate) attention_asked: bool,
     /// The last hover detection, reused while its key and the rows it read are unchanged.
     pub(in crate::app) hover_detection: path_target::HoverDetectionCache,
     pub notification: Option<NotificationBubble>,
@@ -458,13 +460,8 @@ impl WindowState {
                         })
                     });
                 if let Some((outer, cell_width_px, cell_height_px, inset)) = metrics {
-                    resize_panes_to_rects(
-                        &self.panes,
-                        &tab.tree.layout(outer),
-                        cell_width_px,
-                        cell_height_px,
-                        inset,
-                    );
+                    let rects = tab.tree.layout(outer);
+                    resize_panes_to_rects(self, &rects, cell_width_px, cell_height_px, inset);
                 }
             }
         }

@@ -56,16 +56,21 @@ macOS 的应用修饰键是 `Cmd`。Windows 和 Linux 使用 `Alt`，这样大�
 | 切换全屏 | `Cmd+Shift+F`、`Cmd+Enter` | `Alt+Shift+F`、`Alt+Enter`、`F11` | `Alt+Shift+F`、`Alt+Enter`、`F11` |
 | 搜索 | `Cmd+F` | `Alt+F` | `Alt+F` |
 | 命令面板 | `Cmd+Shift+P` | `Alt+Shift+P` | `Alt+Shift+P` |
-| 快速选择 URL | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
+| 快速选择 | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
 | 滚动一行 | `Cmd+Up`、`Cmd+Down` | `Alt+Up`、`Alt+Down` | `Alt+Up`、`Alt+Down` |
 | 滚动一页 | `Cmd+PageUp`、`Cmd+PageDown` | `Alt+PageUp`、`Alt+PageDown` | `Alt+PageUp`、`Alt+PageDown` |
 | 滚动到顶部或底部 | `Cmd+Home`、`Cmd+End` | `Alt+Home`、`Alt+End` | `Alt+Home`、`Alt+End` |
+| 清除回滚历史 | `Cmd+K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
 | 重载配置 | `Cmd+R`、`Cmd+Shift+R` | `Alt+R`、`Alt+Shift+R` | `Alt+R`、`Alt+Shift+R` |
 | 用键盘退出 | 5 秒内按两次 `Cmd+Q` | — | — |
 
 macOS 中，第一次按 `Cmd+Q` 会显示 **Press ⌘Q one more time to quit**。
 按键自动重复不会确认退出。提示会在 5 秒后失效。原生菜单中的
-**Quit SonicTerm** 会立即退出。
+**Quit SonicTerm** 不需要第二次按键。仍有程序在运行时，两者都会改为在一个页面上询问，
+该页面代替第二次按键；见[用法](Usage-zh-CN)。
+
+已有的 keymap 文件保留它自己的绑定，因此清除回滚历史等新的默认快捷键，只有在你添加绑定后才会生效。
+命令面板始终列出该操作。
 
 Windows 特意不绑定 `Alt+V`；该组合键会继续发送给 PTY。请使用
 `Ctrl+Shift+V` 粘贴。Linux 同时绑定 `Alt+V` 和 `Ctrl+Shift+V`。
@@ -223,8 +228,13 @@ super+ctrl+alt+shift+key
 | 窗口与应用 | `new_window`、`rename_window`、`move_tab_to_new_window`、`toggle_fullscreen`、`quit_app` |
 | 文件与维护 | `edit_config_file`、`open_keymap_file`、`reload_config`、`check_for_updates` |
 | Shell 导航 | `scroll_to_prev_prompt`、`scroll_to_next_prompt` |
+| 回滚历史 | `clear_scrollback` |
 | 诊断 | `show_memory_usage`、`copy_memory_report`、`show_about` |
 | Agent | `show_agents` |
+
+`clear_scrollback`（命令面板：“清除回滚历史”）丢弃活动窗格的历史及其中的图像并保留其屏幕，与程序发送
+`CSI 3 J` 相同。仍有一部分在屏幕上的图像会保留。回看中的视图会回到实时输出。备用屏幕不保留历史，在那里它不起作用；在
+READONLY 下也不起作用。
 
 `focus_status_line`（命令面板：“聚焦状态栏”）默认未绑定，并在 READONLY 下允许，因为它只
 移动焦点。它聚焦窗口状态栏中第一个可点击的段，没有可点击的段时聚焦第一个段；状态栏关闭或
@@ -270,6 +280,10 @@ action = { toggle_broadcast = { scope = "tab" } }
 [[binding]]
 keys = "super+shift+1"
 action = { apply_theme = "nord" }
+
+[[binding]]
+keys = "shift+enter"
+action = { send_text = "\n" }
 ```
 
 `activate_tab` 从 `0` 开始。方向值是 `left`、`right`、`up`、`down`。
@@ -277,6 +291,12 @@ action = { apply_theme = "nord" }
 5% step 的次数；`0` 不执行调整。滚动值是 `line_up`、
 `line_down`、`page_up`、`page_down`、`to_top`、`to_bottom`。广播范围是
 `tab` 和 `all_tabs`。
+
+`send_text` 把文字输入活动窗格，与你键入相同；该窗格是广播源时，也输入各广播接收窗格。控制字符
+使用 TOML 基本字符串的转义：`\n`、`\r`（Enter 发送的字节）、`\t` 和 `\u001b`（Escape）。
+READONLY 下不发送任何内容。搜索打开时，该按键保持它在搜索中的含义，因此没有内容到达窗格。文字从不
+写入日志，也不显示：命令面板把每段绑定的文字列为“发送文字”，旁边是它的按键。keymap 文件按原样
+保存这段文字，因此不要把密码放在那里。
 
 字号 action 每次调整 `1` point，并把当前字号限制在 `8..=48`。字重 action
 每次调整 `0.25`，范围是 `0.5..=5.0`。Reset 会回到最近加载或保存的配置值。
@@ -286,10 +306,21 @@ action = { apply_theme = "nord" }
 
 普通拖动按 cell 选择。双击选择单词，三击选择整行。双击或三击后继续拖动时，
 会按完整单词或整行扩展。双击宽符号（如 emoji 或全角标点）的任意一半，都会选中整个符号。
-松开鼠标不会自动复制。
+
+| 鼠标操作 | 结果 |
+| --- | --- |
+| 拖动保持在窗格上边缘或下边缘之外 | 滚动历史记录并继续选择，离边缘越远越快 |
+| `Shift` + 单击 | 移动选区终点；没有选区时开始新的选区 |
+| `Alt` + 拖动（macOS 上为 Option） | 选择矩形：每一行的相同列 |
+| `Alt+Shift` + 单击 | 把选区变为以点击处为角的矩形 |
+| 单击中键 | Linux：把 primary selection 粘贴到所点窗格 |
+
+`[terminal] copy_on_select` 在松开按键时复制选区：在 Linux 上复制到 primary selection，默认开启；
+在 macOS 和 Windows 上复制到剪贴板，默认关闭。
 
 终端程序启用 mouse tracking 后，未加修饰键的左键 gesture 归该程序处理。
-从 `Shift+左键` 开始可以把整个 gesture 交给 SonicTerm，在本地选择文字。
+从 `Shift+左键` 开始可以把整个 gesture 交给 SonicTerm，在本地选择文字；此时总是开始新的选区。
+`Shift` 也能取得中键单击。
 Gesture owner 在按下鼠标时确定；拖动过程中改变 Shift 状态或程序的 tracking mode
 不会转移 owner。
 
@@ -325,10 +356,20 @@ READONLY 还允许执行切换或激活标签页、切换 pane 焦点、打开�
 READONLY，搜索粘贴都不会发送给任何 PTY 或广播窗格。除本地文本框接管的输入外，未在上文列出的
 其它已绑定 action 会被直接拦截，不执行，也不会发送给 PTY。
 
-`enter_quick_select` 会用 `a` 到 `z` 标记窗格当前显示的行上最多 26 个 URL。向上回滚后，
-标记的是屏幕上显示的历史内容，而不是其下方的实时屏幕。被终端自动换到后续行的 URL 只有一个标记，
-位于其首字符处，复制时得到完整 URL。程序自行断开的行不会拼接。可能延续到最后显示行以下的 URL
-没有标记，因为屏幕上只有它的前半部分。按对应字母可复制 URL 并关闭 overlay。按 `Escape` 取消。
+`enter_quick_select` 会标记窗格当前显示的行上的 URL、文件路径和 Git 哈希。向上回滚后，
+标记的是屏幕上显示的历史内容，而不是其下方的实时屏幕。键入标记即可复制对应文字并关闭 overlay。
+按 `Escape` 取消。
+
+- **标记。**最多 26 个匹配项时用 `a` 到 `z`。更多时，离光标所在行最近的匹配项保留一个字母，其余用
+  两个字母：第一个字母只留下以它开头的标记，`Backspace` 撤回它。最近的 676 个匹配项有标记。光标不在
+  屏幕上时，以最底行为准。
+- **路径**按可点击路径的同一套规则识别，但不检查磁盘：绝对路径、`~/`、`./`、`../`，以及带分隔符的相对
+  路径，例如 `src/main.rs`。复制的路径不含行号和列号（`src/main.rs:12:5`）、包裹符号和句末标点。含空格的
+  路径不会拼接。Windows 版本使用 Windows 语法，因此不标记 WSL 窗格中的 `/home` 路径。
+- **Git 哈希**是 7 到 40 个（或 64 个）小写十六进制字符，且至少含一个 `0` 到 `9` 的数字。UUID、颜色、小数和
+  文件名中的片段不算。
+- **换行的文字。**被终端自动换到后续行的匹配项只有一个标记，位于其首字符处，复制时得到完整文字。程序自行
+  断开的行不会拼接。可能延续到最上或最下显示行之外的匹配项没有标记，因为屏幕上只有它的一部分。
 
 ### 应用文本框
 
@@ -435,5 +476,7 @@ keypad_mode = "numeric"
 
 启动时，如果 TOML 无效或缺少 `[meta]`，SonicTerm 会回退到当前平台的内置 keymap。
 重载时遇到同样错误，会继续使用内存中的当前 keymap。结构正确的 keymap 会按 binding
-处理错误 action：SonicTerm 记录 warning，只跳过该 binding，并保留其它 binding。
+处理错误 action：SonicTerm 记录 warning，只跳过该 binding，并保留其它 binding。每种情况都会
+显示一条通知，写明文件名、行号和原因；被跳过的 binding 写明其 action 所在的行。见
+[配置](Configuration-zh-CN#无法加载的文件)。
 重载成功后，命令面板中的快捷键提示也会更新。

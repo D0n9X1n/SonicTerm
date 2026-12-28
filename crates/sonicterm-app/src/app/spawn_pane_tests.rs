@@ -1,3 +1,4 @@
+pub(super) use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
 pub(super) use sonicterm_grid::grid::Grid;
 pub(super) use sonicterm_ui::pane::Rect;
 pub(super) use sonicterm_vt::vt::{CaptureStagingPool, MediaProtocol};

@@ -330,6 +330,10 @@ impl Pending {
         if self.has_row {
             // When: a row was already appended (`has_row`), even a blank one, the row above
             // wrapped into this one, so its trailing blanks sit inside the line.
+
+            // Except for a column that only this row's wide character left blank.
+            self.trailing_blanks =
+                self.trailing_blanks.saturating_sub(usize::from(row.wrap_padded()));
             let room = MAX_BYTES.saturating_sub(self.text.len());
             if self.trailing_blanks > room {
                 // When: the joined blanks pass the `room` left, the line is cut here.

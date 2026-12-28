@@ -3,16 +3,15 @@
 //! operations and the child PTY/VT wiring in `child_tabs`, pointer handling in
 //! `child_window_pointer`, and pane-divider input in `splitter_input`.
 
-use std::{collections::HashMap, time::Instant};
+use std::time::Instant;
 
-use sonicterm_gpu::core::GpuRenderer;
 use winit::{
     event::{ElementState, MouseButton, WindowEvent},
     event_loop::ActiveEventLoop,
     window::WindowId,
 };
 
-use super::{App, PaneState, PointerCell, WindowState};
+use super::{App, PointerCell, WindowState};
 
 /// Route live child-window motion after applying every child chrome owner.
 pub(super) fn child_no_button_motion_report(
@@ -39,51 +38,12 @@ pub(super) fn child_no_button_motion_report(
     )
 }
 
-/// Resize `renderer` to `width × height` and size every pane in `panes` to the
-/// whole resulting cell grid, pushing the new size into each parser grid and
-/// PTY winsize. Returns `true` when a renderer was present and accepted the
-/// resize, so the caller knows a redraw is worth requesting.
-///
-/// Full-grid sizing is correct only for a single-pane tab; a split window must
-/// use [`resize_renderer_and_split_panes`] so each pane keeps its own sub-rect.
-#[doc(hidden)]
-pub fn resize_renderer_and_panes_if_present(
-    renderer: &mut Option<GpuRenderer>,
-    panes: &HashMap<u64, PaneState>,
-    width: u32,
-    height: u32,
-) -> bool {
-    let Some(renderer) = renderer.as_mut() else {
-        // When: `renderer` is absent — a headless or not-yet-initialized window
-        // has no surface to size, and no pane geometry can be derived.
-        return false;
-    };
-    // Only the doc-hidden no-renderer helper reaches this; the child `Resized` handler notes its
-    // outcome through `resize_renderer_and_split_panes`.
-    if renderer.try_resize_outcome(width, height) == sonicterm_gpu::core::ResizeOutcome::Rejected {
-        // When: `try_resize` rejected `width`/`height` as unrepresentable, so
-        // the old surface stands and resizing panes would desync them from it.
-        return false;
-    }
-    let (cols, rows) = renderer.cells();
-    let (cell_width, cell_height) = renderer.cell_size();
-    for (pane_id, pane) in panes {
-        let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
-        super::pane_refresh::resize_terminal_grid(&mut parser, cols, rows);
-        parser.set_cell_pixel_size(cell_width, cell_height);
-        drop(parser);
-        pane.resize_pty(*pane_id, cols, rows);
-    }
-    true
-}
-
 /// Resize the child renderer to `width × height`, then size each pane to its
 /// own split sub-rect via [`resize_visible_panes_in_child`] rather than to the
 /// whole grid. A successful refit schedules its own eligible topology redraw.
 ///
-/// Sizing every pane to the full `(cols, rows)` — what
-/// [`resize_renderer_and_panes_if_present`] does — makes a split overlap: each
-/// pane stays full-window wide and wraps across the divider. The child
+/// Sizing every pane to the full `(cols, rows)` would make a split overlap: each
+/// pane would stay full-window wide and wrap across the divider. The child
 /// `Resized` handler routes here so per-split geometry survives every resize.
 pub(super) fn resize_renderer_and_split_panes(
     child: &mut WindowState,
@@ -107,43 +67,6 @@ pub(super) fn resize_renderer_and_split_panes(
     child.redraw.note_resize(outcome);
     resize_visible_panes_in_child(child);
     true
-}
-
-/// Apply `dpi_scale` to `renderer` so glyph rasterization and overlay geometry
-/// track the monitor the window now sits on. Returns `true` when a renderer was
-/// present to receive the new scale, so the caller can request a redraw.
-#[doc(hidden)]
-pub fn apply_dpi_to_renderer_if_present(
-    renderer: &mut Option<GpuRenderer>,
-    dpi_scale: f64,
-) -> bool {
-    let Some(renderer) = renderer.as_mut() else {
-        // When: `renderer` is absent, so there is nothing holding a scale
-        // factor; the caller's recorded `dpi_scale` is applied at creation.
-        return false;
-    };
-    renderer.set_scale_factor(dpi_scale as f32);
-    true
-}
-
-/// Resize a child window's renderer and panes, requesting a redraw only when a
-/// renderer was actually resized. Tolerates a child that has no renderer yet.
-#[doc(hidden)]
-pub fn child_window_resized_handles_no_renderer(child: &mut WindowState, width: u32, height: u32) {
-    if resize_renderer_and_panes_if_present(&mut child.renderer, &child.panes, width, height) {
-        child.request_window_redraw();
-    }
-}
-
-/// Record `dpi_scale` on the child and push it into the renderer, requesting a
-/// redraw only when a renderer took the new scale. Tolerates a child that has
-/// no renderer yet, so the recorded scale still applies once one is built.
-#[doc(hidden)]
-pub fn child_window_dpi_changed_handles_no_renderer(child: &mut WindowState, dpi_scale: f64) {
-    child.dpi_scale = dpi_scale;
-    if apply_dpi_to_renderer_if_present(&mut child.renderer, dpi_scale) {
-        child.request_window_redraw();
-    }
 }
 
 impl App {
@@ -247,17 +170,7 @@ impl App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => {
-                // When: `event` is `CloseRequested`, release this child's complete native and PTY state.
-                let _ = child;
-                self.close_child_window(win_id);
-                // If this was the last child AND the main window had
-                // been previously drained/hidden, nothing is alive
-                // anymore — exit the loop.
-                if self.should_exit() {
-                    event_loop.expect("native child close").exit();
-                }
-            }
+            WindowEvent::CloseRequested => self.request_window_close(win_id),
             WindowEvent::Resized(size)
                 if resize_renderer_and_split_panes(child, size.width, size.height) =>
             {

@@ -58,6 +58,36 @@ impl MediaCapture {
         self.truncated = true;
     }
 
+    /// Append `bytes` as [`Self::append_byte`] would one by one, and return how many were taken. That
+    /// is all of them, or those up to and including the byte that first finds no room, so its owner
+    /// can react. A capture already refused takes the rest at once, so its input is scanned once.
+    pub(super) fn append_slice(&mut self, bytes: &[u8]) -> usize {
+        let mut taken = 0;
+        while taken < bytes.len() {
+            let room = self.reservation.budget().saturating_sub(self.data.len());
+            let count = room.min(bytes.len() - taken);
+            if count == 0 && self.truncated && self.growth_exhausted {
+                // When: truncated and growth_exhausted hold, no later byte can be kept either.
+                self.seen = self.seen.saturating_add(bytes.len() - taken);
+                return bytes.len();
+            }
+            if count == 0 {
+                // When: count is zero, one byte asks for more staging or learns that there is none.
+                self.append_byte(bytes[taken]);
+                taken += 1;
+                if self.truncated {
+                    // When: the capture is truncated, its owner has to react before the next byte.
+                    break;
+                }
+                continue;
+            }
+            self.data.extend_from_slice(&bytes[taken..taken + count]);
+            self.seen = self.seen.saturating_add(count);
+            taken += count;
+        }
+        taken
+    }
+
     /// Whether this capture was admitted to the staging pools.
     ///
     /// A refused capture holds no staging and has kept no bytes, so it has

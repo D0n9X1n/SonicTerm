@@ -1,6 +1,4 @@
 //! sonicterm-io — PTY + process probes for SonicTerm Terminal.
-//!
-//! `sonicterm-core` re-exports this crate's contents for back-compat.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![warn(clippy::min_ident_chars)]
@@ -22,6 +20,7 @@ pub mod pty;
 pub mod pty_backend_feasibility;
 mod reply_spill_pool;
 mod reply_spool;
+pub mod terminal_holder;
 mod thread_priority;
 pub use input_observer::InputSubscription;
 pub use thread_priority::enter_interactive_thread;

@@ -1,9 +1,6 @@
 //! Pane launch and VT worker publication.
 
-#![allow(unused_imports)]
-
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -11,37 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Context;
-use base64::Engine;
 use parking_lot::{Mutex, MutexGuard};
-use sonicterm_cfg::{
-    config::Config,
-    keymap::{Action, Direction, Keymap, ScrollAction},
-    theme::Theme,
-};
-use sonicterm_gpu::core::GpuRenderer;
+use sonicterm_cfg::keymap::Direction;
 use sonicterm_grid::grid::Grid;
 use sonicterm_io::pty::{PtyChildExitProbe, PtyHandle};
 use sonicterm_render_model::InlineImage;
-use sonicterm_ui::{
-    pane::PaneTree,
-    selection::Selection,
-    tabbar_view::{TabBarLayout, TabHit},
-    tabs::{Tab, TabBar},
-};
+use sonicterm_ui::pane::PaneTree;
 use sonicterm_vt::vt::{CommandEvent, MediaEvent, Parser, SyncState, VtEvent};
-use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
-};
+use winit::{event_loop::EventLoopProxy, window::WindowId};
 
 use super::{
-    history_backlog::HistoryBacklog,
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    with_integrated_titlebar, App, FrontmostKind, PaneState, TabState, UserEvent, WindowState,
+    history_backlog::HistoryBacklog, next_pane_id, App, FrontmostKind, PaneState, UserEvent,
 };
 
 /// Why an OSC 52 request did not write the clipboard.
@@ -485,6 +462,7 @@ impl App {
             clean_e2e: self.services.runtime_smoke.is_some(),
             diagnostic_timestamps: true,
             extra_env: self.pane_control_env(pane_id),
+            shell_args: self.config.terminal.shell_args.clone(),
             ..launch.shell_spawn_opts(
                 self.config.terminal.term_program.clone(),
                 self.config.terminal.shell.clone(),
@@ -538,17 +516,19 @@ impl App {
         // neo-tree icon cells visibly differ from SonicTerm's clear surface
         // . Also seeds the OSC 4 palette so CLIs like Copilot can read
         // the full colour set and enable their prompt frame.
-        {
+        let cell_px = {
             let mut parser_guard = crate::app::frame_counters::lock_parser(&parser);
             super::seed_parser_theme_colors(&mut parser_guard, &self.theme);
             if let Some((cell_w, cell_h)) = self.main_cell_size() {
                 // An image, which moves the cursor by cells, can be printed before the layout runs.
                 parser_guard.set_cell_pixel_size(cell_w, cell_h);
             }
-        }
+            super::pane_refresh::cell_px(&parser_guard)
+        };
         let redraw_target = Arc::new(Mutex::new(self.registry.main_window_id));
         let frame_counters = self.pane_frame_counters();
         let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
+        shell_opts.cell_px = cell_px;
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = match self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts) {
             Ok(pty) => {
@@ -586,6 +566,10 @@ impl App {
         state.hold_on_exit = launch.hold;
         state.launched_program =
             launch.command.as_ref().map(sonicterm_types::CommandLaunch::program_file_name);
+        state.interactive_shell = launch.starts_interactive_shell(
+            state.pty.as_ref().map(PtyHandle::shell_program_path),
+            &self.config.terminal.shell_args,
+        );
         self.reserve_pane_teardown(&mut state);
         let mut frame_counters = frame_counters;
         state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);
@@ -623,8 +607,8 @@ mod snapshot;
 mod worker;
 pub(super) use worker::spawn_pane_workers;
 
-// Lock order: parser -> echo slot; then, one at a time after the parser releases: clipboard,
-// inline_images -> inline_media_charge, command_events.
+// Lock order: parser -> echo slot or inline_images; then, one at a time after the parser releases:
+// clipboard, inline_images -> inline_media_charge, command_events.
 // Ordering: cursor_visible, cursor_steady, keyboard_input, pointer_input, pointer_shape, paste_events, bells,
 // output_generation: Relaxed, one writer each.
 #[allow(clippy::too_many_arguments)]
@@ -649,6 +633,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
     let mut reply_batch = Vec::new();
     // The batch's last OSC 7501 summary; a reply can split a batch, and it is sent once at its end.
     let mut program_status = None;
+    let mut pending_erases = media_batch::PendingErases::default();
     let counters = handles.frame_counters.as_ref();
     if let Some(counters) = counters {
         // the App's gate is on, a nonempty batch counts once however often it takes the lock.
@@ -698,11 +683,11 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             publish_sync_output(handles, sync_state, &mut now);
             sync_latch.note_section(sync_state);
             // Only media sections need a store fence. The batch commits after moves and replies.
-            media_origin =
-                result.1.iter().any(|event| matches!(event, VtEvent::Media(_))).then(|| {
-                    let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
-                    super::media::MediaBatch::capture(&parser, next)
-                });
+            media_origin = result.1.iter().any(media_batch::is_media).then(|| {
+                pending_erases.begin_section(handles, &result.1);
+                let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
+                super::media::MediaBatch::capture(&parser, next)
+            });
             let released_at = before_lock.map(|_| now());
             // Read under the lock: the stream still open, and the inbox only when this section
             // raised clipboard events, so a section without them takes no extra reference.
@@ -801,7 +786,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
                     };
                     command_side_effects.push(super::PaneCommandEvent { event, at, duration });
                 }
-                VtEvent::Media(media) => media_events.push(media),
+                VtEvent::Media(_) | VtEvent::ImagesErased(_) => media_events.push(event),
                 VtEvent::Progress(report) => progress = Some(report),
                 VtEvent::ProgramStateReset => {
                     // RIS releases an open OSC 5522 write silently, at its place in the section.
@@ -848,7 +833,8 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
         let kitty_status = kitty.status;
 
         let (kitty_replies, cursor_moves) = media_origin.map_or_else(Default::default, |origin| {
-            media_batch::apply_batch_media(handles, media_events, &mut decode_media, origin)
+            let erases = &mut pending_erases;
+            media_batch::apply_batch_media(handles, media_events, erases, &mut decode_media, origin)
         });
         if !cursor_moves.is_empty() {
             // The image lock is released, so the parser is locked alone, before the next prefix is
@@ -882,6 +868,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             break;
         }
     }
+    pending_erases.finish(handles);
     if let Some(summary) = program_status {
         emit_event(UserEvent::ProgramStatus { pane_id: handles.pane_id, summary });
     }

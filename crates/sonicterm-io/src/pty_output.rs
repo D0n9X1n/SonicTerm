@@ -89,8 +89,7 @@ pub(super) fn pty_output_channel() -> (Sender<Incoming>, Receiver<Incoming>) {
 /// ring — the payload figure would have understated the memory 1024x.
 ///
 /// This reports the ring: the bytes that stay allocated until the queue
-/// drains, which is what the governor is deciding about. Use
-/// [`queued_output_payload_bytes`] for the data waiting to be parsed.
+/// drains, which is what the governor is deciding about.
 ///
 /// Maintained by the chunks as they are created and dropped, so this observes
 /// without consuming and may be sampled from any thread without disturbing the
@@ -99,17 +98,6 @@ pub(super) fn pty_output_channel() -> (Sender<Incoming>, Receiver<Incoming>) {
 #[must_use]
 pub fn queued_output_bytes(handle: &PtyHandle) -> usize {
     handle.output_meter.ring_bytes.load(Ordering::Acquire)
-}
-
-/// Payload bytes waiting in this pane's PTY output channel.
-///
-/// The sum of the queued view lengths — what the VT thread still has to parse.
-/// This is not the memory cost: 64 keystroke echoes are 64 bytes here and
-/// 65,536 bytes of pinned ring. [`queued_output_bytes`] reports the latter.
-// Ordering: `payload_bytes` uses `Acquire` to sample the atomic accounting value, not to guard payload data.
-#[must_use]
-pub fn queued_output_payload_bytes(handle: &PtyHandle) -> usize {
-    handle.output_meter.payload_bytes.load(Ordering::Acquire)
 }
 
 /// Tells whether output that was read is still held somewhere: by the reader, in the queue or in a turn of the

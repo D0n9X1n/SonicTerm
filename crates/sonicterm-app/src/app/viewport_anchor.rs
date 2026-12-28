@@ -269,6 +269,28 @@ impl ViewportAnchor {
             && !self.has_assignment(field)
     }
 
+    /// The primary-screen row this anchor keeps on top, also while the alternate screen hides it, for a
+    /// resize to move. `evicted` is the grid's eviction count. `None` while no such row is held.
+    pub(super) fn primary_row(&self, evicted: u64) -> Option<u64> {
+        let hidden = self.screen.is_some_and(|screen| screen.is_alt);
+        let shown = self.mode.pin().filter(|_| !hidden);
+        let pin = self.suspended_primary.filter(|_| hidden).or(shown)?;
+        pin.row.checked_sub(evicted.checked_sub(pin.evicted)?)
+    }
+
+    /// Keep `row` of the resized `grid` on top instead of [`Self::primary_row`]. A row that is on the
+    /// screen now leaves nothing to scroll back to, so the view follows the output again.
+    pub(super) fn move_primary_row(&mut self, field: &mut Option<u64>, row: u64, grid: &Grid) {
+        let at = ViewportBaseline::of(grid);
+        let top = (row < grid.primary_screen().scrollback_len() as u64).then_some(row);
+        if at.screen.is_alt {
+            self.suspended_primary = AnchorMode::at(top, at.evicted).pin();
+        } else {
+            // When: the primary screen is shown, the view moves with the row at once.
+            self.set(field, top, at);
+        }
+    }
+
     /// Follow the live tail on every screen; report whether the view moved.
     ///
     /// Submitting input returns the whole pane to its live output, so a

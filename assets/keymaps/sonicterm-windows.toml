@@ -262,6 +262,13 @@ action = { scroll = "to_top" }
 keys = "alt+end"
 action = { scroll = "to_bottom" }
 
+# Drop the scrollback and keep the screen.
+# WezTerm's chord. Without an extended keyboard protocol a program cannot tell it from
+# Ctrl+K, which stays with the shell.
+[[binding]]
+keys = "ctrl+shift+k"
+action = "clear_scrollback"
+
 # --- Reload config ---
 [[binding]]
 keys = "alt+shift+r"

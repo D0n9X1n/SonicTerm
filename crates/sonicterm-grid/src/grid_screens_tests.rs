@@ -2,31 +2,25 @@ use super::*;
 use crate::grid::grid_test_support::*;
 
 #[test]
-fn column_shrink_repairs_wide_tails_in_visible_history_and_saved_primary() {
-    // All grid-owned row buffers share Line's clipped-pair rule and cannot resurrect clipped text.
+fn a_narrower_alternate_screen_cuts_a_wide_character_whole() {
+    // The alternate screen is clipped: half a character never stays, and a wider screen does not bring
+    // it back. The primary screen below it wraps the same text and keeps it.
     let mut grid = Grid::new(4, 2);
-    for row in 0..2 {
-        grid.goto(row, 0);
+    let print = |grid: &mut Grid| {
         for character in ['a', 'b', '中'] {
             grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
         }
-    }
-    grid.scroll_up(1);
+    };
+    print(&mut grid);
+    let primary = grid.row(0).clone();
     grid.enter_alt_screen();
-    for character in ['a', 'b', '中'] {
-        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
-    }
+    print(&mut grid);
     grid.resize(3, 2);
     assert_eq!(grid.row(0)[2], Cell::default());
-    let primary = grid.alt_screen.as_ref().unwrap();
-    assert_eq!(primary.row(0)[2], Cell::default());
-    assert_eq!(primary.scrollback_row(0).unwrap()[2], Cell::default());
     grid.resize(4, 2);
+    assert!(grid.row(0).get_range(2, 4).all(|cell| *cell == Cell::default()));
     grid.leave_alt_screen();
-    for line in grid.rows_iter().chain(grid.scrollback_iter()) {
-        assert_eq!(line[2], Cell::default());
-        assert_eq!(line[3], Cell::default());
-    }
+    assert_eq!(grid.row(0), &primary);
 }
 
 /// Exact alternate-screen save and restore preserves proven rows but changes buffer identity.
@@ -46,21 +40,6 @@ fn alternate_screen_round_trip_preserves_provenance_with_new_epochs() {
     grid.leave_alt_screen();
     assert!(grid.row(1).soft_wrapped_from_previous());
     assert_ne!(grid.screen_epoch(), alternate_epoch);
-}
-
-/// Geometry changes invalidate provenance in visible rows and retained history.
-#[test]
-fn resize_clears_all_wrap_provenance_without_growing_line_headers() {
-    let mut grid = Grid::new(4, 2);
-    grid.set_scrollback_limit(8);
-    grid.set_soft_wrapped_from_previous(1, true);
-    grid.scroll_up(1);
-    grid.set_soft_wrapped_from_previous(1, true);
-
-    grid.resize(5, 2);
-
-    assert!(grid.rows_iter().all(|row| !row.soft_wrapped_from_previous()));
-    assert!(grid.scrollback_iter().all(|row| !row.soft_wrapped_from_previous()));
 }
 
 #[test]
@@ -138,7 +117,6 @@ fn narrow_exact_half_reshape_stays_within_visible_capacity_budget() {
 fn history_reshape_stays_within_total_cell_capacity_budget() {
     // Populate owned flat rows to check the combined capacity after a wide-to-tall resize.
     let mut grid = Grid::new(1024, 1);
-    grid.scrollback_requested_limit = 1023;
     grid.scrollback_limit = 1023;
     for index in 0..1023 {
         let mut cells = vec![Cell::default(); 1024];
@@ -164,7 +142,6 @@ fn history_reshape_stays_within_total_cell_capacity_budget() {
 fn entering_alt_screen_compacts_saved_primary_capacity() {
     // The saved primary still counts against the budget while the alternate is visible.
     let mut grid = Grid::new(1024, 512);
-    grid.scrollback_requested_limit = 511;
     grid.scrollback_limit = 511;
     for index in 0..511 {
         let mut cells = vec![Cell::default(); 1024];
@@ -187,16 +164,17 @@ fn entering_alt_screen_compacts_saved_primary_capacity() {
 }
 
 #[test]
-fn adjacent_column_resize_preserves_populated_history_capacity() {
-    // An adjacent column shrink keeps reusable history capacity below the compaction threshold.
+fn adjacent_column_resize_never_adds_history_capacity() {
+    // An adjacent column shrink keeps its rows' buffers, and growing back stores the rows compactly.
     let mut grid = Grid::new(100, 24);
-    grid.scrollback_requested_limit = 256;
     grid.scrollback_limit = 256;
     for index in 0..256 {
         let mut cells = vec![Cell::default(); 100];
         cells[0].ch = char::from(b'a' + (index % 26) as u8);
         grid.scrollback.push_back(RowSlot::Owned(Line::from_flat(cells)));
     }
+    // Output that filled history left the cursor on the last row.
+    grid.goto(23, 0);
     let retained_before =
         grid.scrollback_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
 
@@ -208,14 +186,13 @@ fn adjacent_column_resize_preserves_populated_history_capacity() {
         grid.scrollback_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
 
     assert_eq!(retained_after_shrink, retained_before);
-    assert_eq!(retained_after_restore, retained_before);
+    assert!(retained_after_restore <= retained_before);
 }
 
 #[test]
 fn grow_first_adjacent_resize_reuses_populated_history_capacity() {
     // Repeating a one-column growth should reuse the capacity already reserved by each row.
     let mut grid = Grid::new(100, 24);
-    grid.scrollback_requested_limit = 256;
     grid.scrollback_limit = 256;
     for index in 0..256 {
         let mut cells = vec![Cell::default(); 100];
@@ -333,26 +310,19 @@ fn dragging_a_window_edge_does_not_thrash_allocations() {
     );
 }
 
-/// A resize that genuinely shrinks the grid must still release, immediately.
-///
-/// The hysteresis must not become an excuse to keep memory after the user has
-/// made the window materially smaller — that is the case where they can see
-/// the space they gave back.
+/// The same lines cost no more in a wide window, though every row there has 130 more blanks, and none
+/// of that is left in a narrow one, where each line takes two rows.
 #[test]
-fn a_large_shrink_releases_without_waiting_for_a_threshold() {
-    let mut grid = grid_with_scrollback(12_000);
+fn a_large_resize_keeps_what_the_text_costs() {
+    let mut grid = grid_with_scrollback(5_000);
+    let before = grid.retained_amount().bytes;
     grid.resize(200, 24);
     let wide = grid.retained_amount().bytes;
 
     grid.resize(40, 24);
     let narrow = grid.retained_amount().bytes;
 
-    assert!(
-        narrow < wide / 2,
-        "shrinking 200 → 40 columns must release: {} MiB → {} MiB",
-        wide / 1048576,
-        narrow / 1048576
-    );
+    assert!(wide <= before && narrow <= before, "{before} B, wide {wide} B, narrow {narrow} B");
 }
 
 /// Content must survive the compaction.

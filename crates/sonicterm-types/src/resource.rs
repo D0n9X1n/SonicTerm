@@ -7,10 +7,7 @@ use std::{fmt, num::NonZeroU64};
 
 #[path = "resource_delivery.rs"]
 mod delivery;
-pub use delivery::{
-    AdmissionRejection, DeliveryReceipt, DisconnectReason, DropReason, PressureOutcome, RetryToken,
-    RetryWakeup,
-};
+pub use delivery::AdmissionRejection;
 
 /// Stable in-process identity for a resource owner.
 ///
@@ -408,9 +405,9 @@ impl ResourceClass {
     #[must_use]
     pub const fn pane_seam_term(self) -> PaneSeamTerm {
         match self {
-            // The three grid classes share one cap: `MAX_GRID_CELLS` bounds
-            // visible, history, and saved-primary cells together rather than
-            // each separately, so the sum carries that single term.
+            // The three grid classes share one cap: the bytes of `MAX_GRID_CELLS`
+            // cells bound visible, history, and saved-primary rows together rather
+            // than each separately, so the sum carries that single term.
             Self::GridVisible | Self::GridHistory | Self::GridAlternate => {
                 PaneSeamTerm::Contributes
             }
@@ -693,15 +690,6 @@ pub enum BudgetError {
         /// Available amount.
         available: ResourceAmount,
     },
-    /// A resize operation moved in the wrong component-wise direction.
-    InvalidResize {
-        /// Operation whose direction was rejected.
-        operation: ResizeOperation,
-        /// Current committed amount.
-        current: ResourceAmount,
-        /// Requested new total.
-        requested: ResourceAmount,
-    },
     /// An internal release would underflow recorded accounting.
     AccountingInvariant {
         /// Owner whose recorded accounting was inconsistent.
@@ -718,16 +706,6 @@ impl fmt::Display for BudgetError {
 }
 
 impl std::error::Error for BudgetError {}
-
-/// Direction required by an in-place committed resize.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum ResizeOperation {
-    /// New total must be component-wise no smaller.
-    Grow,
-    /// New total must be component-wise no larger.
-    Shrink,
-}
 
 /// Observational owner and process accounting snapshot.
 #[derive(Clone, Debug)]

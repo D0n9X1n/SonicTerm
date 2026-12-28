@@ -63,7 +63,8 @@ fn parser_resize_does_not_resurrect_margins_or_reset_other_state() {
         parser.advance(format!("\x1b[{rows};1HX\r\n").as_bytes());
         assert_eq!(parser.grid().row(rows - 2)[0].fg, Color::Indexed(1));
     }
-    assert_eq!(parser.grid().scrollback_len(), 3);
+    // Three line feeds scrolled, and the higher screen took one row back.
+    assert_eq!(parser.grid().scrollback_len(), 2);
     parser.advance(b"\x1b[2;");
     parser.resize(11, 6);
     parser.advance(b"4r");
@@ -81,12 +82,13 @@ fn parser_resize_keeps_primary_history_and_alternate_scroll_semantics() {
     parser.advance(b"\x1b[4;1Halt\r\n");
     assert_eq!(row_text(&parser, 2).trim_end(), "alt");
     assert_eq!(parser.grid().scrollback_len(), 0);
+    // The lower screen gave two primary rows to history, and the line feed one more.
     parser.advance(b"\x1b[?1049l\x1b[4;1Hprimary\r\n");
-    assert_eq!(parser.grid().scrollback_len(), 2);
+    assert_eq!(parser.grid().scrollback_len(), 4);
     parser.advance(b"\x1b[r");
     parser.resize(12, 3);
     parser.advance(b"\x1b[3;1H123456789012Z");
-    assert_eq!(parser.grid().scrollback_len(), 3);
+    assert_eq!(parser.grid().scrollback_len(), 5);
     assert_eq!(row_text(&parser, 1), "123456789012");
     assert!(row_text(&parser, 2).starts_with('Z'));
 }

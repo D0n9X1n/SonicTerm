@@ -1,6 +1,7 @@
 //! Backgrounds responsibilities of the renderer, preserving its single owner.
 
 use super::*;
+use sonicterm_render_model::boundary::ui::selection::block_columns;
 
 /// Resolve a cell's background to a linear-space `[r,g,b,a]` suitable for the
 /// quad pipeline, OR `None` if the cell should fall through to the surface
@@ -37,101 +38,6 @@ pub fn cell_bg_rgba<'frame>(
     };
     let lut = super::super::color::srgb_u8_to_linear_lut();
     Some([lut[color.r() as usize], lut[color.g() as usize], lut[color.b() as usize], 1.0])
-}
-
-/// Walk the visible rows of `grid`, emit one `QuadInstance` per maximal run
-/// of horizontally-adjacent cells that share the same non-default background
-/// color. Cells whose `bg` resolves to the theme default are skipped — the
-/// attachment clear or partial replacement reset already covers them.
-///
-/// Run-length coalescing is essential: a single `\033[41m` color-fill of an
-/// 80-column row would otherwise produce 80 quads where 1 suffices. The
-/// renderer can hit tens of thousands of background cells per frame during
-/// e.g. `htop` or `vim` syntax highlighting; per-cell quads would blow the
-/// instance buffer and tank fill-rate.
-///
-/// `WIDE_CONT` cells (the right half of a wide CJK cell) inherit the lead
-/// cell's bg via the parser, so they participate in the same run naturally.
-///
-/// The emitted quads are sharp-edged (no SDF) and pushed onto `out` in row-
-/// major order. Caller is responsible for placing this BEFORE selection /
-/// cursor / overlay quads in the draw vector so those still paint on top.
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)] // mirrors flush_shape_run / collect_hyperlink_runs siblings — all geometry must be threaded in explicitly to keep this a free function (testable without a full GpuRenderer)
-pub fn emit_cell_bg_quads<'frame>(
-    grid: &Grid,
-    view_top_abs: u64,
-    colors: impl Into<PaneColors<'frame>>,
-    pad: f32,
-    top_inset: f32,
-    cell_w: f32,
-    cell_h: f32,
-    sw: f32,
-    sh: f32,
-    out: &mut Vec<QuadInstance>,
-) {
-    emit_cell_bg_quads_clipped(
-        grid,
-        view_top_abs,
-        colors,
-        PaneRect {
-            x: pad,
-            y: top_inset,
-            w: f32::from(grid.cols) * cell_w,
-            h: f32::from(grid.rows) * cell_h,
-        },
-        cell_w,
-        cell_h,
-        sw,
-        sh,
-        out,
-    );
-}
-
-/// Like [`emit_cell_bg_quads`] but clips runs to a pane sub-rect. This is
-/// the production split-pane path: a pane whose grid is wider than its
-/// current tile must never emit quads into its neighbour's rectangle.
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn emit_cell_bg_quads_clipped<'frame>(
-    grid: &Grid,
-    view_top_abs: u64,
-    colors: impl Into<PaneColors<'frame>>,
-    pane_rect: PaneRect,
-    cell_w: f32,
-    cell_h: f32,
-    sw: f32,
-    sh: f32,
-    out: &mut Vec<QuadInstance>,
-) {
-    let pad = pane_rect.x;
-    let top_inset = pane_rect.y;
-    let max_cols = ((pane_rect.w / cell_w).floor() as i32).clamp(0, i32::from(grid.cols)) as u16;
-    let max_rows = ((pane_rect.h / cell_h).floor() as i32).clamp(0, i32::from(grid.rows)) as u16;
-    if max_cols == 0 || max_rows == 0 {
-        // When: max_cols or max_rows floors to zero, the pane tile cannot hold one whole cell; emitting anyway would paint bg into the neighbour pane.
-        return;
-    }
-    // Snap this pane's raster-pixel edges so its background aligns with its glyphs, not the active pane's grid.
-    let snapped_cell_x = build_snapped_cell_x(pad, cell_w, grid.cols);
-    let colors = colors.into();
-    for r in 0..max_rows {
-        emit_cell_bg_quads_for_row(
-            grid,
-            view_top_abs,
-            colors,
-            pad,
-            top_inset,
-            cell_w,
-            cell_h,
-            sw,
-            sh,
-            max_cols,
-            r,
-            out,
-            &snapped_cell_x,
-        );
-    }
 }
 
 /// The pane-focus flash: the pane's chrome rectangle, lifted 0.07 above the background, at `alpha`.
@@ -194,6 +100,19 @@ pub(crate) struct SelectionGeometry {
     pub(crate) surface: (f32, f32),
 }
 
+/// A selection to draw, with the grid that tells where its wide characters are. Without a grid a
+/// block's edges stay at its exact columns.
+pub(crate) struct SelectedCells<'frame> {
+    pub(crate) selection: &'frame Selection,
+    pub(crate) grid: Option<GridRead<'frame>>,
+}
+
+impl<'frame> From<&'frame Selection> for SelectedCells<'frame> {
+    fn from(selection: &'frame Selection) -> Self {
+        Self { selection, grid: None }
+    }
+}
+
 /// `rects` clipped to the selection's pane, so neither the highlight nor the selected-glyph
 /// recolor can reach a neighbouring pane.
 fn clip_to_selection_pane(
@@ -207,18 +126,31 @@ fn clip_to_selection_pane(
 }
 
 /// The selection's rectangles in surface pixels, before the pane clip.
+///
+/// A block is copied with whole wide characters, so its highlight covers both halves of one an
+/// edge falls on.
 fn selection_rects<'edges>(
-    sel: &Selection,
+    cells: SelectedCells<'edges>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &'edges [f32],
 ) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+    let SelectedCells { selection, grid } = cells;
+    let grid = grid.filter(|_| selection.block);
+    let widen = move |absolute, first, last| {
+        let covered = grid
+            .and_then(|grid| grid.row_at_abs(absolute))
+            .map(|row| block_columns(row, first, last))
+            .filter(|columns| !columns.is_empty());
+        covered.map_or((first, last), |columns| (columns.start as u16, (columns.end - 1) as u16))
+    };
     selection_rect_iter(
-        sel,
+        selection,
         geometry.view_top_abs,
         geometry.grid_size,
         geometry.origin,
         geometry.cell_size,
         snapped_cell_x,
+        widen,
     )
 }
 
@@ -227,11 +159,11 @@ fn selection_rects<'edges>(
 /// neighbour's overhang is never read; a glyph crossing a selected cell's edge is cut there, and
 /// every span of `rows` follows the parts. Runs on the frame's emitted instances after the row
 /// glyph cache, so cache keys are unchanged.
-pub(crate) fn recolor_selected_glyphs(
+pub(crate) fn recolor_selected_glyphs<'frame>(
     glyphs: &mut Vec<GlyphInstance>,
     rows: &mut [RowGlyphSpan],
     pane: std::ops::Range<usize>,
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+    sel: impl Into<SelectedCells<'frame>>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &[f32],
     color: [f32; 4],
@@ -240,7 +172,7 @@ pub(crate) fn recolor_selected_glyphs(
         glyphs,
         rows,
         pane,
-        selection_rects(sel, geometry, snapped_cell_x),
+        selection_rects(sel.into(), geometry, snapped_cell_x),
         geometry,
         color,
     );
@@ -295,14 +227,15 @@ fn recolor_selected_rects(
 }
 
 /// Push the selection highlight quads, clipped to the pane so a drag across a split cannot bleed.
-pub(crate) fn push_selection_quads(
+pub(crate) fn push_selection_quads<'frame>(
     out: &mut Vec<QuadInstance>,
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+    sel: impl Into<SelectedCells<'frame>>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &[f32],
     color: [f32; 4],
 ) {
-    for rect in clip_to_selection_pane(selection_rects(sel, geometry, snapped_cell_x), geometry) {
+    let rects = selection_rects(sel.into(), geometry, snapped_cell_x);
+    for rect in clip_to_selection_pane(rects, geometry) {
         out.push(QuadInstance {
             rect: px_to_ndc(rect.0, rect.1, rect.2, rect.3, geometry.surface.0, geometry.surface.1),
             color,

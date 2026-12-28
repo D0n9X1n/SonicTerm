@@ -209,11 +209,6 @@ pub fn is_url(url: &str) -> bool {
     check_uri(url, SCHEMES).is_ok()
 }
 
-/// Return the URL covering byte offset `byte_col`, if any.
-pub fn url_at_byte(text: &str, byte_col: usize) -> Option<UrlMatch> {
-    find_url_at(text, byte_col)
-}
-
 /// The URL covering byte offset `byte`, found by scanning only the run of URL-body bytes around
 /// it. A URL never spans a byte outside that run, and the byte before the run is never a body
 /// byte, so the result equals scanning the whole line, without allocating every URL in it.
@@ -248,31 +243,6 @@ fn find_urls_in(text: &str, start: usize, end: usize) -> Vec<UrlMatch> {
             url: url_match.url,
         })
         .collect()
-}
-
-/// Return the URL covering character column `col` (0-based, counting
-/// `char`s not bytes — matches the terminal grid model).
-pub fn url_at_char_col(text: &str, col: usize) -> Option<UrlMatch> {
-    let mut byte = None;
-    for (column, (byte_offset, _)) in text.char_indices().enumerate() {
-        if column == col {
-            // When: character index `column` reaches `col`, retain its UTF-8 byte offset for URL lookup.
-            byte = Some(byte_offset);
-            break;
-        }
-    }
-    let byte = byte?;
-    url_at_byte(text, byte)
-}
-
-/// Return every URI or raw native-path candidate in `text` for this platform.
-///
-/// Retained for source compatibility. Production callers should select a
-/// [`PathStyle`] explicitly so behavior does not depend on the build host.
-#[deprecated(since = "1.2.9", note = "use find_targets_for_style with an explicit PathStyle")]
-#[must_use]
-pub fn find_targets(text: &str) -> Vec<TargetMatch> {
-    find_targets_for_style(text, PathStyle::native())
 }
 
 /// Return every URI or raw native-path candidate using an explicit grammar.
@@ -346,49 +316,6 @@ pub fn find_targets_for_style(text: &str, style: PathStyle) -> Vec<TargetMatch> 
     matches.sort_by_key(|matched| matched.start);
     matches.dedup_by(|right, left| right.start == left.start && right.end == left.end);
     matches
-}
-
-/// Return the typed target covering byte offset `byte_col` for this platform.
-///
-/// Retained for source compatibility. Production callers should select a
-/// [`PathStyle`] explicitly so behavior does not depend on the build host.
-#[deprecated(since = "1.2.9", note = "use target_at_byte_for_style with an explicit PathStyle")]
-#[must_use]
-pub fn target_at_byte(text: &str, byte_col: usize) -> Option<TargetMatch> {
-    target_at_byte_for_style(text, byte_col, PathStyle::native())
-}
-
-/// Return the typed target covering byte offset `byte_col` for `style`.
-#[must_use]
-pub fn target_at_byte_for_style(
-    text: &str,
-    byte_col: usize,
-    style: PathStyle,
-) -> Option<TargetMatch> {
-    find_targets_for_style(text, style)
-        .into_iter()
-        .find(|matched| byte_col >= matched.start && byte_col < matched.end)
-}
-
-/// Return the typed target covering character column `col` for this platform.
-///
-/// Retained for source compatibility. Production callers should select a
-/// [`PathStyle`] explicitly so behavior does not depend on the build host.
-#[deprecated(since = "1.2.9", note = "use target_at_char_col_for_style with an explicit PathStyle")]
-#[must_use]
-pub fn target_at_char_col(text: &str, col: usize) -> Option<TargetMatch> {
-    target_at_char_col_for_style(text, col, PathStyle::native())
-}
-
-/// Return the typed target covering character column `col` for `style`.
-#[must_use]
-pub fn target_at_char_col_for_style(
-    text: &str,
-    col: usize,
-    style: PathStyle,
-) -> Option<TargetMatch> {
-    let byte = text.char_indices().nth(col).map(|(byte, _)| byte)?;
-    target_at_byte_for_style(text, byte, style)
 }
 
 /// Return bounded URI or filesystem candidates covering character column `col`.
@@ -770,60 +697,6 @@ fn detected_path_target(
 
 fn is_prose_path_punctuation(character: char) -> bool {
     matches!(character, ',' | ';' | '.' | ':' | '!' | '?')
-}
-
-/// Return one contextual bare filesystem component covering character column `col`.
-///
-/// This API is deliberately separate from [`find_targets_for_style`]: callers
-/// must already have pane CWD context and must preserve URI/explicit-path
-/// precedence before considering ordinary terminal words as filesystem names.
-#[must_use]
-pub fn bare_name_at_char_col_for_style(
-    text: &str,
-    col: usize,
-    style: PathStyle,
-) -> Option<TargetMatch> {
-    let (byte, clicked) = text.char_indices().nth(col)?;
-    if is_path_delimiter(clicked) {
-        // When: `clicked` is a token delimiter, do not transfer a neighboring component's identity onto this cell.
-        return None;
-    }
-    if target_at_byte_for_style(text, byte, style).is_some() {
-        // When: an allow-listed URI or explicit path owns `byte`, its stronger provenance wins.
-        return None;
-    }
-    let start = text[..byte]
-        .char_indices()
-        .rev()
-        .find_map(|(index, character)| {
-            is_path_delimiter(character).then_some(index + character.len_utf8())
-        })
-        .unwrap_or(0);
-    let end = text[byte..]
-        .char_indices()
-        .find_map(|(offset, character)| is_path_delimiter(character).then_some(byte + offset))
-        .unwrap_or(text.len());
-    let candidate = text.get(start..end)?;
-    let adjacent_wrapper = text[..start]
-        .chars()
-        .next_back()
-        .is_some_and(|character| is_path_delimiter(character) && !character.is_whitespace())
-        || text[end..]
-            .chars()
-            .next()
-            .is_some_and(|character| is_path_delimiter(character) && !character.is_whitespace());
-    if adjacent_wrapper || !validate_bare_name(candidate, style) {
-        // When: wrappers or unsafe component syntax make `candidate` ambiguous, leave it as ordinary text.
-        return None;
-    }
-    Some(TargetMatch {
-        start,
-        end,
-        source_start: start,
-        source_end: end,
-        missing_before: Vec::new(),
-        target: DetectedTarget::BareName(candidate.to_string()),
-    })
 }
 
 fn shell_quoted_bare_name(

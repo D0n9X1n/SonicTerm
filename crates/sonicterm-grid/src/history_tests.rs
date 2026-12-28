@@ -54,7 +54,7 @@ fn every_operation_keeps_the_totals_exact() {
             let _ = line.try_trim();
         } else if index % 5 == 2 {
             // Packed storage, as the scroll path stores default text.
-            let _ = line.compact_for_history(&mut None);
+            let _ = line.compact_for_history(&mut None, &mut crate::line::RowBuffers::default());
             packed_rows += usize::from(line.packed());
         }
         history.push_back(RowSlot::Owned(line));
@@ -94,4 +94,15 @@ fn update_each_reports_whether_any_row_changed() {
     let mut history = History::from_rows([row(4, 'a', 0), row(4, 'b', 0)].into_iter().collect());
     assert!(!history.update_each(|_| false));
     assert!(history.update_each(|line| line.read()[0].ch == 'b'));
+}
+
+/// Doubling the ring of a long history would reserve megabytes of empty slots, which the budget counts.
+#[test]
+fn a_long_history_reserves_few_empty_slots() {
+    let mut history = History::default();
+    for _ in 0..20_000 {
+        history.push_back(RowSlot::Owned(Line::flat_filled(1, Cell::default())));
+        assert!(history.capacity() <= (history.len() * 2).max(4));
+        assert!(history.len() < 4_096 || history.capacity() <= history.len() * 9 / 8 + 1);
+    }
 }

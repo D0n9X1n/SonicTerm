@@ -274,7 +274,8 @@ impl Parser {
     }
 }
 
-/// What DECSC keeps for DECRC: the cursor position and every SGR field the parser holds.
+/// What DECSC keeps for DECRC: the cursor position, every SGR field, the character
+/// sets and origin mode.
 #[derive(Clone, Copy)]
 pub(super) struct SavedCursor {
     position: Pos,
@@ -283,6 +284,8 @@ pub(super) struct SavedCursor {
     flags: CellFlags,
     underline_style: UnderlineStyle,
     underline_color: Option<Color>,
+    charsets: vt_dispatch::Charsets,
+    origin_mode: bool,
 }
 
 impl Performer {
@@ -295,12 +298,22 @@ impl Performer {
             flags: self.flags,
             underline_style: self.underline_style,
             underline_color: self.underline_color,
+            charsets: self.charsets,
+            origin_mode: self.origin_mode,
         });
+    }
+
+    /// Save the home position with the current attributes for the screen now shown.
+    pub(super) fn save_home_cursor(&mut self) {
+        self.save_cursor();
+        if let Some(saved) = &mut self.saved_cursors[usize::from(self.grid.is_alt())] {
+            saved.position = Pos::default();
+        }
     }
 
     /// Restore what this screen last saved, keeping the save for a later restore (DECRC, `?1048l`).
     /// A screen that saved nothing keeps its cursor and attributes; a position outside a smaller
-    /// screen is clamped.
+    /// screen, or outside the region in origin mode, is clamped.
     pub(super) fn restore_cursor(&mut self) {
         if let Some(saved) = self.saved_cursors[usize::from(self.grid.is_alt())] {
             self.fg = saved.fg;
@@ -308,7 +321,28 @@ impl Performer {
             self.flags = saved.flags;
             self.underline_style = saved.underline_style;
             self.underline_color = saved.underline_color;
-            self.grid.goto(saved.position.row, saved.position.col);
+            self.charsets = saved.charsets;
+            self.origin_mode = saved.origin_mode;
+            self.goto_saved(saved.position.row, saved.position.col);
+        }
+    }
+
+    /// The cell the primary screen's saved cursor is on, for a resize to move.
+    pub(super) fn saved_cursor_anchor(&self) -> Option<CellAnchor> {
+        let Pos { row, col } = self.saved_cursors[0]?.position;
+        let row = self.grid.primary_screen().scrollback_len() as u64 + u64::from(row);
+        let past_end = col >= self.grid.cols;
+        Some(CellAnchor { row: Some(row), col, past_end, keeps_row: true })
+    }
+
+    /// Put the primary screen's saved cursor where a resize moved it. `first_line` is the lifetime
+    /// number of the row that anchors count from. A row that left the screen becomes the top one, and
+    /// one that was cut off is clamped when the cursor is restored.
+    pub(super) fn move_saved_cursor(&mut self, moved: CellAnchor, first_line: u64) {
+        let top = self.grid.primary_screen().lines_scrolled();
+        if let (Some(saved), Some(row)) = (&mut self.saved_cursors[0], moved.row) {
+            let row = (first_line + row).saturating_sub(top);
+            saved.position = Pos { row: u16::try_from(row).unwrap_or(u16::MAX), col: moved.col };
         }
     }
 
@@ -378,13 +412,18 @@ impl Performer {
     }
 
     /// Handle a CSI sequence with `?` intermediate (DEC private modes).
-    pub(super) fn handle_dec_private_mode(&mut self, params: &Params, set: bool) {
+    pub(super) fn handle_dec_private_mode(
+        &mut self,
+        codes: impl IntoIterator<Item = u16>,
+        set: bool,
+    ) {
         self.reset_last_printed_char();
-        for slice in params.iter() {
+        for code in codes {
             let before = self.win32_input_eligible();
-            let code = slice.first().copied().unwrap_or(0);
             match code {
                 1 => self.app_cursor_keys = set,
+                5 => self.set_reverse_video(set),
+                6 => self.set_origin_mode(set),
                 7 => self.grid.set_autowrap(set),
                 67 => self.backarrow_key = set,
                 25 => {
@@ -496,6 +535,7 @@ impl Performer {
                 }
                 1004 => self.focus_reporting = set,
                 2026 => self.set_synchronized_output(set),
+                2027 => self.grapheme_clusters = set,
                 2031 => self.color_scheme_updates = set,
                 _ => {
                     // When: code is not implemented, preserve current terminal state so unknown private modes remain compatible.

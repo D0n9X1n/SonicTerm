@@ -39,8 +39,8 @@ pub struct PaneState {
     /// Committed reservations rather than repeated reserve/release: a pane's
     /// retention rises and falls continuously, and a release/re-reserve pair
     /// on every sample opens a window where the ledger disagrees with reality.
-    /// `try_grow` and `shrink` move a live charge in place, so the figure is
-    /// never briefly wrong.
+    /// `try_resize` moves a live charge in place, so the figure is never
+    /// briefly wrong.
     ///
     /// Released by `Drop` when the pane is dropped, which is the same property
     /// that made the inline-media charge correct: there is no teardown site to
@@ -84,6 +84,8 @@ pub struct PaneState {
     pub(crate) bells: Arc<AtomicU64>,
     /// `bells` when this pane's tab was last visited; only an activation writes it.
     pub(crate) acked_bells: u64,
+    /// `bells` when the event loop last serviced this pane's output; more of them is a new ring.
+    pub(crate) heard_bells: u64,
     /// Capture progress seen at the previous retention sample.
     ///
     /// A media capture holds its staging buffer until its terminator arrives,
@@ -199,6 +201,8 @@ pub struct PaneState {
     /// The file name of the program a direct launch started, which names the tab while nothing
     /// better (a folder or an OSC title) is known; `None` for a shell.
     pub(crate) launched_program: Option<String>,
+    /// Whether the pane was started as a shell that waits for the user, not to run a command.
+    pub(crate) interactive_shell: bool,
     /// Whether this pane's exit was already handled, so its status line is written once.
     pub(crate) exit_reported: bool,
     /// Who created this pane: the user, or an agent session through the control server. It
@@ -394,6 +398,7 @@ impl PaneState {
             output_outstanding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bells: Arc::new(AtomicU64::new(0)),
             acked_bells: 0,
+            heard_bells: 0,
             last_capture_progress: None,
             capture_stall_samples: 0,
             pty,
@@ -429,6 +434,7 @@ impl PaneState {
             guard_correlation: None,
             hold_on_exit: false,
             launched_program: None,
+            interactive_shell: false,
             exit_reported: false,
             creator: crate::app::mcp::agents::PaneOwner::User,
             program_status: sonicterm_vt::vt::StatusSummary::default(),
@@ -688,18 +694,19 @@ impl PaneState {
             .store(parser.paste_events_snapshot(), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Resize this pane's PTY, reporting the first failure of a failing run.
+    /// Resize this pane's PTY, whose cells are `cell_px` pixels wide and high, reporting the first
+    /// failure of a failing run.
     ///
     /// The grid is already resized and stays committed when the native call
     /// fails; there is no rollback and no automatic retry.
     // Ordering: `resize_warned` uses `Relaxed`; it gates one log line and guards no other state.
-    pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16) {
+    pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16, cell_px: (u16, u16)) {
         self.display_resized();
         let Some(pty) = self.pty.as_ref() else {
             // When: `self.pty` is `None`, this pane has no native geometry to resize.
             return;
         };
-        let Err(error) = (pty.resize)(cols, rows) else {
+        let Err(error) = (pty.resize)(cols, rows, cell_px) else {
             // When: the resize applied, clear the latch so a later failure reports again.
             self.resize_warned.store(false, std::sync::atomic::Ordering::Relaxed);
             return;

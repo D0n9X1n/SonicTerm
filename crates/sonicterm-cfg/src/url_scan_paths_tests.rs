@@ -2,27 +2,15 @@
 
 use super::*;
 
-/// Native compatibility wrappers preserve the explicit native-grammar behavior.
-#[allow(deprecated)]
-#[test]
-fn native_style_wrappers_match_explicit_native_style() {
-    let style = PathStyle::native();
-    let text = if style == PathStyle::Windows {
-        r"open C:\Users\name\file and https://example.com"
-    } else {
-        "open /Users/name/file and https://example.com"
-    };
-
-    assert_eq!(find_targets(text), find_targets_for_style(text, style));
-    for byte_col in 0..=text.len() {
-        assert_eq!(target_at_byte(text, byte_col), target_at_byte_for_style(text, byte_col, style));
-    }
-    for char_col in 0..=text.chars().count() {
-        assert_eq!(
-            target_at_char_col(text, char_col),
-            target_at_char_col_for_style(text, char_col, style),
-        );
-    }
+/// The contextual bare names offered for character column `col`, with the text each one covers.
+fn bare_names_at(text: &str, col: usize, style: PathStyle) -> Vec<(String, &str)> {
+    target_candidates_at_char_col_for_style(text, col, style, true)
+        .into_iter()
+        .filter_map(|matched| match matched.target {
+            DetectedTarget::BareName(name) => Some((name, &text[matched.start..matched.end])),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Native path scanning covers absolute, dot-relative, and current-home-relative syntax.
@@ -107,9 +95,7 @@ fn supported_plain_text_target_matrix_is_detected() {
     }
 
     for style in [PathStyle::Posix, PathStyle::Windows] {
-        let bare = bare_name_at_char_col_for_style("sonicterm", 2, style)
-            .expect("a whole contextual component remains supported");
-        assert_eq!(bare.target, DetectedTarget::BareName("sonicterm".into()));
+        assert_eq!(bare_names_at("sonicterm", 2, style), [("sonicterm".into(), "sonicterm")]);
     }
 }
 
@@ -295,31 +281,31 @@ fn windows_focused_paths_offer_period_trimmed_fallbacks() {
 #[test]
 fn typed_path_lookup_maps_utf8_byte_and_character_columns() {
     let text = "é /tmp/café";
-    let found =
-        target_at_char_col_for_style(text, 4, PathStyle::Posix).expect("column inside the path");
-    assert_eq!(found.target, DetectedTarget::PathCandidate("/tmp/café".into()));
-    assert_eq!(&text[found.start..found.end], "/tmp/café");
+    let found = target_candidates_at_char_col_for_style(text, 4, PathStyle::Posix, false);
+    let path = found
+        .iter()
+        .find(|matched| &text[matched.start..matched.end] == "/tmp/café")
+        .expect("column inside the path");
+    assert_eq!(path.target, DetectedTarget::PathCandidate("/tmp/café".into()));
 }
 
 /// Contextual bare-name scanning keeps provenance separate from explicit paths and URIs.
 #[test]
 fn contextual_bare_names_cover_ls_tokens_without_widening_target_scan() {
     let text = "drwxr-xr-x user 18 Aug 12:30 sonicterm";
-    let found = bare_name_at_char_col_for_style(text, 34, PathStyle::Posix)
-        .expect("column inside the ls name");
-    assert_eq!(found.target, DetectedTarget::BareName("sonicterm".into()));
-    assert_eq!(&text[found.start..found.end], "sonicterm");
+    let found = bare_names_at(text, 34, PathStyle::Posix);
+    assert!(found.contains(&("sonicterm".into(), "sonicterm")), "{found:?}");
     assert!(
         find_targets_for_style(text, PathStyle::Posix).is_empty(),
         "ordinary words must remain absent from explicit target APIs"
     );
 
-    let dotfile = bare_name_at_char_col_for_style(".DS_Store", 2, PathStyle::Posix)
-        .expect("dotfile is one contextual component");
-    assert_eq!(dotfile.target, DetectedTarget::BareName(".DS_Store".into()));
+    let dotfile = bare_names_at(".DS_Store", 2, PathStyle::Posix);
+    assert_eq!(dotfile, [(".DS_Store".into(), ".DS_Store")], "one contextual component");
+    let on_space = bare_names_at(text, 10, PathStyle::Posix);
     assert!(
-        bare_name_at_char_col_for_style(text, 10, PathStyle::Posix).is_none(),
-        "whitespace must not inherit the token before it"
+        !on_space.iter().any(|(name, _)| name == "drwxr-xr-x"),
+        "whitespace must not inherit the token before it: {on_space:?}"
     );
 }
 
@@ -328,13 +314,13 @@ fn contextual_bare_names_cover_ls_tokens_without_widening_target_scan() {
 fn contextual_bare_names_reject_non_components() {
     for candidate in [".", "..", "./file", "../file", "/tmp/file", "file:12", "a/b", "a\\b"] {
         assert!(
-            bare_name_at_char_col_for_style(candidate, 0, PathStyle::Posix).is_none(),
+            bare_names_at(candidate, 0, PathStyle::Posix).is_empty(),
             "unexpected contextual POSIX name {candidate:?}"
         );
     }
     for candidate in [".", "..", r".\file", r"C:\file", "file:12", "a/b", r"a\b"] {
         assert!(
-            bare_name_at_char_col_for_style(candidate, 0, PathStyle::Windows).is_none(),
+            bare_names_at(candidate, 0, PathStyle::Windows).is_empty(),
             "unexpected contextual Windows name {candidate:?}"
         );
     }
@@ -354,7 +340,7 @@ fn contextual_bare_names_reject_quoted_and_classified_output() {
         (r"sonicterm\ name", 2),
     ] {
         assert!(
-            bare_name_at_char_col_for_style(text, col, PathStyle::Posix).is_none(),
+            bare_names_at(text, col, PathStyle::Posix).is_empty(),
             "ambiguous output became a contextual target: {text:?}"
         );
     }
@@ -560,7 +546,7 @@ fn spaced_candidate_enumeration_is_bounded() {
 #[test]
 fn contextual_bare_lookup_preserves_uri_precedence() {
     for text in ["https://example.com", "mailto:user@example.com", "file:///tmp/a"] {
-        assert!(bare_name_at_char_col_for_style(text, 0, PathStyle::Posix).is_none());
+        assert!(bare_names_at(text, 0, PathStyle::Posix).is_empty());
     }
 }
 

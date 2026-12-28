@@ -12,12 +12,15 @@ core = None  # `terminal-compare.py`, set by it right after loading.
 # What a release is compared with, and in how many blocks. Fewer of either would show an easier lead.
 LEAD_TERMINALS = {"macOS": ("SonicTerm", "SonicTerm previous", "Ghostty", "Alacritty", "WezTerm"),
                   "Windows": ("SonicTerm", "SonicTerm previous", "WindowsTerminal", "WezTerm", "Rio")}
-LEAD_BLOCKS = 10
+LEAD_BLOCKS = 5
+# So few blocks can only suspect a loss: chance alone fills all five far more often than nine of ten. Then
+# both builds of SonicTerm run this many more, and the loss is decided once there are `DECIDING_BLOCKS`.
+ADDED_BLOCKS, DECIDING_BLOCKS = 5, 10
 # How much worse than the previous release a row may be, as a share of it, by the start of its label. The
 # rows that vary most between two runs of one build have the widest limits.
 LIMITS = {"Start": 0.25, "Idle query reply, p50": 0.15, "Idle query reply, p99": 0.25, "Output": 0.10,
           "CPU per": 0.10, "Idle CPU": 0.25, "Memory": 0.10, "Lifetime": 0.10}
-# A row this many limits worse needs one block less to count as certain: chance hardly ever goes so far.
+# A row this many limits worse may have one good block more and still count: chance seldom goes so far.
 SEVERE = 2
 # An idle terminal uses next to nothing, so a share of it means nothing below this many percentage points.
 IDLE_CPU_POINTS = 0.25
@@ -84,40 +87,80 @@ def lead_problem(rows):
     return None
 
 
-def loss_problem(data):
-    """Print how each row changed since the previous release. Return what is wrong if one is worse by more than
-    its limit, in the median and in all but one of the blocks both builds finished, or by more than
-    [`SEVERE`] limits in all but two.
+def suspected(data):
+    """The rows for which a measured comparison needs more blocks of both builds of SonicTerm: none unless it is
+    long enough for a release and yet too short to decide."""
+    if not LEAD_BLOCKS <= data["blocks"] < DECIDING_BLOCKS:
+        return []
+    return [label for label, *_, worse in changes(data, both_builds(data)) if worse]
 
-    A hosted machine can slow one build's median by chance. It hardly ever slows the same build past the
-    limit in nearly every block, because the builds take turns within a block. That holds only with nearly
-    all blocks at hand, so a block another terminal failed still counts here, and only one may be missing."""
+
+def both_builds(data):
+    """The figures of each build of SonicTerm in every block that both of them finished, also when another
+    terminal failed it."""
     figures = {name: {} for name in ("SonicTerm", core.PREVIOUS)}
     for record in data["records"]:
         if record["terminal"] in figures:
-            figures[record["terminal"]][record["block"]] = core.figures(record)
-    blocks, clear = sorted(set.intersection(*map(set, figures.values()))), []
-    if len(blocks) < max(data["blocks"] - 1, 1):
-        print(f"\nBoth builds of SonicTerm finished only {len(blocks)} of {data['blocks']} blocks.")
+            figures[record["terminal"]][record["block"]] = core.table().figures(record)
+    blocks = sorted(set.intersection(*map(set, figures.values())))
+    return {name: [values[block] for block in blocks] for name, values in figures.items()}
+
+
+def requested(data):
+    """How many blocks both builds of SonicTerm were asked for, the added ones included."""
+    return data["blocks"] + data.get("added_blocks", 0)
+
+
+def changes(data, figures):
+    """For each row its label, whether a smaller figure is better, the new and the old figures, in how many
+    blocks it is worse by more than its limit, and whether that is a loss: it is in the median and in every block,
+    or by more than `SEVERE` limits in the median and in all but one. Among `DECIDING_BLOCKS` or more, each may
+    have one good block more.
+
+    A hosted machine can slow one build's median by chance. It seldom slows the same build past the limit in
+    nearly every block, because the builds take turns within a block."""
+    spare = int(requested(data) >= DECIDING_BLOCKS)
+    count = len(figures["SonicTerm"])
+    for label, (_, smaller) in figures["SonicTerm"][0].items() if count else ():
+        new, old = ([values[label][0] for values in figures[name]] for name in figures)
+        medians = statistics.median(new), statistics.median(old)
+        beyonds = [sum(beyond(label, smaller, *pair, limits=limits) for pair in zip(new, old)) for limits in (1, SEVERE)]
+        worse = beyond(label, smaller, *medians) and beyonds[0] >= max(count - spare, 1) or (
+            beyond(label, smaller, *medians, limits=SEVERE) and beyonds[1] >= max(count - spare - 1, 1))
+        yield label, smaller, new, old, beyonds[0], worse
+
+
+def loss_problem(data):
+    """Print how each row changed since the previous release. Return what is wrong if one is clearly worse, or if
+    one is suspected to be and the added blocks that decide it are missing. Only one block of either build may be
+    missing, because a loss is judged by how many blocks show it."""
+    figures, wanted = both_builds(data), requested(data)
+    count = len(figures["SonicTerm"])
+    if count < max(wanted - 1, 1):
+        print(f"\nBoth builds of SonicTerm finished only {count} of {wanted} blocks.")
         return "too few blocks have both builds of SonicTerm"
+    if data.get("added_blocks"):
+        print(f"\nFive rounds suspected a loss since the previous release in {', '.join(data['suspected'])}, so "
+              f"{data['added_blocks']} more rounds of only SonicTerm and {core.PREVIOUS} followed. All {wanted} decide "
+              f"about losses; the table above has the first {data['blocks']}.")
+    decides = wanted >= DECIDING_BLOCKS
     print(f"\n| Compared with {core.PREVIOUS} | Change | Worse in |\n|---|---|---|")
-    notes = []
-    for label, (_, smaller) in figures["SonicTerm"][blocks[0]].items():
-        new, old = ([figures[name][block][label][0] for block in blocks] for name in figures)
+    clear, notes = [], []
+    for label, smaller, new, old, past_limit, worse in changes(data, figures):
         medians = statistics.median(new), statistics.median(old)
         change = f"{100 * (medians[0] / medians[1] - 1):+.1f}%" if medians[1] else f"{medians[0] - medians[1]:+.3g}"
         behind = sum(value > before if smaller else value < before for value, before in zip(new, old))
-        print(f"| {label} | {change} | {behind} of {len(blocks)} blocks |")
+        print(f"| {label} | {change} | {behind} of {count} blocks |")
         if not beyond(label, smaller, *medians):
             continue
-        counts = [sum(beyond(label, smaller, *pair, limits=limits) for pair in zip(new, old)) for limits in (1, SEVERE)]
-        certain = counts[0] >= max(len(blocks) - 1, 1) or (
-            beyond(label, smaller, *medians, limits=SEVERE) and counts[1] >= max(len(blocks) - 2, 1))
-        notes.append(f"- {label}: {medians[0]:.3g}, was {medians[1]:.3g}; so in {counts[0]} of {len(blocks)} blocks"
-                     + (", **which stops the release**" if certain else ", which can be chance"))
-        if certain:
+        verdict = ("can be chance" if not worse else "**stops the release**" if decides else
+                   "five more rounds must decide")
+        notes.append(f"- {label}: {medians[0]:.3g}, was {medians[1]:.3g}; so in {past_limit} of {count} blocks, which {verdict}")
+        if worse:
             clear.append(label)
     print(f"\nWorse than {core.PREVIOUS} by more than the limit:" + ("\n" + "\n".join(notes) if notes else " no row."))
+    if clear and not decides:
+        return f"a suspected loss needs {ADDED_BLOCKS} more rounds of both builds: {', '.join(clear)}"
     return f"clearly worse than the previous release: {', '.join(clear)}" if clear else None
 
 

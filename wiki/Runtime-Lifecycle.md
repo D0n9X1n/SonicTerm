@@ -285,9 +285,9 @@ zero and no terminating signal. The VT worker classifies the exit and sends
 | `None` | keep the pane and its scrollback visible |
 
 The worker, not the event loop, waits for exit status. PTY EOF and child status
-becoming observable are unordered. `observe_child_exit_cleanliness` polls for
-at most 250 ms with a 10 ms interval. It reports `None` on timeout or probe
-failure.
+becoming observable are unordered. `observe_child_exit_status` polls for
+at most 250 ms with a 10 ms interval. It reports `PaneExitStatus::Unknown`, sent
+as `None`, on timeout or probe failure.
 
 Unix and Windows discover exit differently.
 
@@ -386,7 +386,8 @@ Window keys start at one, are monotonic, and are removed on closure without
 reuse. Missing, removed, and zero keys do not mean main or frontmost. Native
 window close, tab and pane actions, and the exit that follows the last window
 closing decide from live topology only; an explicit Quit (menu, palette or the
-held chord) exits directly, whatever is open.
+repeated chord) exits whatever is open, once the question before a close, if any, is
+answered.
 Source-less menu actions may select the current window, but an explicitly named
 missing source never falls through to a different terminal.
 
@@ -460,7 +461,9 @@ pointer motion, OSC 52, and smoke maintenance do not suppress a coincident repai
 If no entry is due, servicing leaves the list intact. The next complete fold
 reuses storage for up to 256 entries and discards larger allocations before
 rebuilding. This does not limit how many deadlines can be armed. Command badge
-transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
+transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop. The system can still
+wake it for its own reasons, as macOS does while it measures an app's launch. A turn that
+brings no event before the armed deadline ends at once and leaves the wait as it is.
 
 A visible sibling or an active accessibility client can keep status line sampling
 running. A sample is not a redraw. `status_line_redraws` counts strip content
@@ -682,6 +685,14 @@ an explicitly reported bounded synchronous fallback. Live window transfers keep
 the same PTY and reservation instead of retiring them. Exact platform deadlines
 and incomplete-custody rules are in [Architecture Internals](Architecture-Internals).
 
+What the user closes first passes `ask_before_close`: the close actions, a tab's close
+button, the native close button and Quit. With `confirm_close = "running"` it reads local
+process metadata once for the panes that would end and asks when one is not an idle
+shell. The answer page is the palette's confirm page. Its pending close names a pane,
+tab or window by stable id and belongs to that palette session, so an answer never
+closes something that took its place. A pane whose process exited and the MCP
+`close_pane` tool do not pass it.
+
 If a pane was the only leaf, closing it closes the tab. Child windows are reaped
 when their last tab closes. The main window can become hidden while child
 windows remain. Its `WindowState` remains the identified main entry until a
@@ -717,7 +728,8 @@ policy also reaches this path.
 On macOS, the Cmd+Q chord uses a two-press guard. The first non-repeat press shows
 `Press ⌘Q one more time to quit`. A second press within five seconds exits.
 Auto-repeat is ignored. The explicit native Quit command can request exit
-without this key-chord guard.
+without this key-chord guard. When the question before a close opens, it replaces the
+guard: one answer quits.
 
 A queued redraw from a closed pane contains only `WindowId`. If that window
 still exists, it may request one harmless extra frame. If the id is stale, the

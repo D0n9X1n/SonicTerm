@@ -92,3 +92,16 @@ fn selection_and_cursor_text_are_held_dynamic_colors() {
         assert!(overrides.is_empty(), "{target:?}");
     }
 }
+
+/// Reverse video alone makes the store worth handing to the renderer. The setter reports a change
+/// once, and leaves the generation to the owner as the color setters do.
+#[test]
+fn reverse_video_is_a_program_change() {
+    let mut overrides = ColorOverrides::default();
+    assert!(overrides.set_reversed(true));
+    assert!(!overrides.set_reversed(true), "already swapped");
+    assert!(overrides.reversed() && !overrides.is_empty());
+    assert_eq!(overrides.generation(), 0);
+    assert!(overrides.set_reversed(false));
+    assert!(overrides.is_empty());
+}

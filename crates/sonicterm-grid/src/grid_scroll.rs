@@ -1,13 +1,27 @@
 use std::iter::repeat_n;
 
 use super::*;
-use crate::line::LineStorage;
+use crate::line::{Ejected, LineStorage};
+
+/// Rows of a region that move together in the time one fixed row takes to be put back.
+const FIXED_ROW_MOVES: usize = 6;
 
 impl RowSlot {
     /// Reuse a unique buffer, or replace a pinned row without copying any of its discarded cells.
-    fn recycle(&mut self, cols: usize, fill: Cell, allocations: &mut u64) {
+    fn recycle(
+        &mut self,
+        cols: usize,
+        fill: Cell,
+        buffers: &mut RowBuffers,
+        allocations: &mut u64,
+    ) {
         if let Some(line) = self.unique() {
             // When: unique lends the line, no view reads it, so its own buffer becomes the blank.
+            if line.len() == cols && line.blank_text(&fill) {
+                // When: blank_text reset the codes, the row is ready for more text.
+                return;
+            }
+            line.keep_boxes(buffers);
             if line.blank_in_place(cols, &fill) {
                 // When: blank_in_place reset only the written columns, the rest already repeats fill.
                 return;
@@ -54,14 +68,14 @@ impl Grid {
                 break;
             };
             self.lines_scrolled = self.lines_scrolled.saturating_add(1);
-            let stamp = self.row_content_seq.pop_front();
             if self.scrollback_limit == 0 {
-                // When: scrollback_limit is zero, recycle without copying the ejected contents or stamp.
-                row.recycle(cols, fill, &mut self.row_storage_allocs);
+                // When: scrollback_limit is zero, recycle without copying the ejected contents. Every
+                // position gets a new stamp below, so none moves with its row.
+                row.recycle(cols, fill, &mut self.row_buffers, &mut self.row_storage_allocs);
                 self.visible.push_back(row);
-                self.row_content_seq.push_back(changed_at);
                 continue;
             }
+            let stamp = self.row_content_seq.pop_front();
             // An assignment through row_mut can replace the line's stamp. Do not detach a shared
             // row to store a stamp it already has, or just to compress it for history.
             if let Some(stamp) = stamp.filter(|stamp| *stamp > row.read().content_seq()) {
@@ -70,15 +84,30 @@ impl Grid {
             // Full history gives up its oldest row first, so the arriving one can reuse its buffers.
             let mut spare = None;
             if self.scrollback.len() >= self.scrollback_limit {
-                let oldest = self.drain_scrollback_prefix(1).next();
+                let oldest = self.evict_oldest_row();
                 // A row a view still reads keeps its buffers.
-                spare = oldest.and_then(|mut slot| slot.unique().map(Line::take_emptied));
+                let buffers = &mut self.row_buffers;
+                spare = oldest
+                    .and_then(|mut slot| slot.unique().map(|line| line.take_emptied(buffers)));
             }
             let buffers = &mut self.row_buffers;
-            let ejected = row.unique().and_then(|line| {
-                line.pack_text_for_history(&mut spare, buffers)
-                    .or_else(|| line.compact_for_history(&mut spare))
-            });
+            let packed =
+                row.unique().and_then(|line| line.pack_text_for_history(&mut spare, buffers));
+            let next = packed.and_then(|_| Line::next_text(cols, &fill, changed_at, buffers));
+            if let Some(next) = next {
+                // When: next is there, the row left as text and the one below starts as text at once.
+                self.row_storage_allocs += u64::from(packed == Some(true));
+                self.scrollback.push_back(row);
+                self.visible.push_back(RowSlot::Owned(next));
+                self.row_content_seq.push_back(changed_at);
+                continue;
+            }
+            let ejected = match packed {
+                Some(allocated) => {
+                    Some(Ejected { cells: buffers.take_blank().unwrap_or_default(), allocated })
+                }
+                None => row.unique().and_then(|line| line.compact_for_history(&mut spare, buffers)),
+            };
             let mut cells = match ejected {
                 Some(ejected) => {
                     self.row_storage_allocs += u64::from(ejected.allocated);
@@ -119,26 +148,9 @@ impl Grid {
             // With no history, absolute rows are fixed screen positions. Every
             // one received different content after the rotation, not just the
             // newly blank row at the bottom.
-            for (row_seq, row) in self.row_content_seq.iter_mut().zip(self.visible.iter_mut()) {
-                *row_seq = changed_at;
-                row.stamp_live_position(changed_at);
-            }
+            self.row_content_seq.make_contiguous().fill(changed_at);
         }
-        // Enforce the retained budget on the scroll path, amortized.
-        //
-        // Alt-screen transitions and resizes enforce it too, but ordinary output
-        // reaches neither, and `cat` alone can fill history past the budget.
-        //
-        // Amortized because the check walks every row: per-scroll it would
-        // make a long `cat` quadratic in history depth. One walk per
-        // `ROWS_BETWEEN_BUDGET_CHECKS` scrolls bounds the overshoot to that
-        // many rows while keeping the scroll path linear.
-        self.rows_since_budget_check = self.rows_since_budget_check.saturating_add(line_count);
-        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS {
-            self.rows_since_budget_check = 0;
-            let budget_bytes = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
-            self.trim_scrollback_to_reported_budget(budget_bytes);
-        }
+        self.check_history_budget(line_count);
 
         // Every row's content shifted up — the entire visible region
         // changed identity, so every cached span set is stale. The dirty
@@ -147,6 +159,24 @@ impl Grid {
         // and costs nothing at terminal row counts (~40).
         self.mark_all();
         self.bump();
+    }
+
+    /// Enforce the retained budget on the scroll path, amortized, after `line_count` rows entered history.
+    ///
+    /// Alt-screen transitions and resizes enforce it too, but ordinary output reaches neither, and
+    /// `cat` alone can fill history past the budget. The check walks every row: per scroll it would
+    /// make a long `cat` quadratic in history depth. One walk per `ROWS_BETWEEN_BUDGET_CHECKS`
+    /// scrolls bounds the overshoot to that many rows while keeping the scroll path linear. That
+    /// many wide, rich rows can hold several budgets, so history past the whole budget by itself, a
+    /// sum that is kept, is cut at once.
+    pub(super) fn check_history_budget(&mut self, line_count: usize) {
+        self.rows_since_budget_check = self.rows_since_budget_check.saturating_add(line_count);
+        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS
+            || self.scrollback.totals().held() > GRID_BUDGET_BYTES
+        {
+            self.rows_since_budget_check = 0;
+            self.trim_scrollback_to_reported_budget(GRID_BUDGET_BYTES);
+        }
     }
 
     /// Scroll the visible region DOWN by `line_count` lines: every row
@@ -183,7 +213,7 @@ impl Grid {
                 // When: the visible deque pop returns `None`, stop rather than inventing rows.
                 break;
             };
-            row.recycle(cols, fill, &mut self.row_storage_allocs);
+            row.recycle(cols, fill, &mut self.row_buffers, &mut self.row_storage_allocs);
             self.visible.push_front(row);
         }
         self.clear_soft_wraps_in_visible_range(0, rows);
@@ -252,19 +282,43 @@ impl Grid {
         }
         self.invalidate_input_on_row_move(top_i, bot_i);
         let blank_start = bot_i + 1 - line_count;
-        for row in top_i..blank_start {
-            self.visible.swap(row, row + line_count);
-        }
-        for (slot, fill) in
-            self.visible.range_mut(blank_start..=bot_i).zip(repeat_n(fill, line_count))
-        {
-            slot.recycle(self.cols as usize, fill, &mut self.row_storage_allocs);
+        self.move_region_up(top_i, bot_i, line_count);
+        for (row, fill) in (blank_start..=bot_i).zip(repeat_n(fill, line_count)) {
+            let (buffers, allocations) = (&mut self.row_buffers, &mut self.row_storage_allocs);
+            self.visible[row].recycle(self.cols as usize, fill, buffers, allocations);
         }
         let bottom = bottom.min(self.rows.saturating_sub(1));
         self.clear_soft_wraps_in_visible_range(top_i, bot_i.saturating_add(2));
         self.mark_range(top, bottom);
         self.content_changed_range(top, bottom);
         self.bump();
+    }
+
+    /// Move the first `line_count` rows of the region `[top, bottom]` behind its other rows.
+    fn move_region_up(&mut self, top: usize, bottom: usize, line_count: usize) {
+        let below = self.visible.len() - 1 - bottom;
+        if line_count > 1 || FIXED_ROW_MOVES * (top + below) >= bottom - top {
+            // When: line_count is above one or many rows are fixed, moving the region is the shorter way.
+            self.region_slots(top, bottom).rotate_left(line_count);
+            return;
+        }
+        // Turning the ring moves every row at no cost, so only the fixed rows are put back: the ones
+        // above the region step over its first row, and the ones below it do after the turn.
+        for row in (0..top).rev() {
+            self.visible.swap(row, row + 1);
+        }
+        self.visible.rotate_left(1);
+        for row in (bottom + 1..=bottom + below).rev() {
+            self.visible.swap(row, row - 1);
+        }
+    }
+
+    /// The rows `[top, bottom]` as one slice, which moves in one step.
+    fn region_slots(&mut self, top: usize, bottom: usize) -> &mut [RowSlot] {
+        if !self.visible.as_slices().1.is_empty() {
+            self.visible.make_contiguous();
+        }
+        &mut self.visible.as_mut_slices().0[top..=bottom]
     }
 
     /// Scroll a sub-region `[top, bottom]` (inclusive, visible-row
@@ -295,14 +349,16 @@ impl Grid {
             return;
         }
         self.invalidate_input_on_row_move(top_i, bot_i);
-        // Shift from the bottom so each source is consumed before it can be overwritten.
-        for row in (top_i + line_count..=bot_i).rev() {
-            self.visible.swap(row, row - line_count);
-        }
+        self.region_slots(top_i, bot_i).rotate_right(line_count);
         for (slot, fill) in
             self.visible.range_mut(top_i..top_i + line_count).zip(repeat_n(fill, line_count))
         {
-            slot.recycle(self.cols as usize, fill, &mut self.row_storage_allocs);
+            slot.recycle(
+                self.cols as usize,
+                fill,
+                &mut self.row_buffers,
+                &mut self.row_storage_allocs,
+            );
         }
         let bottom = bottom.min(self.rows.saturating_sub(1));
         self.clear_soft_wraps_in_visible_range(top_i, bot_i.saturating_add(2));

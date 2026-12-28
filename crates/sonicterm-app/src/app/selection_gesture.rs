@@ -9,7 +9,8 @@
 //! whose cell the held grid no longer has, installs no gesture. Ownership is
 //! checked before any layout lookup, so a closed pane or a tab switch cancels
 //! the drag even when no frame has drawn since, and any real resize of the press
-//! pane's grid cancels it at the next move.
+//! pane's grid cancels it at the next move. Shift+click binds the anchor the
+//! selection already had instead of the pressed cell, so the click extends it.
 
 use sonicterm_gpu::core::{build_snapped_cell_x, pixel_to_local_col, PaneLayoutSnapshot};
 use sonicterm_grid::grid::Grid;
@@ -21,7 +22,10 @@ use sonicterm_vt::vt::MouseTracking;
 use std::time::Instant;
 
 use super::prompt_click::PromptPress;
-use super::{selection_gesture, WindowState, MULTI_CLICK_MS};
+use super::selection_drag::EdgeScroll;
+use super::{
+    invalidate_selection_for_content, selection_gesture, PaneState, WindowState, MULTI_CLICK_MS,
+};
 
 /// One successfully applied motion. The grid key includes both incarnation and content
 /// sequence because edits outside a word can change its boundaries without moving the pointer.
@@ -54,9 +58,42 @@ pub(crate) struct SelectionAnchor {
     evicted: u64,
     /// Absolute scrollback row and column of the pressed cell.
     cell: (u64, u16),
+    /// The next scroll step while the pointer is held past the press pane's top or bottom edge.
+    pub(super) scroll: Option<EdgeScroll>,
+}
+
+/// What an admitted local press binds: its gesture's anchor, and the selection it shows at once.
+struct LocalPress {
+    anchor: SelectionAnchor,
+    selection: Selection,
+    mode: SelectMode,
+    prompt: Option<PromptPress>,
+    /// The press moved the end of an existing selection, so it is no click of its own.
+    extends: bool,
 }
 
 impl SelectionAnchor {
+    /// Bind absolute `cell` of `pane_id`'s `grid` to the tab and grid identity it was read under.
+    fn at(grid: &Grid, pane_id: u64, tab: (TabId, u64), cell: (u64, u16)) -> Self {
+        Self {
+            last_drag: None,
+            pane_id,
+            tab_id: tab.0,
+            tab_activation: tab.1,
+            on_alt_screen: grid.is_alt(),
+            screen_epoch: grid.screen_epoch(),
+            size_generation: grid.size_generation(),
+            evicted: grid.scrollback_evicted(),
+            cell,
+            scroll: None,
+        }
+    }
+
+    /// Whether the press landed on the alternate screen, which keeps no history to scroll.
+    pub(super) fn on_alt_screen(self) -> bool {
+        self.on_alt_screen
+    }
+
     /// The pane that received the press.
     pub(super) fn pane_id(self) -> u64 {
         self.pane_id
@@ -119,21 +156,12 @@ fn capture_press(
         // When: `row`, `col`, or `abs_row` names a cell the held grid lacks, bind nothing.
         return None;
     }
-    let anchor = SelectionAnchor {
-        last_drag: None,
-        pane_id,
-        tab_id: tab.0,
-        tab_activation: tab.1,
-        on_alt_screen: grid.is_alt(),
-        screen_epoch: grid.screen_epoch(),
-        size_generation: grid.size_generation(),
-        evicted: grid.scrollback_evicted(),
-        cell: (abs_row, col),
-    };
+    let anchor = SelectionAnchor::at(grid, pane_id, tab, (abs_row, col));
     let selection = match mode {
         SelectMode::Word => Selection::word_at(grid, abs_row, col),
         SelectMode::Line => Selection::line_at(grid, abs_row),
         SelectMode::Cell => Selection::new(abs_row, col),
+        SelectMode::Block => Selection::block((abs_row, col), (abs_row, col)),
     };
     let selection = selection.with_content_state(
         pane_id,
@@ -146,7 +174,7 @@ fn capture_press(
 
 /// Selection from `anchor` to the absolute `cursor` cell at `mode` granularity.
 ///
-/// Cell drags carry an exact content fingerprint; word and line drags recompute
+/// Cell and block drags carry an exact content fingerprint; word and line drags recompute
 /// their span from the grid, as the press-time helpers do.
 fn drag_selection(
     grid: &Grid,
@@ -168,6 +196,9 @@ fn drag_selection(
         SelectMode::Word => bind(Selection::word_drag(grid, anchor.cell, cursor)),
         SelectMode::Line => bind(Selection::line_drag(grid, anchor.cell.0, cursor.0)),
         SelectMode::Cell => bind(cell_span(anchor.cell, cursor)).with_content_fingerprint(grid),
+        SelectMode::Block => {
+            bind(Selection::block(anchor.cell, cursor)).with_content_fingerprint(grid)
+        }
     }
 }
 
@@ -202,6 +233,8 @@ fn press_pane_cell(layout: PaneLayoutSnapshot, pointer_x: f32, pointer_y: f32) -
 
 impl WindowState {
     /// Admit one coherent local press before replacing its window's focus, selection, and gesture.
+    ///
+    /// Shift extends the pane's selection, and Alt on a single click selects a block.
     pub(super) fn begin_local_selection(
         &mut self,
         pane_id: u64,
@@ -211,9 +244,10 @@ impl WindowState {
         let mode = match click_count {
             2 => SelectMode::Word,
             3 => SelectMode::Line,
+            _ if self.modifiers.alt_key() => SelectMode::Block,
             _ => SelectMode::Cell,
         };
-        let Some((anchor, selection, prompt)) =
+        let Some(LocalPress { anchor, selection, mode, prompt, extends }) =
             self.capture_local_press(pane_id, viewport_cell, mode)
         else {
             // When: `capture_local_press` found no coherent in-grid press; bind no gesture.
@@ -222,6 +256,10 @@ impl WindowState {
         };
         // The admitted press replaces the prior pane's selection in one edit, without a separate clear.
         let focus_change = self.begin_pane_focus_change(pane_id);
+        if extends {
+            // The next click at this cell is a first click, not the second of a double-click.
+            self.click_count = 0;
+        }
         self.select_mode = mode;
         self.select_anchor = anchor.cell;
         self.set_selection(Some(selection));
@@ -240,8 +278,8 @@ impl WindowState {
         true
     }
 
-    /// Anchor, initial selection and, for a single click, the prompt under the press in
-    /// `pane_id`, all from one snapshot.
+    /// Anchor, initial selection and, for a plain click, the prompt under the press in
+    /// `pane_id`, all from one snapshot. A press that extends the selection keeps its anchor.
     ///
     /// `None` when `pane_id` is not in the active tab, its parser is contended,
     /// or the pressed cell is outside its held grid.
@@ -250,7 +288,7 @@ impl WindowState {
         pane_id: u64,
         viewport_cell: (u16, u16),
         mode: SelectMode,
-    ) -> Option<(SelectionAnchor, Selection, Option<PromptPress>)> {
+    ) -> Option<LocalPress> {
         let tab = (self.tabs.active()?.id, self.tabs.activation());
         let tab_state = self.tab_states.get(self.tabs.active_index())?;
         if !tab_state.tree.contains_pane(pane_id)
@@ -263,29 +301,66 @@ impl WindowState {
         let parser = pane.parser.try_lock()?;
         let grid = parser.grid();
         let view_top = pane.resolved_view_top(grid);
+        if let Some(press) = self.extending_press(pane, grid, (pane_id, tab), viewport_cell) {
+            // When: Shift extends the pane's own selection, the click count and prompt play no part.
+            return Some(press);
+        }
         let (anchor, selection) = capture_press(grid, pane_id, tab, view_top, viewport_cell, mode)?;
         // Only a single click can become a prompt click; word and line clicks select.
         let prompt = (mode == SelectMode::Cell)
             .then(|| PromptPress::latch(&parser, view_top, self.modifiers))
             .flatten();
-        Some((anchor, selection, prompt))
+        Some(LocalPress { anchor, selection, mode, prompt, extends: false })
     }
 
-    /// Extend the local selection toward a pointer at physical pixels `pointer_x`, `pointer_y`.
+    /// The press that moves the free end of the window's selection to `viewport_cell`, or `None`
+    /// when a new selection starts: without Shift, with no live selection in this pane, or while
+    /// its program tracks the mouse, where Shift is the only way to select anew.
+    ///
+    /// The selection keeps its unit: words, lines and blocks grow as such. Alt makes it a block.
+    fn extending_press(
+        &self,
+        pane: &PaneState,
+        grid: &Grid,
+        (pane_id, tab): (u64, (TabId, u64)),
+        viewport_cell: (u16, u16),
+    ) -> Option<LocalPress> {
+        let tracked = pane.pointer_modes().tracking() != MouseTracking::Off;
+        if !self.modifiers.shift_key() || tracked {
+            // When: Shift is up, or `tracked` makes Shift the claim on the press, select anew.
+            return None;
+        }
+        let (mut selection, mut anchor_cell) = (self.selection, self.select_anchor);
+        if invalidate_selection_for_content(&mut selection, &mut anchor_cell, pane_id, grid) {
+            // When: `invalidate_selection_for_content` drops it, the selected text is gone.
+            return None;
+        }
+        let selection = selection.filter(|selection| !selection.is_empty())?;
+        let (row, col) = viewport_cell;
+        let cursor = (pane.resolved_view_top(grid) + u64::from(row), col);
+        if row >= grid.rows || col >= grid.cols || grid.row_at_abs(cursor.0).is_none() {
+            // When: `row`, `col` or `cursor` names a cell the held grid lacks, bind nothing.
+            return None;
+        }
+        // A selection no drag made has no recorded anchor, so its own start is the fixed end.
+        if !selection.contains(anchor_cell.0, anchor_cell.1) {
+            anchor_cell = selection.start;
+        }
+        let mode = if self.modifiers.alt_key() { SelectMode::Block } else { self.select_mode };
+        let anchor = SelectionAnchor::at(grid, pane_id, tab, anchor_cell);
+        let selection = drag_selection(grid, anchor, cursor, mode);
+        Some(LocalPress { anchor, selection, mode, prompt: None, extends: true })
+    }
+
+    /// Extend the local selection toward a pointer at physical pixels `pointer_x`, `pointer_y`,
+    /// with the press pane's layout from `layout_of`.
     ///
     /// Ownership is checked before any layout lookup, so a gesture whose pane
     /// or tab has gone is cancelled even when no frame has drawn since. Motion
     /// then resolves against the press pane's rendered cell grid, clamping a
     /// pointer over another pane, a gap, or outside every pane into it.
     /// Returns whether the selection changed.
-    pub(super) fn extend_local_selection(&mut self, pointer_x: f32, pointer_y: f32) -> bool {
-        self.extend_local_selection_with(pointer_x, pointer_y, |window, pane_id| {
-            window.renderer.as_ref()?.pane_layout(pane_id)
-        })
-    }
-
-    /// Same as `extend_local_selection`, with the press pane's layout from `layout_of`.
-    fn extend_local_selection_with(
+    pub(super) fn extend_local_selection_with(
         &mut self,
         pointer_x: f32,
         pointer_y: f32,
@@ -351,7 +426,7 @@ impl WindowState {
         }
         let replaces = match (self.select_mode, self.selection.as_ref()) {
             (_, None) => false,
-            (SelectMode::Cell, Some(current)) => !current.anchored,
+            (SelectMode::Cell | SelectMode::Block, Some(current)) => !current.anchored,
             (SelectMode::Word | SelectMode::Line, Some(_)) => true,
         };
         if !replaces {
@@ -395,7 +470,7 @@ impl WindowState {
     }
 
     /// The recorded anchor of a local gesture, if any.
-    fn local_selection_anchor(&self) -> Option<SelectionAnchor> {
+    pub(super) fn local_selection_anchor(&self) -> Option<SelectionAnchor> {
         self.pointer_gesture
             .filter(|gesture| gesture.owner == PointerGestureOwner::Local)
             .and_then(|gesture| gesture.anchor)
@@ -412,7 +487,7 @@ impl WindowState {
     }
 
     /// Drop a local gesture so later motion cannot extend; the selection is kept.
-    fn cancel_local_selection(&mut self) {
+    pub(super) fn cancel_local_selection(&mut self) {
         let local =
             self.pointer_gesture.is_some_and(|gesture| gesture.owner == PointerGestureOwner::Local);
         if local {
@@ -490,57 +565,6 @@ impl WindowState {
         self.last_click_cell = (row, col);
         self.click_count = count;
         count
-    }
-
-    /// Resolve a viewport row and its selection identity under one nonblocking parser guard.
-    /// A missing or busy pane cannot supply an absolute row.
-    pub fn viewport_row_selection_state(
-        &self,
-        viewport_row: u16,
-    ) -> Option<(u64, u64, u64, bool, u64)> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let state = (
-            view_top + viewport_row as u64,
-            pane_id,
-            grid.content_seq(),
-            grid.is_alt(),
-            grid.scrollback_evicted(),
-        );
-        drop(guard);
-        Some(state)
-    }
-
-    /// Cell-mode drag for this window's active pane with an exact content fingerprint.
-    pub fn cell_drag_selection(
-        &self,
-        anchor: (u64, u16),
-        cursor_viewport_row: u16,
-        col: u16,
-    ) -> Option<Selection> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let cursor_abs = view_top + u64::from(cursor_viewport_row);
-        let mut selection = Selection::new(anchor.0, anchor.1);
-        selection.extend(cursor_abs, col);
-        let selection = selection
-            .with_content_state(
-                pane_id,
-                grid.content_seq(),
-                grid.is_alt(),
-                grid.scrollback_evicted(),
-            )
-            .with_content_fingerprint(grid);
-        drop(guard);
-        Some(selection)
     }
 }
 

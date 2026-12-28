@@ -35,6 +35,25 @@ theme = "wezterm"
 使用名称时，SonicTerm 先查找 `~/.sonicterm/themes/<name>.toml`，再查找内置
 资产。看起来像路径的值会直接使用。配置重载规则见 [配置](Configuration-zh-CN)。
 
+### 跟随系统
+
+要跟随系统的浅色和深色模式，请为每种模式各写一个主题：
+
+```toml
+theme = { light = "github-light", dark = "wezterm" }
+```
+
+两个名称都必须写，查找方式与单个名称相同。SonicTerm 启动时使用系统当前模式对应的主题，并在模式
+改变时切换所有窗口。开启了配色方案更新（DEC 模式 2031）的程序会收到通知，与其它主题变化后相同。
+如果新主题无法加载，当前主题保持不变，并有一条通知说明原因。
+
+- 在 macOS 和 Windows 上，系统报告应用的外观模式。
+- 在 Linux 上，桌面的设置 portal 报告它。只有明确的深色偏好才算深色，因为 GNOME 对浅色样式报告
+  “无偏好”。portal 回答之前，第一个窗口可能短暂显示深色主题。没有 portal 时，保持深色主题。
+
+在选择器中或用 `apply_theme` 选择的主题在本次会话中保持不变。下一次 **Reload Config** 会重新
+跟随系统。
+
 ### 预览和切换主题
 
 命令面板中的 **Theme: Choose…**（`choose_theme`）列出所有内置主题，以及
@@ -166,4 +185,5 @@ SonicTerm 还会清除文字与行 cache，让下一帧使用新颜色。
 
 启动时，如果所选主题不存在、不可读或 TOML 格式错误，SonicTerm 会记录 warning，
 并回退到内置 `wezterm`。执行 **Reload Config** 或 `apply_theme` action 时，主题
-加载失败会记录错误，并继续显示当前主题。
+加载失败会记录错误，并继续显示当前主题。启动或重载时的失败还会显示一条通知；见
+[配置](Configuration-zh-CN#无法加载的文件)。

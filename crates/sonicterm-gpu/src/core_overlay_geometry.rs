@@ -240,7 +240,7 @@ impl GpuRenderer {
         // cache so quick-select hint backgrounds share device-pixel
         // edges with adjacent glyph cells at fractional DPI.
         let raw_fallback = snapped_cell_x.is_empty();
-        for hint in &quick_select.hints {
+        for (hint, letters) in quick_select.remaining() {
             let Some(visible_row) = quick_select_hint_display_row(
                 quick_select,
                 hint,
@@ -252,13 +252,14 @@ impl GpuRenderer {
                 continue;
             };
             let (x, w) = if raw_fallback {
-                (origin_x + hint.col_start as f32 * self.cell_w, self.cell_w)
+                (origin_x + hint.col_start as f32 * self.cell_w, letters.len() as f32 * self.cell_w)
             } else {
                 // When: `!raw_fallback` — a real snapped-edge cache, so hint
                 // backgrounds share device-pixel edges with glyph cells.
-                let col = (hint.col_start).min(snapped_cell_x.len().saturating_sub(2));
-                let lo = snapped_cell_x[col];
-                let hi = snapped_cell_x[col + 1];
+                let cols = snapped_cell_x.len() - 1;
+                let columns = quick_select_label_columns(hint.col_start, letters, cols);
+                let lo = snapped_cell_x[columns.start];
+                let hi = snapped_cell_x[columns.end];
                 (lo, hi - lo)
             };
             let y = origin_y + visible_row as f32 * self.cell_h;

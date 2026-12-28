@@ -6,11 +6,11 @@
 
 use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, GridView, UnderlineStyle};
 use sonicterm_grid::hyperlink::HyperlinkId;
-use sonicterm_grid::line::{Line, LineStorage};
+use sonicterm_grid::line::{shared_table_bytes, Line, LineStorage};
 
 #[path = "support/heap_counter.rs"]
 mod heap_counter;
-use heap_counter::{alloc_events, live};
+use heap_counter::{alloc_events, live, PEAK};
 #[path = "support/grid_ops.rs"]
 mod grid_ops;
 use grid_ops::GridPair;
@@ -208,7 +208,8 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
     grid.scroll_up(1);
     // The full-width span is uniformly rich. The blank scroll fill needs none of those
     // payloads, so only the single cluster buffer may allocate.
-    for span in [1, 10, 20, 40, 80] {
+    // The first evicted row with rare attributes also makes the pool that keeps their boxes.
+    for (round, span) in [1, 1, 1, 1, 10, 20, 40, 80].into_iter().enumerate() {
         let row = grid.row_mut(0);
         for (column, cell) in row.iter_mut().enumerate() {
             if column < 40 || span == 80 {
@@ -225,7 +226,7 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
         let storage = grid.row_storage_allocs();
         let before = alloc_events();
         grid.scroll_up(1);
-        assert_eq!(alloc_events() - before, 1, "span {span}");
+        assert_eq!(alloc_events() - before, 1 + usize::from(round == 2), "span {span}");
         assert_eq!(grid.row_storage_allocs() - storage, 1);
         let reads = alloc_events();
         let stored = grid.scrollback_row(1).unwrap();
@@ -336,17 +337,16 @@ fn every_arriving_form_replaces_every_evicted_one_without_a_stale_payload() {
 
 /// Random output, edits, pins, evictions and resizes leave both grids charged exactly what they
 /// hold, and dropping them returns every byte. A row that wrongly believed its cells own nothing
-/// would leak them here. A style that keeps coming back gets a block of cells that all rows share and no
-/// grid is charged for, so whole blocks may be left, and never fewer than before.
+/// would leak them here. A style or a marked letter that keeps coming back gets cells that all rows share
+/// and no grid is charged for, so exactly those bytes may be left, and never fewer than before.
 #[test]
 fn random_output_is_charged_and_released_to_the_byte() {
-    const SHARED_BLOCK_BYTES: isize = (95 * size_of::<Cell>()) as isize;
+    let shared_at_start = shared_table_bytes();
     let mut shared = 0;
     let mut check = |uncharged: isize, context: &str| {
-        assert!(
-            uncharged >= shared && uncharged % SHARED_BLOCK_BYTES == 0,
-            "{context}: {uncharged}"
-        );
+        // Another test's thread can add to the tables too, but not to what this thread allocated.
+        let most = (shared_table_bytes() - shared_at_start) as isize;
+        assert!((shared..=most).contains(&uncharged), "{context}: {uncharged} of {most}");
         shared = uncharged;
     };
     let start = live();
@@ -364,4 +364,87 @@ fn random_output_is_charged_and_released_to_the_byte() {
         drop(pair);
         check(live() - start, &format!("seed {seed}: residual allocation"));
     }
+}
+
+/// Tab stops that a program sets or clears cost the grid a table of its own, on whichever screen is shown.
+/// It is charged while it exists and given back with a reset.
+#[test]
+fn custom_tab_stops_are_charged_until_they_are_reset() {
+    let baseline = live();
+    let mut grid = Grid::new(20, 3);
+    let plain = charged(&grid);
+    grid.clear_tab_stops();
+    assert!(charged(&grid) > plain);
+    check_heap(&grid, baseline);
+    grid.enter_alt_screen();
+    grid.set_tab_stop(true);
+    check_heap(&grid, baseline);
+    grid.leave_alt_screen();
+    grid.reset_tab_stops();
+    assert_eq!(charged(&grid), plain);
+    check_heap(&grid, baseline);
+}
+
+/// A full wide screen makes half a million rows of one column, of which the screen and history keep a
+/// few thousand. The rest never wait in memory together.
+#[test]
+fn a_very_narrow_resize_never_holds_every_row() {
+    let mut grid = Grid::new(4096, 128);
+    for row in 0..128 {
+        for column in 0..4096_u32 {
+            grid.row_mut(row)[column as usize] = plain(char::from(b'a' + (column % 26) as u8));
+        }
+    }
+    grid.goto(127, 4095);
+    let start = live();
+    PEAK.set(start);
+    grid.resize(1, 128);
+    assert_eq!(grid.scrollback_len(), 1_000);
+    // The old screen is let go row by row, so the new rows need little room beside it.
+    let grown = PEAK.get() - start;
+    assert!(grown < 1 << 20, "{grown} bytes");
+}
+
+/// Rows of history that fit a much wider screen grow with it. Each is stored compactly before the next
+/// one is read, also one too short or too varied to be stored as codes, so none of them costs its width.
+#[test]
+fn history_rows_that_grow_never_wait_as_cells() {
+    // More kinds of cells than one palette holds.
+    let varied: Vec<_> = (0..300_u32)
+        .map(|index| {
+            let color = Color::Rgb(index as u8, (index >> 8) as u8, 9);
+            Cell::plain('x', color, Color::Default, CellFlags::empty())
+        })
+        .collect();
+    let short = vec![plain('a'), plain('b')];
+    for (cells, rows) in [(short, 1_500), (varied, 400)] {
+        let mut grid = Grid::new(cells.len() as u16, 4);
+        grid.set_scrollback_limit(rows);
+        for _ in 0..rows {
+            grid.row_mut(3).as_flat_slice_mut().clone_from_slice(&cells);
+            grid.scroll_up(1);
+        }
+        grid.goto(3, 0);
+        let start = live();
+        PEAK.set(start);
+        grid.resize(4096, 4);
+        let grown = PEAK.get() - start;
+        assert!(grown < 1 << 20, "{} columns: {grown} bytes", cells.len());
+        assert_eq!((grid.scrollback_len(), grid.budget_trimmed_rows()), (rows, 0));
+        assert_eq!(grid.scrollback_row(rows - 1).unwrap()[1], cells[1]);
+    }
+}
+
+/// Blank rows above the cursor cannot stay on a lower screen, so they are not kept until it is reached.
+#[test]
+fn blank_rows_above_the_cursor_do_not_wait() {
+    let mut grid = Grid::new(2, 4096);
+    grid.goto(4095, 0);
+    let start = live();
+    PEAK.set(start);
+    grid.resize(4096, 16);
+    // The new screen has 16 rows of cells. A few more are held while rows move.
+    let grown = PEAK.get() - start;
+    let row_bytes = 4096 * size_of::<Cell>() as isize;
+    assert!(grown < 24 * row_bytes, "{} rows", grown / row_bytes);
 }

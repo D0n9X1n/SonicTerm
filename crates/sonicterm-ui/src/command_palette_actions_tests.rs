@@ -109,3 +109,34 @@ fn the_titlebar_toggle_is_listed_only_where_the_titlebar_switches() {
     }
     assert!(all_actions().contains(&Action::ToggleIntegratedTitlebar), "always bindable");
 }
+
+/// Clearing the scrollback is a palette command under its usual words. Text to send is listed only
+/// when a key is bound to it, and its row shows the key, never the text.
+#[test]
+fn clear_scrollback_is_listed_and_bound_text_hides_its_content() {
+    use sonicterm_cfg::keymap::{ActionWrapper, Binding, Meta};
+    let send = Action::SendText(sonicterm_types::TypedText("hunter2".into()));
+    let mut keymap =
+        Keymap { meta: Meta { name: "test".into(), version: "1".into() }, bindings: Vec::new() };
+    let mut palette = CommandPalette::new();
+    palette.set_keymap(&keymap, &translator("en"));
+    palette.set_query("clear history");
+    assert!(palette.visible().iter().any(|entry| **entry == Command(Action::ClearScrollback)));
+    palette.set_query("send text");
+    assert!(!palette.visible().iter().any(|entry| matches!(entry, Command(Action::SendText(_)))));
+
+    keymap.bindings.push(Binding { keys: "f8".into(), action: ActionWrapper(send.clone()) });
+    for (locale, label) in [("en", "Send Text"), ("zh-CN", "发送文字"), ("ja", "テキストを送信")]
+    {
+        palette.set_keymap(&keymap, &translator(locale));
+        palette.set_query("send text");
+        let index = palette
+            .visible()
+            .iter()
+            .position(|entry| **entry == Command(send.clone()))
+            .expect("a bound text is listed");
+        assert_eq!(palette.label_for_visible_index(index), Some(label));
+        assert_eq!(palette.shortcut_hint_for_visible_index(index), Some("F8"));
+    }
+    assert!(!action_display_name(&send).contains("hunter2"));
+}

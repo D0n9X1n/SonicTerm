@@ -479,8 +479,8 @@ fn frozen_moved_rows_keep_their_payload_and_use_the_new_live_stamp() {
 
 #[test]
 fn frozen_scroll_counts_detached_buffers_for_stamp_and_wrap_changes() {
-    // A donor stamp needs reconciliation on eject. A changed wrap boundary also needs its own
-    // payload, independent of the one new blank replacing the pinned row in each case.
+    // A donor takes the screen's stamp before the view pins it, so its eject needs only the one new
+    // blank. A changed wrap boundary needs a payload of its own as well.
     let mut grid = Grid::new(8, 3);
     let mut donor = Line::flat_filled(8, Cell::default());
     donor[0].ch = 'x';
@@ -488,11 +488,11 @@ fn frozen_scroll_counts_detached_buffers_for_stamp_and_wrap_changes() {
     let before = grid.freeze_view(None);
     grid.scroll_up(1);
     assert_eq!(grid.row_content_seq_at_abs(0), before.row_content_seq_at_abs(0));
-    assert_eq!(grid.row_storage_allocs(), 2);
+    assert_eq!(grid.row_storage_allocs(), 1);
     grid.set_soft_wrapped_from_previous(1, true);
     let wrapped = grid.freeze_view(None);
     grid.scroll_down(1);
     assert!(wrapped.row_at_abs(2).unwrap().soft_wrapped_from_previous());
     assert!(!grid.row(2).soft_wrapped_from_previous());
-    assert_eq!(grid.row_storage_allocs(), 4);
+    assert_eq!(grid.row_storage_allocs(), 3);
 }

@@ -51,6 +51,7 @@ pub const ALL_VARIANT_KINDS: &[&str] = &[
     "EnterCopyMode",
     "EnterQuickSelect",
     "PasteFromClipboard",
+    "SendText",
     "IncreaseFontSize",
     "DecreaseFontSize",
     "ResetFontSize",
@@ -86,6 +87,7 @@ pub const ALL_VARIANT_KINDS: &[&str] = &[
     "OpenKeymapFile",
     "CheckForUpdates",
     "Scroll",
+    "ClearScrollback",
     "ScrollToPrevPrompt",
     "ScrollToNextPrompt",
     "ReloadConfig",
@@ -374,6 +376,13 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
             &["url", "hint", "keyboard", "yank"],
         ),
         Action::PasteFromClipboard => ("PasteFromClipboard", Clipboard, "command-paste", &["yank"]),
+        Action::SendText(_) => ("SendText", Clipboard, "command-send-text", &["type", "snippet"]),
+        Action::ClearScrollback => (
+            "ClearScrollback",
+            Navigation,
+            "command-clear-scrollback",
+            &["clear history", "erase", "buffer"],
+        ),
         Action::IncreaseFontSize => (
             "IncreaseFontSize",
             Appearance,
@@ -658,6 +667,8 @@ pub fn descriptor(action: &Action) -> CommandDescriptor {
         | Action::EnterCopyMode
         | Action::EnterQuickSelect
         | Action::PasteFromClipboard
+        | Action::SendText(_)
+        | Action::ClearScrollback
         | Action::Scroll(_)
         | Action::ScrollToPrevPrompt
         | Action::ScrollToNextPrompt => (Requirement::Pane, false),
@@ -703,6 +714,9 @@ pub fn label(action: &Action) -> String {
         Action::EnterCopyMode => "Enter Read Only Mode".into(),
         Action::EnterQuickSelect => "Enter Quick Select".into(),
         Action::PasteFromClipboard => "Paste from Clipboard".into(),
+        // The text itself is never shown: it can be a secret, and the row's key tells two apart.
+        Action::SendText(_) => "Send Text".into(),
+        Action::ClearScrollback => "Clear Scrollback".into(),
         Action::IncreaseFontSize => "Increase Font Size".into(),
         Action::DecreaseFontSize => "Decrease Font Size".into(),
         Action::ResetFontSize => "Reset Font Size".into(),

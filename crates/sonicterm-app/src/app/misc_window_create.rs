@@ -200,7 +200,7 @@ impl App {
         self.install_accessibility(event_loop, &window);
 
         let settings = sonicterm_gpu::core::RendererSettings {
-            font_family: &self.config.font.family,
+            font_family: crate::app::live_font::font_choice(&self.config.font),
             font_dirs: &self.fonts.font_dirs,
             font_size: self.config.font.size,
             line_height_mult: self.config.font.line_height,
@@ -274,13 +274,12 @@ impl App {
             tracing::error!(?win_id, %error, "new window native drop-target registration failed");
             return;
         }
-        let (cols, rows) = renderer.cells();
         let pane_id = super::super::next_pane_id();
         // New windows start from shell defaults rather than inheriting another window's directory.
         let pane_state = self.spawn_pane_state_for_child(
             pane_id,
-            cols,
-            rows,
+            renderer.cells(),
+            renderer.cell_size(),
             window.clone(),
             &super::super::pane_launch::PaneLaunch::default(),
         );
@@ -347,6 +346,7 @@ impl App {
             sel_status: Default::default(),
             ime_discarded_at: None,
             alert_settings: None,
+            attention_asked: false,
             hover_detection: super::super::path_target::HoverDetectionCache::default(),
             notification: None,
             hidden: false,

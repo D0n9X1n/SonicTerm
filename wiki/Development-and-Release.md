@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -155,11 +155,12 @@ comparison ([Windows comparisons](#windows-comparisons)).
 WezTerm on one Mac. `fetch` downloads the builds pinned in
 `scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
 into an empty folder without installing them. `run` opens each terminal in turn with the
-same grid, font and requested history and runs a small program in it. The order rotates
-from round to round, and turns around once every terminal has gone first. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
+same grid, font and requested history and runs a small program in it. The order changes
+from round to round: after as many rounds as terminals, each had every place once and each two of them ran next
+to each other twice. The next rounds turn that back to front. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
 has more best rows than every other terminal and no row is clearly worse than in the previous release
-([Release Process](Release-Process#comparison-with-other-terminals)). That needs the ten rounds and every terminal a release is
+([Release Process](Release-Process#comparison-with-other-terminals)). When five rounds suspect a loss, `run` adds five more of only the two SonicTerm builds. A lead needs the five rounds and every terminal a release is
 compared with, so a shorter comparison never shows a lead.
 
 ```bash
@@ -193,7 +194,7 @@ README and the [Performance](Performance-History) page show the numbers of the r
 A person can also start it for a published release, here on a Mac:
 
 ```bash
-gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=5
 ```
 
 The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. The download
@@ -235,6 +236,60 @@ What the numbers mean:
 - The `screen` case rewrites rows in place on the alternate screen. It counts no frames.
 - A result holds for that machine, those versions and that setup only. It is no evidence
   for a pull request; `Performance comparison` is.
+
+Every terminal gets the same bytes, and every output row counts for the lead. The last six cases send half as
+much as the first five, so that a slow terminal finishes in time. The program sends each case three times, one
+directly after the other, and the row shows the median. A processor slows down in the pause before a case and
+needs part of a short write to speed up again, so one write alone would mostly time the processor. After each
+case the program resets styles, margins and the alternate screen:
+
+| Case | What it sends |
+| --- | --- |
+| `plain` | short lines of text |
+| `color` | the same with a color for every word |
+| `unicode` | the same with several scripts, wide characters and an emoji |
+| `wrapped` | lines wider than the window |
+| `screen` | rows rewritten in place on the alternate screen |
+| `fullscreen` | lines of mixed length that scroll the alternate screen |
+| `region` | the same lines inside a scroll region whose margins change |
+| `controls` | cursor moves, erases, styled runs and repeated characters (`CSI Ps b`) with varied counts |
+| `combining` | letters with one to three combining marks |
+| `strings` | OSC strings of varied length that no terminal shows |
+| `images` | small images in several sizes, uploaded with the kitty graphics protocol and deleted again, with replies turned off |
+
+The answered query proves that the terminal consumed a case, not that it drew it. A terminal without kitty
+graphics only skips the bytes of `images`, so its row there shows how fast it skips them.
+
+### Running other projects' benchmarks
+
+The `Upstream benchmarks` workflow (`.github/workflows/upstream-benchmarks.yml`) runs kitty's
+`kitten __benchmark__` and Alacritty's `vtebench`, unchanged, in a published SonicTerm and in other terminals.
+Only a person starts it. It gates nothing, and its numbers are not those of the comparison above:
+
+```bash
+gh workflow run upstream-benchmarks.yml -f release=v<version> -f sha256=<hash> -f system=macos
+```
+
+| `system` | Hash from `SHA256SUMS.txt` | Other terminals |
+| --- | --- | --- |
+| `macos` | the `mac-aarch64` DMG | Ghostty, Alacritty and WezTerm |
+| `windows` | the MSI | Windows Terminal, WezTerm and Rio; both benchmarks run in WSL 1 |
+| `linux` | the `.deb` | kitty, Alacritty and WezTerm on a virtual display |
+
+`scripts/upstream-bench.py` does the work. `fetch` downloads what `scripts/upstream-bench.json` and the pins of the
+comparison name and refuses a file with another SHA-256. The workflow builds `vtebench` from a pinned commit, and
+Alacritty for Linux from its pinned crate. `run` opens every terminal once for each benchmark, with the grid
+and requested history of the comparison. Three rounds run at the same time, each on a machine of its own.
+
+- The job summary shows one table for each benchmark: the median of the rounds with the range. kitty's counts MB/s, so
+  more is better; `vtebench` counts milliseconds, so less is better.
+- The terminal is found from the program inside it upwards, so another window of the same terminal is neither
+  measured nor closed. On Windows that program is the one that starts WSL.
+- A benchmark that fails, skips a case, meets another grid or passes its time limit is listed with the reason
+  and costs only its own result. The workflow fails when a terminal has no result of a benchmark in any round.
+- The raw results, with each terminal's CPU time and peak memory, stay with the run as
+  `upstream-benchmarks-<system>-<tag>-round-<number>-<attempt>`.
+- A path through WSL is slower for every terminal, so compare numbers within one table only.
 
 ### Running a comparison
 
@@ -1180,7 +1235,7 @@ display with its refresh rate and scale.
 | S4 | A visible `date` loop every 10 ms for 60 s. |
 | S5 | The S4 loop in a background tab while the active tab idles. |
 | S6 | A pointer sweep across the tab bar and the grid for 10 s. |
-| S7 | Wheel scroll through the retained scrollback: 10,000 rows configured, 4,124 retained at 250×70 cells. Then a `settle` phase, reported separately: 1.5 s with no input (also in `--short` runs), covering the scrollbar's 600 ms idle window and 300 ms fade-out. |
+| S7 | Wheel scroll through the retained scrollback: 10,000 rows, all of them retained. Then a `settle` phase, reported separately: 1.5 s with no input (also in `--short` runs), covering the scrollbar's 600 ms idle window and 300 ms fade-out. |
 | S8 | Search with dense `e` matches. |
 | S9 | The first emoji and CJK glyphs in a fresh window. |
 | S10 | Full-screen TUI redraw streams, played without DEC 2026 synchronized-output brackets. |
@@ -1206,8 +1261,8 @@ display with its refresh rate and scale.
 | `S1/status-line`, `S12/status-line` | The scenario's default plan with `[status_line] enabled = true` in the scratch config; `S1/status-line` instead starts with `print`, which prints 5,000 lines of 250 columns (1,443,893 bytes), one OSC 8 link per line, with `history` and `size` listed and 10,000 history rows requested. Each numbered prefix is followed by the printable ASCII range in two foreground colors. Even after cold packing, the linked cells exceed the 24 MiB byte budget before the grid reaches its cell limit. The sentinel marks `print` completion. With history counters enabled and supported, the probe allows up to 1 s from that sentinel for normal strip sync, without forcing a redraw or shortening `idle`. `History: trimmed` must appear exactly once in the strip state (`status_line_history_shows`). Strip redraws must not exceed samples plus appearances plus one. After `idle` it adds `select`, a drag that selects text, and `selected`, a hold on that selection (2 s each under `--short`, 10 s otherwise). With counters on, `select` must count the selection at least once and read at most 200,000 cells per count (`status_line_sel_counts`, `status_line_sel_cells`), and `selected` must not count again. Last, `input` types 10 characters into the shell at 10 per second and settles 1 s; with counters on, `Input: held` must never appear (`status_line_held_shows`) and the strip may redraw only for a sample, so the outstanding-work checks typing arms present nothing. Then `glyphs` clears the line and, on a POSIX role, prints U+0378 (unassigned, so no font covers it) with `printf`; a Windows role types the character. With counters on, `Glyphs:` must appear at most once (exactly once on a POSIX role, `status_line_glyph_shows`) and the strip may redraw only for a sample or that appearance. Then `held` clears the line and, on a POSIX role, runs `stty raw -echo; sleep 1; head -c 262144 >/dev/null; stty sane` and pastes 256 KiB 0.3 s later (the scratch config sets `held_after_ms = 250`), so the writer blocks behind the stalled reader; with counters on, `Input: held` must appear exactly once there and hide once `head` reads the paste. A Windows role, whose shell cannot stall its reader, only presses Enter, and any side requires `held` to appear at most once. A base without the status line ignores the table and runs the plain plan. `S12/status-line` ends with `program`, after `uncovered`: a POSIX role prints an `OSC 9;4` set to 40, then a burst of 50 and 70 printed 100 ms apart inside the 250 ms taskbar interval, then an OSC 9 and an OSC 777 notification in one write, then the clear, each step 300 ms or more after the last, and settles 0.7 s; a Windows role, whose `cmd` cannot print ESC, only presses Enter. With counters on, the strip may redraw only for a sample, each notification batch at most one toast redraw (`program_notify_events`, `program_toast_redraws`) and each progress change at most one surface delivery (`program_progress_events`, `taskbar_progress_deliveries`); on every role the windows may present at most one frame per strip redraw, strip sample and toast redraw plus six per committed step (its echo, output and prompt), with cursor blink turned off in a status-line run's config; on a POSIX role the set, the burst and the clear must reach the App, every batch must be redrawn once, and the windows must present at least as many frames as toast redraws. With `perf_taskbar_progress_api` on, the counting surface's record must hold 40, the burst's 70 (50 may be absent when the PTY merged the burst into one read), then the clear last, no two deliveries closer than the interval, and as many values as `taskbar_progress_deliveries`; with it off the phase still runs without these delivery checks. A side whose App has no program counters is checked only for the strip. With counters on, each hold phase is checked against the strip's idle contract from the App's `status_line_samples`, `status_line_wakes` and `status_line_redraws`: in `idle` and `uncovered` at most one sample per 2 s interval plus one, no wake without a sample, and no more strip redraws than samples plus one; `uncovered` takes at least one sample; `covered`, when the App received `Occluded(true)`, at most one sample and one wake. A broken contract makes the run invalid. A side whose App has no status line counters is not checked. |
 | `S13/default`, `S13/sustained-4` | Multi-pane contention: role 0 runs `SustainedFlood` (`exec yes`, or the Windows program's unpaused `y` writer), which never sleeps, so its parser is busy for the whole run. Every pane spans the window's full width, stacked: `default` is that pane above one idle pane in a window two panes tall, `sustained-4` four equal rows in a window four panes tall (split down, then split each half), so the panes differ only in count. Both type 300 characters (600 full length) at 10 per second into idle role 1, then hold `tail` 5 s (10 s full) and idle to GO + 60 s. Every S13 layout, wide ones included, delays character n's deadline by (23 × n mod 53) ms past the 10 per second grid anchored at the first injection: each run of 53 characters visits every offset from 0 to 52 ms once, consecutive deadlines are 70 or 123 ms apart, and typing ends at most 52 ms later, so injections spread across presentation phases instead of repeating one phase of a frame period that divides 100 ms. Other scenarios keep the plain grid. S13 types in input order: a character due by the end of the App's `new_events` forward is typed in that turn's `new_events`, before the turn's redraw, as native input precedes it. A prompt the turn's own scan finds, a sample still open as the turn starts, or a character that comes due later is typed by `about_to_wait` as before, and S13 types at most one character per loop turn, so a late loop catches up one character per turn. Other scenarios type only in `about_to_wait`. Each S13 latency sample also records `inject_phase_ms`, the injection's ms from the typing phase's start, the same origin as `first_present_ms` and `last_present_ms`, on credited and uncredited samples alike; other scenarios' samples omit it. `result.json`'s `contention` records every role pane's actual grid as typing ended and, for `typing` and `tail`, the flooding pane's own progress: every 100 ms the harness reads its scrolled-line count, waiting at most 2 ms for the parser, and from each phase's start to its end the longest stretch with no reading that advanced (an unobserved start or end, busy-only looks and a stall all count). The comparison's S13 section reads each variant's head counters runs, and gives no verdict unless each has at least 200 samples, the miss attribution, `vt.parse_bytes` of at least 1 MiB in `typing` and in `tail`, both phases watched with no stretch over 1 s without progress, and flooding and typing panes of the same grid within one cell per axis (a split's rounding: stacked panes in a 17-row window get 8 and 7 rows). Each `typing` run needs whole-window collections. The public native adapter uses guards: count one `window.parser_lock_wait_us` sample per collection, including failures. The failure count is the sum of `contention_parser`, `contention_images` and `contention_budget_expired`. For snapshot evidence, use `snapshot_collections` instead. Failures are the sum of `snapshot_pending` (missing a compatible committed view, including a media boundary mismatch) and `snapshot_image_misses` (busy visible image store). They are disjoint subsets, not extra attempts. Older bases without the snapshot counters report them as unavailable, not zero. Snapshot runs require a complete, empty window wait histogram and zero guarded misses. Missing counts, no collections or mixed methods within a run, across runs or across variants give `no verdict`. Pool counts per variant. With valid evidence the result is `unchanged` when the 4-pane p95 is at most 110% of the 2-pane p95 and `100 × failures < collections` for four panes; otherwise it is `not unchanged`. Exactly 1% fails, regardless of display rounding. |
 | `S13/wide-8`, `S13/wide-16`, `S13/wide-32` | Named runs only (the macOS smoke opens `wide-8`, as a functional check). Every S13 layout's row also reports the typing phase's VT `parser_lock_wait_us` and `parse_us` p95 as bucket bounds, `n/a` for a base older than them; neither enters a verdict. Spill disk use is not sampled here; the Memory Usage report and the `pty queues` log line carry it. On macOS, role 1 sets raw mode with terminal echo off, prints `perf$ ` and runs `/bin/cat -u` so each key echoes once at the predicted cell. A shell editor can fold the line and move the echo. Both refs use this role. Compare these latencies only with other raw-echo runs, not shell runs. Windows and stacked layouts use the shell. The same flood, typing cadence and phases as `S13/default` run in an equal grid four panes wide and 2, 4 or 8 rows tall, each pane 30 columns by 5 rows in a 120-column window (40 rows at most, below the macOS runner's clamp), built only from splits and directional focus moves that end on role 1. The S13 table adds a `Scaling` row. All layouts in the report must use the same collection method or the result is `no verdict`. With valid evidence the result is `scales` unless any layout fails at least 1% of its collections by exact count or its p95 grows more than 10% per doubling; a layout that recorded other than its 8, 16 or 32 panes, panes that differ by more than one cell from any other pane of any layout (a host may size the window differently, as long as every layout gets the same pane; one macOS host gave 31x3), fewer than 200 samples or a stopped flood gives `no verdict`, so pane count is the only thing that doubles. The result is reported, never a release gate. |
-| `S3/history` | macOS only. S3's flood with `[terminal] scrollback = 100000`, more than the per-pane cell budget holds, so the budget alone bounds history and every budget trim runs during the flood. Its result records `scrollback_rows_retained`, the history depth the pane kept when the flood ended. |
-| `S3/resize` | macOS only. S3's flood with `[terminal] scrollback = 10000`, which the per-pane cell budget clamps (`scrollback_rows_retained` records the depth kept), then a `resize` phase: 20 native window resizes at 10 Hz, alternately 80 px narrower and back, each a real `request_inner_size` the window answers with `Resized`, so every grid resize passes over the flooded history. The counters set reports each resize's parser hold as `resize_hold_us`. |
+| `S3/history` | macOS only. S3's flood with `[terminal] scrollback = 100000`, the deepest history a scenario asks for. Its result records `scrollback_rows_retained`, the history depth the pane kept when the flood ended. |
+| `S3/resize` | macOS only. S3's flood with `[terminal] scrollback = 10000` (`scrollback_rows_retained` records the depth kept), then a `resize` phase: 20 native window resizes at 10 Hz, alternately 80 px narrower and back, each a real `request_inner_size` the window answers with `Resized`, so every grid resize passes over the flooded history. The counters set reports each resize's parser hold as `resize_hold_us`. |
 | `S11/kitty-placeholders` | macOS only, two short runs a side. `print`: one pane transmits 128 8×8 kitty images, places each virtually four times and draws those 512 placements as four-cell Unicode placeholder runs, 24 to a row over 22 rows, so with the lines around them all fit a 125×30 grid, the smallest a macOS host clamps this window to (every command quiet). `typing`: 50 characters typed below the rows, so each typing frame decodes the rows and resolves every run against 512 placements. `cap`: a shell line adds placements 5 to 8 of every image, filling the pane's 1,024-placement cap, and one more, which the cap refuses. At the end of `print` and `cap` the run records `kitty_receipt` (images, placements, resolved runs, and whether the placements are exactly the planned pairs) and is invalid unless it holds 128, 512, 512 and then 128, 1,024, 512, all exact. On a head that times the kitty store, the counters set's `kitty_store_hold` must also count 640 commands in `print` and 513 in `cap`, the refused one included. `kitty_store_hold` exists only on a head with that instrumentation; a base before it compares `cap` by its duration and CPU. |
 | `S11/burst`, `S11/burst-text` | macOS only. `burst` prints ten OSC 1337 inline PNGs of about 2.2 MiB, each followed by 100 numbered lines, on one pane; the first is 2,048 pixels wide, past the 1,024-pixel render cap, so its decode also resizes. `burst-text` prints the same lines alone. The counters set reports `media_decode_dus` and the decode counts; its print phase against `burst-text`'s mostly measures payload size (about 29.8 MB against 80 KB), so decode cost is read from `media_decode_dus`. Decoding stays on the pane's VT worker, which keeps image and text in stream order. An image past the cap pays a Lanczos3 resize there, during which only that pane parses no text; the cost grows with the source's pixels. Over ten attempts the nearest-rank p95 is the slowest one, so the oversized image always sets it. |
 

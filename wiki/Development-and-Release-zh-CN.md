@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -139,8 +139,8 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 `scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
-每一轮的先后顺序都会轮换，每个终端都领先过一次后，顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
-它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。这需要十轮，
+每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
+它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。五轮怀疑有退步时，`run` 会再运行五轮，只包含两个 SonicTerm 版本。领先需要五轮，
 以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
 ```bash
@@ -167,7 +167,7 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 人也可以为已发布的版本启动它，这里是在 Mac 上：
 
 ```bash
-gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=5
 ```
 
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
@@ -198,6 +198,52 @@ Metal 绘制（`--wezterm-front-end WebGpu`）。报告中会注明这两点。�
   它可以保留更多行。
 - `screen` 场景在备用屏幕上原地重写各行，不统计帧数。
 - 结果只对该机器、这些版本和该设置成立。它不能作为 pull request 的证据；`Performance comparison` 才是。
+
+每个终端收到的数据完全相同，每个输出行都计入领先的统计。后六个场景发送的数据量是前五个的一半，让较慢的终端也能按时完成。
+程序把每个场景紧接着发送三次，表中显示中位数。处理器在场景之前的停顿中会降速，在一次短写入的一部分时间里才重新提速，
+因此只写一次主要测到的是处理器。每个场景之后，程序都会重置样式、滚动边界和备用屏幕：
+
+| 场景 | 发送的内容 |
+| --- | --- |
+| `plain` | 短文本行 |
+| `color` | 同样的行，每个词一种颜色 |
+| `unicode` | 同样的行，加上多种文字、宽字符和一个 emoji |
+| `wrapped` | 比窗口更宽的行 |
+| `screen` | 在备用屏幕上原地重写各行 |
+| `fullscreen` | 长度不一的行，使备用屏幕滚动 |
+| `region` | 同样的行，位于边界不断变化的滚动区域内 |
+| `controls` | 光标移动、擦除、带样式的文本段和次数不同的字符重复（`CSI Ps b`） |
+| `combining` | 带一到三个组合符号的字母 |
+| `strings` | 长度不一、任何终端都不显示的 OSC 字符串 |
+| `images` | 多种尺寸的小图片，用 kitty 图形协议上传后再删除，并关闭回复 |
+
+得到回答的查询证明终端已经处理完该场景，不证明它已经绘制出来。不支持 kitty 图形的终端只是跳过 `images` 的数据，因此它在这一行的
+数字表示跳过的速度。
+
+### 运行其他项目的基准测试
+
+`Upstream benchmarks` 工作流（`.github/workflows/upstream-benchmarks.yml`）在已发布的 SonicTerm 和其他终端中原样运行 kitty 的
+`kitten __benchmark__` 和 Alacritty 的 `vtebench`。只有人能启动它。它不作为任何门槛，其数字也不是上面那个对比的数字：
+
+```bash
+gh workflow run upstream-benchmarks.yml -f release=v<version> -f sha256=<hash> -f system=macos
+```
+
+| `system` | 取自 `SHA256SUMS.txt` 的哈希 | 其他终端 |
+| --- | --- | --- |
+| `macos` | `mac-aarch64` DMG | Ghostty、Alacritty 和 WezTerm |
+| `windows` | MSI | Windows Terminal、WezTerm 和 Rio；两个基准测试都在 WSL 1 中运行 |
+| `linux` | `.deb` | 虚拟显示器上的 kitty、Alacritty 和 WezTerm |
+
+工作由 `scripts/upstream-bench.py` 完成。`fetch` 下载 `scripts/upstream-bench.json` 与对比的固定信息中列出的文件，SHA-256 不符就拒绝。
+工作流从固定的 commit 构建 `vtebench`，并从固定的 crate 构建 Linux 版 Alacritty。`run` 为每个基准测试把每个终端各打开一次，
+使用与对比相同的网格和请求的历史行数。三轮同时运行，每轮在各自的机器上。
+
+- job summary 为每个基准测试显示一张表：各轮的中位数和范围。kitty 的单位是 MB/s，越大越好；`vtebench` 的单位是毫秒，越小越好。
+- 终端是从其中的程序向上查找到的，因此同一终端的其他窗口既不会被测量也不会被关闭。在 Windows 上，该程序是启动 WSL 的那个程序。
+- 失败、漏掉场景、网格不符或超过时间限制的基准测试会列出原因，只失去它自己的结果。某个终端在所有轮次中都没有某个基准测试的结果时，工作流失败。
+- 原始结果包含每个终端的 CPU 时间和峰值内存，以 `upstream-benchmarks-<system>-<tag>-round-<number>-<attempt>` 保留在该次运行中。
+- 经过 WSL 的输出对每个终端都更慢，因此只能在同一张表内比较数字。
 
 ### 运行对比
 
@@ -775,7 +821,7 @@ Counters overhead 表覆盖同时具备两组运行的 S2、S3 和 S13 变体，
 | S4 | 每 10 毫秒刷新一次的可见 `date` 循环，持续 60 秒。 |
 | S5 | S4 的循环在后台标签页中运行，活动标签页保持空闲。 |
 | S6 | 指针在标签栏与网格上扫动 10 秒。 |
-| S7 | 用滚轮滚动整个保留的回滚历史：配置 10,000 行，250×70 单元格时保留 4,124 行。随后是单独报告的 `settle` 阶段：1.5 s 无输入（`--short` 运行也一样），覆盖滚动条 600 ms 空闲窗口和 300 ms 淡出。 |
+| S7 | 用滚轮滚动整个保留的回滚历史：配置 10,000 行，全部保留。随后是单独报告的 `settle` 阶段：1.5 s 无输入（`--short` 运行也一样），覆盖滚动条 600 ms 空闲窗口和 300 ms 淡出。 |
 | S8 | 在密集的 `e` 匹配中搜索。 |
 | S9 | 新窗口中首次出现的 emoji 与 CJK 字形。 |
 | S10 | 播放全屏 TUI 重绘流，不带 DEC 2026 同步输出括号。 |
@@ -801,8 +847,8 @@ Counters overhead 表覆盖同时具备两组运行的 S2、S3 和 S13 变体，
 | `S1/status-line`、`S12/status-line` | 该场景的默认计划，临时配置中加入 `[status_line] enabled = true`；`S1/status-line` 先运行 `print`：列出 `history` 与 `size`，请求保留 10,000 行历史，打印 5,000 行，每行 250 列、一个 OSC 8 链接，共 1,443,893 字节。每行的编号前缀后用两种前景色各输出一遍可打印 ASCII 字符。即使冷历史行经过压缩，链接单元格也会在网格达到单元格数量上限前超过 24 MiB 字节预算。哨兵标记 `print` 的完成时刻。如果支持并启用了历史计数器，探针从该时刻起最多等待 1 秒，让状态栏正常同步，不强制重绘，也不缩短 `idle`。状态栏状态中必须恰好出现一次 `History: trimmed`（`status_line_history_shows`）。状态栏重绘次数不得超过采样次数与出现次数之和加一。`idle` 之后加入 `select`（拖动选中文本）与 `selected`（保持该选区；`--short` 下各 2 秒，否则各 10 秒）。启用计数器时，`select` 必须至少计数一次选区，且每次计数最多读取 200,000 个单元格（`status_line_sel_counts`、`status_line_sel_cells`），`selected` 不得再次计数。最后，`input` 以每秒 10 个字符向 shell 输入 10 个字符并静置 1 秒；启用计数器时，`Input: held` 不得出现（`status_line_held_shows`），状态栏只能因采样而重绘，因此键入安排的未完成写入检查不会呈现任何帧。随后 `glyphs` 清空当前行，在 POSIX 角色中用 `printf` 打印 U+0378（未分配，任何字体都不覆盖）；Windows 角色直接输入该字符。启用计数器时，`Glyphs:` 至多出现一次（POSIX 角色中恰好一次，`status_line_glyph_shows`），状态栏只能因采样或这次出现而重绘。随后 `held` 清空当前行，在 POSIX 角色中运行 `stty raw -echo; sleep 1; head -c 262144 >/dev/null; stty sane`，并在 0.3 秒后粘贴 256 KiB（临时配置设置 `held_after_ms = 250`），使写入端阻塞在停止读取的程序之后；启用计数器时，`Input: held` 必须恰好出现一次，并在 `head` 读完粘贴后隐藏。Windows 角色的 shell 无法停止读取，只按下 Enter；任何一侧都要求 `held` 至多出现一次。没有状态栏的 base 忽略该表，运行普通计划。`S12/status-line` 在 `uncovered` 之后以 `program` 结束：POSIX 角色先输出 `OSC 9;4` 设置为 40，再在 250 ms 任务栏间隔内以 100 ms 间隔连续输出 50 与 70，然后在一次写入中输出一条 OSC 9 与一条 OSC 777 通知，最后清除，各步之间至少间隔 300 ms，然后等待 0.7 s；Windows 角色的 `cmd` 无法输出 ESC，只按回车。开启计数器时，状态栏只能因采样重绘，每批通知最多一次提示重绘（`program_notify_events`、`program_toast_redraws`），每次进度变化最多一次显示位置投递（`program_progress_events`、`taskbar_progress_deliveries`）；在每种角色上，窗口呈现的帧数不超过状态栏重绘次数、状态栏采样次数与提示重绘次数之和，再加上每个提交步骤六帧（其回显、输出与提示符），状态栏运行的配置关闭光标闪烁；POSIX 角色上设置、连续变化与清除都必须到达 App，每批通知恰好重绘一次，且窗口呈现的帧数不少于提示重绘次数。开启 `perf_taskbar_progress_api` 时，计数显示位置的记录必须依次为 40、连续变化的最后值 70（PTY 把两者合并为一次读取时可以没有 50）、最后为清除，任意两次投递的间隔不小于该间隔，且值的个数等于 `taskbar_progress_deliveries`；关闭时该阶段照常运行，只是没有这些投递检查。App 没有程序计数器的一侧只检查状态栏。启用计数器时，每个保持阶段都依据 App 的 `status_line_samples`、`status_line_wakes` 与 `status_line_redraws` 检查状态栏的空闲约定：`idle` 与 `uncovered` 中每个 2 秒间隔最多一次采样再加一次，没有无采样的唤醒，状态栏重绘不超过采样次数加一；`uncovered` 至少采样一次；`covered` 在 App 收到 `Occluded(true)` 时最多一次采样和一次唤醒。违反约定时运行无效。App 没有状态栏计数器的一侧不做检查。 |
 | `S13/default`、`S13/sustained-4` | 多窗格竞争：角色 0 运行 `SustainedFlood`（`exec yes`，或 Windows 程序中不暂停的 `y` 写入器），它从不休眠，因此其解析器在整个运行期间都忙碌。每个窗格都占满窗口宽度并上下堆叠：`default` 是该窗格位于一个空闲窗格之上、窗口高两个窗格；`sustained-4` 是四个等高的行、窗口高四个窗格（向下拆分，再拆分上下两半），因此窗格只在数量上不同。两者都以每秒 10 个字符向空闲的角色 1 输入 300 个字符（完整长度 600 个），然后保持 `tail` 5 秒（完整长度 10 秒），再空闲到 GO + 60 秒。包括宽布局在内的每个 S13 布局，都把第 n 个字符的截止时间在以首次注入为锚点的每秒 10 个字符网格上推迟 (23 × n mod 53) 毫秒：每连续 53 个字符恰好各经过一次 0 到 52 毫秒的偏移，相邻截止时间相隔 70 或 123 毫秒，输入最多晚结束 52 毫秒，因此注入分散到各个呈现相位，而不会在能整除 100 毫秒的帧周期中重复同一相位。其他场景保持原网格。S13 按输入顺序注入：截至 App 的 `new_events` 转发结束时已到期的字符在该轮的 `new_events` 中输入，早于该轮的重绘，与原生输入的顺序一致。本轮扫描才找到的提示符、轮次开始时仍未结束的样本，或稍后才到期的字符，仍由 `about_to_wait` 输入；S13 每个循环轮次最多输入一个字符，因此延迟的循环每轮只追赶一个字符。其他场景只在 `about_to_wait` 中输入。每个 S13 延迟样本还记录 `inject_phase_ms`：注入距 typing 阶段开始的毫秒数，与 `first_present_ms` 和 `last_present_ms` 同一原点，已计入与未计入的样本都记录；其他场景的样本不含该字段。`result.json` 的 `contention` 记录输入结束时每个角色窗格的实际网格，并针对 `typing` 与 `tail` 记录持续输出窗格自身的进展：harness 每 100 毫秒读取一次它的已滚动行数，最多等待解析器 2 毫秒，并记录从每个阶段开始到结束、没有任何前进读数的最长区间（未观测的开头或结尾、只有忙碌的读取以及停滞都计入）。对比的 S13 部分读取每个变体在 head 上的计数器运行；只有当每个变体都有至少 200 个样本、失败归因、`typing` 与 `tail` 中各至少 1 MiB 的 `vt.parse_bytes`、两个阶段都被观测且没有超过 1 秒无进展的区间，并且持续输出窗格与输入窗格的网格在每个方向上相差不超过一个单元（拆分的取整：17 行窗口中上下堆叠的窗格分别为 8 行与 7 行）时才给出结论。每次运行的 `typing` 阶段都必须有整窗收集记录。公开的原生适配器采用持锁收集：每次收集计一个 `window.parser_lock_wait_us` 样本，包括失败的收集。失败次数为 `contention_parser`、`contention_images` 与 `contention_budget_expired` 之和。快照收集改用 `snapshot_collections` 作分母。失败次数为 `snapshot_pending`（缺少兼容的已提交视图，包括媒体边界不匹配）与 `snapshot_image_misses`（可见图像存储忙碌）之和。两者互斥，不额外增加尝试次数。旧基线缺少快照计数器时显示为不可用，而不是零。快照运行要求窗口等待直方图的桶齐全且为空，持锁收集失败次数为零。缺少必要计数、没有收集记录，或单次运行内、不同运行之间或不同变体之间混用两种方法，均给出 `no verdict`。按变体汇总计数。证据有效时，4 窗格 p95 不超过 2 窗格 p95 的 110%，且 4 窗格满足 `100 × 失败次数 < 收集次数` 时为 `unchanged`，否则为 `not unchanged`。恰好 1% 不通过，不受显示值舍入的影响。 |
 | `S13/wide-8`、`S13/wide-16`、`S13/wide-32` | 仅在点名时运行（macOS smoke 会打开 `wide-8`，作为功能检查）。每个 S13 布局的行还报告 `typing` 阶段 VT 的 `parser_lock_wait_us` 与 `parse_us` 的 p95（以桶上界表示），基线早于这些字段时为 `n/a`；二者都不参与判定。这里不采样溢出文件的磁盘占用；内存使用报告和 `pty queues` 日志行会给出它。在 macOS 上，角色 1 启用原始模式、关闭终端回显，打印 `perf$ ` 后运行 `/bin/cat -u`，让每个按键只在预期的单元格回显一次。shell 行编辑器可能折叠输入行，移动回显位置。对比双方都使用这个角色。这些延迟只能与同样使用原始模式回显的结果比较，不能与 shell 的结果比较。Windows 和堆叠布局使用 shell。洪泛、输入节奏与阶段和 `S13/default` 相同，但窗格排成四列宽、2、4 或 8 行高的等分网格，每个窗格 30 列 × 5 行，窗口 120 列（至多 40 行，低于 macOS runner 的高度限制），只用拆分和方向焦点移动构建，并以焦点停在角色 1 结束。S13 表格增加 `Scaling` 行。报告中的所有布局必须使用同一种收集方法，否则给出 `no verdict`。证据有效时，除非某个布局按精确计数计算的收集失败率达到或超过 1%，或其 p95 每翻倍增长超过 10%，否则为 `scales`；记录的窗格数不是 8、16 或 32、任一窗格与任一布局的其他窗格相差超过一格（主机可能以不同大小显示窗口，只要每个布局得到相同的窗格；某台 macOS 主机得到 31x3）、样本少于 200 或洪泛停止时给出 `no verdict`，因此翻倍的只有窗格数。结果只作报告，从不作为发布门禁。 |
-| `S3/history` | 仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 100000`，超过每个窗格的单元格预算所能容纳的行数，因此只由预算限制历史，洪流期间每次预算裁剪都会运行。其结果记录 `scrollback_rows_retained`，即洪流结束时窗格保留的历史深度。 |
-| `S3/resize` | 仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 10000`，由每个窗格的单元格预算限制（`scrollback_rows_retained` 记录保留的深度），之后是 `resize` 阶段：以 10 Hz 进行 20 次原生窗口尺寸调整，交替变窄 80 px 再恢复，每次都是窗口以 `Resized` 回应的真实 `request_inner_size`，因此每次网格尺寸调整都会遍历洪流留下的历史。计数器组以 `resize_hold_us` 报告每次调整的解析器锁持有时间。 |
+| `S3/history` | 仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 100000`，是各场景请求的最深历史。其结果记录 `scrollback_rows_retained`，即洪流结束时窗格保留的历史深度。 |
+| `S3/resize` | 仅在 macOS 上运行。S3 的输出洪流，`[terminal] scrollback = 10000`（`scrollback_rows_retained` 记录保留的深度），之后是 `resize` 阶段：以 10 Hz 进行 20 次原生窗口尺寸调整，交替变窄 80 px 再恢复，每次都是窗口以 `Resized` 回应的真实 `request_inner_size`，因此每次网格尺寸调整都会遍历洪流留下的历史。计数器组以 `resize_hold_us` 报告每次调整的解析器锁持有时间。 |
 | `S11/kitty-placeholders` | 仅在 macOS 上运行，每侧两次短运行。`print`：一个窗格传输 128 张 8×8 kitty 图像，每张虚拟放置四次，并以每段四个单元格的 Unicode 占位符绘制这 512 个放置，每行 24 段、共 22 行，因此连同周围各行都能放进 125×30 的网格，即 macOS 主机可能将该窗口限制到的最小尺寸（所有命令都静默）。`typing`：在这些行下方输入 50 个字符，因此每个输入帧都解码这些行，并对 512 个放置解析每一段。`cap`：一条 shell 命令为每张图像添加第 5 到第 8 个放置，填满窗格的 1,024 放置上限，再发一个被上限拒绝的放置。在 `print` 与 `cap` 结束时，运行记录 `kitty_receipt`（图像数、放置数、已解析的段数，以及放置是否恰好是计划中的组合）；除非依次为 128、512、512 与 128、1,024、512 且都恰好匹配，否则该运行无效。在为 kitty 存储计时的 head 上，计数器组的 `kitty_store_hold` 还必须在 `print` 中计到 640 条命令、在 `cap` 中计到 513 条（含被拒绝的那条）。`kitty_store_hold` 只存在于带有这项插桩的 head；更早的 base 以 `cap` 的时长与 CPU 进行比较。 |
 | `S11/burst`、`S11/burst-text` | 仅在 macOS 上运行。`burst` 在一个窗格中打印十张约 2.2 MiB 的 OSC 1337 内联 PNG，每张之后是 100 行编号文本；第一张宽 2,048 像素，超过 1,024 像素的渲染上限，因此其解码还会缩放。`burst-text` 只打印同样的文本行。计数器组报告 `media_decode_dus` 和解码计数；其 print 阶段与 `burst-text` 的比较主要反映载荷大小（约 29.8 MB 对 80 KB），因此解码代价从 `media_decode_dus` 读取。解码留在该窗格的 VT 工作线程上，从而保持图像与文本的流顺序。超过上限的图像在那里进行 Lanczos3 缩放，期间只有该窗格不解析文本；代价随源图像素数增长。十次尝试的最近秩 p95 就是最慢的那一次，因此总由那张超尺寸图像决定。 |
 

@@ -144,7 +144,8 @@ fn a_chunk_carries_the_time_of_its_last_byte() {
         let reads_at = reads_at.lock();
         let last_byte = reads_at.iter().rposition(|(found, _)| *found).unwrap();
         assert!(arrived_at >= reads_at[last_byte].1);
-        assert!(arrived_at < reads_at[last_byte + 1].1, "an empty read made the chunk newer");
+        // The next read can end within the same tick of the clock.
+        assert!(arrived_at <= reads_at[last_byte + 1].1, "an empty read made the chunk newer");
     }
 }
 

@@ -1,5 +1,6 @@
 //! Reports the terminal sends a program about itself: DECRQM for the stored private modes, the
-//! color scheme for DSR 996 and its mode 2031 updates, and the cell size for `CSI 16 t`.
+//! color scheme for DSR 996 and its mode 2031 updates, and the sizes for `CSI 14 t`,
+//! `CSI 16 t` and `CSI 18 t`.
 
 use super::*;
 use sonicterm_types::ColorScheme;
@@ -79,6 +80,8 @@ impl Performer {
     pub(super) fn private_mode_state(&self, mode: u16) -> u8 {
         let stored = match mode {
             1 => Some(self.app_cursor_keys),
+            5 => Some(self.color_overrides.reversed()),
+            6 => Some(self.origin_mode),
             7 => Some(self.grid.autowrap()),
             47 | 1047 | 1049 => Some(self.grid.is_alt()),
             67 => Some(self.backarrow_key),
@@ -92,6 +95,7 @@ impl Performer {
             1016 => Some(self.mouse_format == MouseFormat::SgrPixels),
             2004 => Some(self.bracketed_paste),
             2026 => Some(self.synchronized_output),
+            2027 => Some(self.grapheme_clusters),
             2031 => Some(self.color_scheme_updates),
             5522 => Some(self.paste_events),
             9001 => Some(self.win32_input),
@@ -121,12 +125,24 @@ impl Performer {
         }
     }
 
-    /// Answer `CSI 16 t` with the cell size in whole pixels, height first, each at least 1;
-    /// silent until the host reports a cell size.
-    pub(super) fn report_cell_size(&self) {
-        if let Some((width_px, height_px)) = self.report_cell_px {
-            let whole = |size_px: f32| (size_px.round() as u32).max(1);
-            self.reply(format!("\x1b[6;{};{}t", whole(height_px), whole(width_px)).as_bytes());
-        }
+    /// Answer the size request `CSI operation t`, height first: 14 is the text area in pixels, 16
+    /// one cell in pixels and 18 the text area in cells. A cell is counted in whole pixels, each at
+    /// least 1, and the pixel answers are silent until the host reports a cell size.
+    pub(super) fn report_size(&self, operation: u16) {
+        let (rows, cols) = (u32::from(self.grid.rows), u32::from(self.grid.cols));
+        let whole = |size_px: f32| (size_px.round() as u32).max(1);
+        let cell = self.report_cell_px.map(|(width, height)| (whole(height), whole(width)));
+        let (kind, height, width) = match (operation, cell) {
+            (14, Some((height, width))) => {
+                (4, height.saturating_mul(rows), width.saturating_mul(cols))
+            }
+            (16, Some((height, width))) => (6, height, width),
+            (18, _) => (8, rows, cols),
+            _ => {
+                // When: operation is no size request, or cell is not known yet, nothing is claimed.
+                return;
+            }
+        };
+        self.reply(format!("\x1b[{kind};{height};{width}t").as_bytes());
     }
 }

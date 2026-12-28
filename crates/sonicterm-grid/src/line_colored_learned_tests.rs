@@ -90,10 +90,11 @@ fn a_rare_style_of_a_theme_gets_its_block_too() {
 #[test]
 fn a_style_with_an_unknown_flag_gets_no_block() {
     let _learning = allow_learning();
-    let flags = CellFlags::from_bits_retain(CellFlags::all().bits() + 1);
-    let style = blank(Color::Rgb(5, 5, 5), Color::Default, flags);
-    show(std::slice::from_ref(&style));
-    assert_eq!(first_code_of(&style), None);
+    for flags in [CellFlags::OVERLINE, CellFlags::from_bits_retain(CellFlags::all().bits() + 1)] {
+        let style = blank(Color::Rgb(5, 5, 5), Color::Default, flags);
+        show(std::slice::from_ref(&style));
+        assert_eq!(first_code_of(&style), None, "{flags:?}");
+    }
 }
 
 /// A code is worth storing only if it names exactly the cell it replaced, so styles that differ in one color
@@ -134,5 +135,5 @@ fn half_of_a_wide_pair_has_no_code() {
 fn all_blocks_have_codes_within_the_documented_room() {
     assert!(usize::from(FIRST_LEARNED_CODE) + BLOCKS * CHARACTERS <= usize::from(u16::MAX) + 1);
     assert!(BLOCKS * size_of::<[Cell; CHARACTERS]>() <= 1 << 20);
-    assert!(CellFlags::all().bits() <= 0x7ff);
+    assert!(FLAGS.bits() <= 0x7ff);
 }

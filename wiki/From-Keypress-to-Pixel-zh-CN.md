@@ -199,8 +199,7 @@ Unix 上由 `portable-pty` 提供原生 PTY。Windows 上由 SonicTerm 自己打
 
 通道最多保存 64 个数据块。reader 会先构造下一个数据块，再因通道已满而阻塞。若每个数据块
 都占住不同的 64 KiB 缓冲环，结构最坏情况为 65 个缓冲环，即 4.0625 MiB。普通 shell 的
-小块输出通常让许多排队视图共用一个缓冲环。`queued_output_bytes` 报告被占住的缓冲环分配量；
-`queued_output_payload_bytes` 报告等待解析的负载字节。
+小块输出通常让许多排队视图共用一个缓冲环。`queued_output_bytes` 报告被占住的缓冲环分配量。
 
 主路径创建的窗格使用 `sonicterm-vt-loop`。直接在拆出窗口里创建的窗格使用
 `sonicterm-vt-loop-child`。PTY 启动失败时，窗格仍然可见，但没有 PTY reader、writer 或
@@ -226,7 +225,7 @@ UTF-8 文本可以一次写入一行。行控制字符和完整的较短 CSI 序
 到达右边界时，自动换行会把光标放到越过末列一格的位置，并设置 `pending_wrap`。下一个
 可打印字符才真正换行。只有实际发生这次转换时，目标 `Line` 才会标记为从前一行自动软换行；
 仅有 pending 状态不会留下持久标记。LF、VT、FF、IND、NEL、屏幕擦除、结构性区域滚动、
-插入或删除行、行复用、不做 reflow 的尺寸变化以及 `row_mut`，都会在无法证明连续性时清除该
+插入或删除行、行复用、把行裁剪到新宽度以及 `row_mut`，都会在无法证明连续性时清除该
 provenance。改变换行所在行最后一列的编辑（在该列写入、EL0、EL2、到达该列的 EL1 或 ECH、
 ICH、DCH，或在最后一列 cell 上添加组合符号）会撤销它传给下一行的换行。从第 0 列擦除或写入
 续行会保留其传入换行，与 xterm 和 WezTerm 一致，因此 zsh 用 `\r ESC[K` 重绘自动换行的行时
@@ -315,8 +314,8 @@ screen incarnation、viewport、准确 pane CWD、候选 span 和鼠标指向的
 - 活动状态、光标样式、广播参与状态和滚动条透明度；
 - 内联图像及其修订号。
 
-`GpuRenderer::render_snapshot_releasing` 接收该投影源和独立的界面参数，不使用聚合的
-`RenderInputs`。它在呈现前释放图像快照。
+`GpuRenderer::render_snapshot_releasing` 接收该投影源和独立的界面参数。
+它在呈现前释放图像快照。
 
 ### 10. 损伤区域和行缓存选择工作量
 

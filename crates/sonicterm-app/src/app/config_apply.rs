@@ -32,7 +32,7 @@ impl Drop for TestCurrentSettingsPathGuard {
     }
 }
 
-fn resolve_runtime_asset_path(
+pub(super) fn resolve_runtime_asset_path(
     value: &str,
     kind: &str,
     config_path: Option<&Path>,
@@ -76,7 +76,7 @@ pub(super) const WEIGHT_SCALE_MIN: f32 = 0.5;
 pub(super) const WEIGHT_SCALE_MAX: f32 = 5.0;
 
 /// True iff any field in `new_cfg.font` differs from `old_cfg.font`
-/// (family, size, line_height, or the effective weight_scale) in a way
+/// (family, fallback, features, size, line_height, or the effective weight_scale) in a way
 /// that should drive a live renderer re-apply.
 ///
 /// A free function so the reload decision can be unit-tested without a
@@ -89,6 +89,8 @@ pub fn config_diff_needs_font_apply(old_cfg: &Config, new_cfg: &Config) -> bool 
 
 fn config_diff_changes_font_metrics(old_cfg: &Config, new_cfg: &Config) -> bool {
     new_cfg.font.family != old_cfg.font.family
+        || new_cfg.font.fallback != old_cfg.font.fallback
+        || new_cfg.font.features != old_cfg.font.features
         || (new_cfg.font.size - old_cfg.font.size).abs() > f32::EPSILON
         || (new_cfg.font.line_height - old_cfg.font.line_height).abs() > f32::EPSILON
 }
@@ -176,7 +178,7 @@ impl App {
             (new_cfg.appearance.opacity - self.config.appearance.opacity).abs() > f32::EPSILON;
         {
             let theme_path = resolve_runtime_asset_path(
-                &new_cfg.theme,
+                new_cfg.theme.name_for(self.configs.system_appearance),
                 "themes",
                 self.configs.runtime_config_path.as_deref(),
                 &assets,
@@ -232,13 +234,8 @@ impl App {
         // Font
         let font_changed = config_diff_needs_font_apply(&self.config, &new_cfg);
         if font_changed {
-            // The family, size, line height or weight differs, so every window needs the new font.
-            self.deliver_font(&LiveFontRequest {
-                family: new_cfg.font.family.clone(),
-                size: new_cfg.font.size,
-                line_height: new_cfg.font.line_height,
-                weight_scale: new_cfg.font.effective_weight_scale(),
-            });
+            // A font, feature, size, line height or weight differs, so every window needs the new font.
+            self.deliver_font(&LiveFontRequest::of(&new_cfg.font));
             tracing::info!(
                 "live-reload: font -> {} @ {}px x{}",
                 new_cfg.font.family,
@@ -415,10 +412,10 @@ impl App {
                 self.configs
                     .keymap_loader
                     .as_ref()
-                    .map_or_else(|| Keymap::load_strict(km_path), |loader| loader(km_path))
+                    .map_or_else(|| Keymap::load_reporting(km_path), |loader| loader(km_path))
             });
             match loaded {
-                Some(Ok(keymap)) => {
+                Some(Ok((keymap, skipped))) => {
                     tracing::info!(
                         "reload: keymap -> {} ({} bindings)",
                         keymap.meta.name,
@@ -427,7 +424,7 @@ impl App {
                     self.interaction.palette_pointer_capture = None;
                     self.interaction.command_palette.set_keymap(&keymap, &self.i18n);
                     self.keymap = keymap;
-                    self.set_keymap_reload_error(None);
+                    self.set_keymap_reload_error(skipped.as_ref());
                 }
                 Some(Err(error)) => {
                     tracing::warn!("reload: keymap {:?} failed: {error:#}", km_path);
@@ -505,6 +502,7 @@ impl App {
                 self.config.terminal.macos_option_as_alt,
             );
         }
+        self.watch_system_appearance();
         // `[mcp]` changes start, stop or downgrade the control server at once.
         self.reconcile_mcp();
         // A focused segment's ring follows a changed `strong_focus` at once.
@@ -540,8 +538,6 @@ impl App {
         tracing::info!("theme -> {name}");
     }
 
-    /// Make `theme`, already adjusted for accessibility, the live theme named `name`: every
-    /// window's renderer and pane parsers take its colors and every pane redraws.
     /// Reseed every pane parser with the live theme, then send each mode 2031 report through its
     /// pane's reply path, never the input path, so READONLY and broadcast neither stop nor copy
     /// it. A pane without a PTY, such as a report window's, has no program to tell.
@@ -562,12 +558,13 @@ impl App {
         }
     }
 
-    pub(super) fn install_theme(&mut self, theme: Theme, name: &str) {
+    /// Show `theme`, already adjusted for accessibility, in every window: its renderer and pane
+    /// parsers take the colors and every pane redraws.
+    pub(super) fn show_theme(&mut self, theme: Theme) {
         self.each_renderer(|renderer| {
             renderer.set_theme(&theme);
         });
         self.theme = theme;
-        self.config.theme = name.to_string();
         self.reseed_pane_themes();
         // Theme swap changes presentation (colors) without mutating
         // cell contents — mark every pane dirty so the renderer
@@ -729,7 +726,7 @@ impl App {
                     renderer.padding_top_px(),
                     renderer.padding_bottom_px(),
                 ];
-                resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+                resize_panes_to_rects(child, &rects, cell_width, cell_height, inset);
                 child.reconcile_display_views();
             }
         }
@@ -790,6 +787,7 @@ impl App {
                 self.set_config_reload_error(Some(&error));
             }
         }
+        self.show_load_problems();
     }
 
     /// Open the user's config file. The log keeps only the root cause of a failure, because the

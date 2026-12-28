@@ -1,19 +1,9 @@
 """Rust comment items."""
 
 from __future__ import annotations
-from bisect import bisect_right
-from typing import Iterable, Iterator, Sequence
+from typing import Sequence
 
 import rust_comment_model
-
-
-def _matching(unit: rust_comment_model.SourceUnit, index: int) -> int | None:
-    return unit.pairs.get(index)
-
-
-def _token_index_at_or_after(tokens: Sequence[rust_comment_model.Token], offset: int) -> int:
-    starts = [token.start for token in tokens]
-    return bisect_right(starts, offset - 1)
 
 
 def _find_body(tokens: Sequence[rust_comment_model.Token], pairs: dict[int, int], fn_index: int) -> tuple[int | None, int | None]:
@@ -80,14 +70,3 @@ def _lexical_visibility(tokens: Sequence[rust_comment_model.Token], start: int, 
             restricted = True
     unsafe = any(token.text == "unsafe" for token in segment)
     return public, restricted, unsafe
-
-
-def _top_level_indices(unit: rust_comment_model.SourceUnit, start_index: int, end_index: int) -> Iterator[int]:
-    index = start_index
-    while index < end_index:
-        yield index
-        token = unit.tokens[index]
-        if token.text in rust_comment_model.OPEN_TO_CLOSE and index in unit.pairs:
-            index = unit.pairs[index] + 1
-        else:
-            index += 1

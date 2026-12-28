@@ -18,8 +18,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// Active theme. Accepts a bundled/user theme name or a direct `.toml`
     /// path. Named themes resolve from `<config-dir>/themes/<name>.toml`
-    /// first, then bundled `assets/themes/<name>.toml`.
-    pub theme: String,
+    /// first, then bundled `assets/themes/<name>.toml`. A light and dark pair follows the system.
+    pub theme: crate::theme_choice::ThemeChoice,
     /// Active keymap. Accepts a bundled keymap name or a direct `.toml`
     /// path. Named keymaps resolve from `<config-dir>/keymaps/<name>.toml`
     /// first, then bundled `assets/keymaps/<name>.toml`.
@@ -120,6 +120,10 @@ impl SubpixelAaMode {
 pub struct FontConfig {
     /// Font family name.
     pub family: String,
+    /// Families for characters the family lacks, tried in order before the built-in fallbacks.
+    pub fallback: Vec<String>,
+    /// OpenType features for every face, in HarfBuzz syntax: `ss01` on, `-calt` off.
+    pub features: Vec<String>,
     /// Font size in points.
     pub size: f32,
     /// Line height multiplier applied to the metric ascent+descent.
@@ -337,9 +341,11 @@ pub struct AccessibilityConfig {
 pub struct TerminalConfig {
     /// Shell to spawn (defaults to `$SHELL` / platform default when `None`).
     pub shell: Option<String>,
+    /// Arguments for the shell, passed one by one; they replace SonicTerm's own login arguments.
+    pub shell_args: Vec<String>,
     /// `TERM_PROGRAM` value passed to child PTYs.
     pub term_program: String,
-    /// Scrollback buffer depth, in rows.
+    /// History rows each pane keeps, while they fit its memory budget.
     pub scrollback: usize,
     /// Legacy keypad preference; negotiated Kitty input is unaffected.
     pub keypad_mode: KeypadMode,
@@ -366,6 +372,11 @@ pub struct TerminalConfig {
     pub macos_option_as_alt: OptionAsAlt,
     /// Whether a click in a shell prompt moves its cursor; see [`ClickToMove`].
     pub click_to_move: ClickToMove,
+    /// Copy a selection as soon as the button is released: to the primary selection on Linux,
+    /// where it is on by default, and to the clipboard on macOS and Windows, where it is off.
+    pub copy_on_select: bool,
+    /// When closing or quitting asks first; see [`ConfirmClose`].
+    pub confirm_close: ConfirmClose,
 }
 
 /// Whether a plain left click inside an OSC 133 shell prompt moves the shell's cursor there.
@@ -564,7 +575,7 @@ impl Default for Config {
             font: FontConfig::default(),
             window: WindowConfig::default(),
             terminal: TerminalConfig::default(),
-            theme: "wezterm".to_string(),
+            theme: "wezterm".into(),
             keymap: crate::keymap::platform_default_keymap_name().to_string(),
             logging: sonicterm_logging::LoggingConfig::default(),
             accessibility: AccessibilityConfig::default(),
@@ -606,6 +617,8 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             family: DEFAULT_FONT_FAMILY.to_string(),
+            fallback: Vec::new(),
+            features: Vec::new(),
             size: 13.0,
             line_height: 1.3,
             weight_scale: 1.0,
@@ -681,8 +694,9 @@ impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             shell: None,
+            shell_args: Vec::new(),
             term_program: "SonicTerm".to_string(),
-            scrollback: 1_000,
+            scrollback: 10_000,
             keypad_mode: KeypadMode::default(),
             macos_option_as_alt: OptionAsAlt::default(),
             clickable_local_targets: true,
@@ -695,6 +709,8 @@ impl Default for TerminalConfig {
             osc52_read: Osc52ReadPolicy::default(),
             clipboard_write_limit_bytes: DEFAULT_CLIPBOARD_WRITE_LIMIT_BYTES,
             click_to_move: ClickToMove::default(),
+            copy_on_select: cfg!(target_os = "linux"),
+            confirm_close: ConfirmClose::default(),
         }
     }
 }
@@ -742,11 +758,13 @@ impl Config {
             // When: `path` is absent, use built-in defaults rather than treating first launch as a load error.
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("parse {path:?}"))?;
+        let text = crate::file_problem::read_file(path)?;
+        let mut cfg: Self = crate::file_problem::parse_file(&text, path)?;
         cfg.window.normalize_padding();
         cfg.font.normalize();
-        cfg.status_line.validate().with_context(|| format!("validate {path:?}"))?;
+        cfg.status_line
+            .validate()
+            .with_context(|| crate::file_problem::LoadStep::new("validate", path, None))?;
         Ok(cfg)
     }
 
@@ -838,36 +856,6 @@ impl Config {
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string_pretty(self)?)
     }
-
-    /// Rewrite `path` from the typed config, creating parent directories if needed.
-    ///
-    /// This intentionally writes canonical TOML and does not preserve source
-    /// comments, ordering, decoration, or unknown keys nested inside typed
-    /// tables. The same-directory temporary rename prevents partial
-    /// process-written contents but does not claim power-loss durability.
-    #[deprecated(
-        since = "1.2.9",
-        note = "rewrites the document and drops source-only TOML; use a format-preserving persistence method"
-    )]
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).with_context(|| format!("create {parent:?}"))?;
-            }
-        }
-        let toml = self.to_toml()?;
-        let mut tmp = path.to_path_buf();
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_os_string())
-            .unwrap_or_else(|| std::ffi::OsString::from("sonicterm.toml"));
-        let mut tmp_name = file_name;
-        tmp_name.push(".tmp");
-        tmp.set_file_name(tmp_name);
-        std::fs::write(&tmp, toml).with_context(|| format!("write {tmp:?}"))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("rename {:?} -> {:?}", tmp, path))?;
-        Ok(())
-    }
 }
 
 /// Environment variable that replaces the whole config directory.
@@ -950,6 +938,8 @@ fn write_template_if_absent(path: &Path) -> Result<()> {
 #[path = "config_tests.rs"]
 mod config_tests;
 
+#[path = "config_close.rs"]
+mod close;
 #[path = "config_persist.rs"]
 mod persist;
 #[path = "config_status_save.rs"]
@@ -964,6 +954,7 @@ pub use mcp::{
     MAX_MCP_CONNECTIONS,
 };
 
+pub use close::ConfirmClose;
 pub use persist::FamilySave;
 #[cfg(test)]
 use persist::LineEnding;

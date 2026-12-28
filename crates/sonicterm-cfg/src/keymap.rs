@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 // crate can match on an Action without pulling in toml/notify/etc. Re-exported
 // for source compatibility: every existing
 // `use sonicterm_cfg::keymap::{Action, Direction, ScrollAction}` keeps compiling.
-pub use sonicterm_types::{Action, BroadcastScope, Direction, ScrollAction};
+pub use sonicterm_types::{Action, BroadcastScope, Direction, ScrollAction, TypedText};
 
 /// Platform-specific bundled default keymap name used to seed the editable
 /// user keymap file.
@@ -107,10 +107,18 @@ impl<'de> Deserialize<'de> for ActionWrapper {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ActionWrapper(pub Action);
 
+/// Read a chord in lower case, so each key press compares it as it is.
+fn lowercase_keys<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let mut keys = String::deserialize(deserializer)?;
+    keys.make_ascii_lowercase();
+    Ok(keys)
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 /// A single key binding: keystroke string → action.
 pub struct Binding {
-    /// Keystroke specification, e.g. `"super+t"`.
+    /// Keystroke specification in lower case, e.g. `"super+t"`; loading lowercases it once.
+    #[serde(deserialize_with = "lowercase_keys")]
     pub keys: String,
     /// Action to dispatch when the keystroke fires.
     pub action: ActionWrapper,
@@ -140,11 +148,12 @@ struct RawKeymap {
     binding: Vec<RawBinding>,
 }
 
-/// One binding with its action left unresolved. See [`RawKeymap`].
+/// One binding with its action left unresolved, at its place in the text. See [`RawKeymap`].
 #[derive(Debug, Clone, Deserialize)]
 struct RawBinding {
+    #[serde(deserialize_with = "lowercase_keys")]
     keys: String,
-    action: toml::Value,
+    action: toml::Spanned<toml::Value>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -155,6 +164,9 @@ pub struct Meta {
     /// Keymap schema version.
     pub version: String,
 }
+
+/// What a binding left out of the keymap tells the user; the action's own text is not repeated.
+const SKIPPED_BINDING: &str = "this binding is left out: its action is unknown or incomplete";
 
 /// True when `keymap` is an explicit filesystem path rather than a logical name.
 ///
@@ -221,32 +233,20 @@ impl Keymap {
         Self::load_strict(&path)
     }
 
-    /// Same as [`Self::load_name_or_default`], also returning the strict load's error, so startup
-    /// can report its fallback without reading the file again.
+    /// Infallible name/path loader that falls back to the bundled platform default and also
+    /// returns the strict load's error, so startup can report its fallback without reading the
+    /// file again.
     pub fn load_name_reporting(keymap: &str, asset_dir: &Path) -> (Self, Option<anyhow::Error>) {
-        // A failed load runs startup on the platform defaults and keeps the error to show.
-        match Self::load_name_or_path(keymap, asset_dir) {
-            Ok(loaded) => (loaded, None),
+        // A failed load runs startup on the platform defaults and keeps the error to show; a
+        // binding that was left out is an error to show too, beside the bindings that loaded.
+        match Self::resolve_path(keymap, asset_dir).and_then(|path| Self::load_reporting(&path)) {
+            Ok(loaded) => loaded,
             Err(error) => {
                 tracing::warn!(
                     target: "sonicterm-cfg",
                     "keymap {keymap:?} failed: {error:#}; falling back to platform defaults"
                 );
                 (Self::default(), Some(error))
-            }
-        }
-    }
-
-    /// Infallible name/path loader. Falls back to bundled platform default.
-    pub fn load_name_or_default(keymap: &str, asset_dir: &Path) -> Self {
-        match Self::load_name_or_path(keymap, asset_dir) {
-            Ok(keymap) => keymap,
-            Err(error) => {
-                tracing::warn!(
-                    target: "sonicterm-cfg",
-                    "keymap {keymap:?} failed: {error:#}; falling back to platform defaults"
-                );
-                Self::default()
             }
         }
     }
@@ -260,8 +260,14 @@ impl Keymap {
     /// *structural* problem (invalid TOML, missing `[meta]`), which is the case
     /// that warrants [`Self::load_or_default`]'s bundled-default fallback.
     pub fn load_strict(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        Self::parse_resilient(&text, &format!("{path:?}"))
+        Self::load_reporting(path).map(|(keymap, _)| keymap)
+    }
+
+    /// Same as [`Self::load_strict`], also returning an error that names the first binding left
+    /// out because its action does not load, so the mistake can be shown.
+    pub fn load_reporting(path: &Path) -> Result<(Self, Option<anyhow::Error>)> {
+        let text = crate::file_problem::read_file(path)?;
+        Ok(Self::resolve_bindings(crate::file_problem::parse_file(&text, path)?, &text, path))
     }
 
     /// Parse keymap TOML, dropping (with a warning) only the bindings whose
@@ -272,27 +278,36 @@ impl Keymap {
     /// action in one binding never poisons the others. Performs no filesystem
     /// access, so it is unit-testable on literal document text.
     pub fn parse_resilient(text: &str, source: &str) -> Result<Self> {
-        // First pass: structural parse with the action left as a raw value
-        // so an unknown action variant does NOT fail the whole document.
-        let raw: RawKeymap = toml::from_str(text).with_context(|| format!("parse {source}"))?;
+        let path = Path::new(source);
+        let raw = crate::file_problem::parse_file(text, path)?;
+        Ok(Self::resolve_bindings(raw, text, path).0)
+    }
+
+    /// Resolve each action of the parsed `raw` document on its own, reusing the `ActionWrapper`
+    /// deserializer (string or table form), so one bad action never fails the others. The error
+    /// returned beside the keymap names the first binding left out.
+    fn resolve_bindings(raw: RawKeymap, text: &str, path: &Path) -> (Self, Option<anyhow::Error>) {
         let mut bindings = Vec::with_capacity(raw.binding.len());
-        for raw_binding in raw.binding {
-            // Second pass: resolve each action individually, reusing the
-            // existing `ActionWrapper` deserializer (string or table form).
+        let mut skipped = None;
+        for RawBinding { keys, action } in raw.binding {
+            let line = crate::file_problem::line_at(text, action.span().start);
             let resolved: std::result::Result<ActionWrapper, toml::de::Error> =
-                raw_binding.action.try_into();
+                action.into_inner().try_into();
             match resolved {
-                Ok(action) => bindings.push(Binding { keys: raw_binding.keys, action }),
+                Ok(action) => bindings.push(Binding { keys, action }),
                 Err(error) => {
                     tracing::warn!(
                         target: "sonicterm-cfg",
-                        "skipping keymap binding keys={:?} in {source}: {error}",
-                        raw_binding.keys,
+                        "skipping keymap binding keys={keys:?} in {path:?}, line {line}: {error}",
                     );
+                    skipped.get_or_insert_with(|| {
+                        let step = crate::file_problem::LoadStep::new("parse", path, Some(line));
+                        anyhow::anyhow!(SKIPPED_BINDING).context(step)
+                    });
                 }
             }
         }
-        Ok(Keymap { meta: raw.meta, bindings })
+        (Keymap { meta: raw.meta, bindings }, skipped)
     }
 
     /// Infallible loader. On any error, logs a warning at
@@ -334,14 +349,12 @@ impl Keymap {
         }
     }
 
-    /// Look up the first action bound to `keys` (case-insensitive). Returns
-    /// `None` if no binding matches.
+    /// Look up the first action bound to `keys`, in any letter case. The bindings are in lower
+    /// case since they loaded, so only `keys` is lowercased here. Returns `None` if no binding
+    /// matches.
     pub fn lookup(&self, keys: &str) -> Option<&Action> {
         let needle = keys.to_ascii_lowercase();
-        self.bindings
-            .iter()
-            .find(|binding| binding.keys.to_ascii_lowercase() == needle)
-            .map(|binding| &binding.action.0)
+        self.bindings.iter().find(|binding| binding.keys == needle).map(|binding| &binding.action.0)
     }
 }
 

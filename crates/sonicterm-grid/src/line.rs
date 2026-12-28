@@ -18,7 +18,7 @@
 //!   width. `Grid` stores other ejected rows this way when that saves at least
 //!   a quarter of the row and 256 bytes.
 //! * `Packed` — a cold row of byte indices into exact styled cells, with an implicit tail.
-//! * `Colored` — a cold row of colored ASCII text: two-byte indices into shared tables of cells.
+//! * `Colored` — a cold row of colored or non-Latin text: two-byte indices into shared tables of cells.
 //!
 //! `Line` exposes a transparent `iter`/`get`/`len`/`set` API, and equality,
 //! hashing and debug output that ignore the form, so callers never see which
@@ -56,7 +56,7 @@ pub use line_packed::PackedRow;
 
 #[path = "line_colored.rs"]
 mod line_colored;
-pub use line_colored::ColoredRow;
+pub use line_colored::{shared_table_bytes, ColoredRow};
 
 #[path = "line_text.rs"]
 mod line_text;
@@ -67,6 +67,8 @@ mod line_tail;
 use line_tail::{uniform_before, StampedStorage};
 pub(crate) use line_tail::{Facts, MAX_LINE_CONTENT_SEQ};
 
+#[path = "line_extent.rs"]
+mod line_extent;
 #[path = "line_fill.rs"]
 mod line_fill;
 #[cfg(test)]
@@ -325,21 +327,24 @@ impl Line {
     pub(crate) fn compact_for_history(
         &mut self,
         spare: &mut Option<LineStorage>,
+        buffers: &mut RowBuffers,
     ) -> Option<Ejected> {
         let mut few_repeats = true;
-        self.color_for_history(&mut few_repeats, spare)
+        self.color_for_history(&mut few_repeats, spare, buffers)
             .or_else(|| self.pack_for_history(spare))
             .or_else(|| {
                 let cells = self.compress_uniform(true).or_else(|| self.trim_releasing(true))?;
                 Some(Ejected { cells, allocated: true })
             })
             // A few repeats that reach the row's end have no fill to trim, so they were not made runs.
-            .or_else(|| few_repeats.then(|| self.color_for_history(&mut false, spare)).flatten())
+            .or_else(|| {
+                few_repeats.then(|| self.color_for_history(&mut false, spare, buffers)).flatten()
+            })
     }
 
     /// See [`StampedStorage::take_emptied`].
-    pub(crate) fn take_emptied(&mut self) -> LineStorage {
-        self.row.take_emptied()
+    pub(crate) fn take_emptied(&mut self, buffers: &mut RowBuffers) -> LineStorage {
+        self.row.take_emptied(buffers)
     }
 
     fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {
@@ -548,22 +553,27 @@ impl Line {
         self.row.tail_start()
     }
 
-    /// Blank an unpinned flat row in place when its known end already repeats `fill`, or return
-    /// false with nothing changed.
+    /// Overwrite an unpinned flat row with `fill` in its own buffer, or return false with nothing
+    /// changed. A row whose known end already repeats `fill` has only the columns before it written.
     pub(crate) fn blank_in_place(&mut self, cols: usize, fill: &Cell) -> bool {
         let tail = self.row.tail_start();
-        let reusable = self.row.unboxed()
-            && matches!(self.row.storage(), LineStorage::Flat(cells)
-                if cells.len() == cols && tail < cols && same_as_fill(&cells[cols - 1], fill));
-        if reusable {
-            // When: the row is reusable, only the columns before its blank end need the fill.
-            self.row.reset_stamp_keeping_unboxed();
-            let (cells, _) = self.row.run_cells_mut(0, cols);
-            // SAFETY: the row was unboxed, so no cell in it owns rare attributes.
-            unsafe { refill_prefix(cells, tail) };
-            self.row.set_uniform();
+        let flat = matches!(self.row.storage(), LineStorage::Flat(cells) if cells.len() == cols);
+        if !flat || cols == 0 || fill.has_fat() || !self.row.unboxed() {
+            // When: the row is not flat at `cols`, or either side owns attributes, cells need dropping.
+            return false;
         }
-        reusable
+        self.row.reset_stamp_keeping_unboxed();
+        let (cells, _) = self.row.run_cells_mut(0, cols);
+        let mut written = tail;
+        if tail == cols || !same_as_fill(&cells[cols - 1], fill) {
+            // The blank end is not known to hold `fill`, so the last column starts it.
+            stamp_cell(&mut cells[cols - 1], fill);
+            written = cols - 1;
+        }
+        // SAFETY: the row was unboxed, so no cell in it owns rare attributes, and neither does `fill`.
+        unsafe { refill_prefix(cells, written) };
+        self.row.set_uniform();
+        true
     }
 
     /// Force the storage to `Flat`. No-op if already flat. A trimmed row expands in its own
@@ -724,8 +734,8 @@ impl Line {
             }
         }
         if let LineStorage::Colored(_) = self.row.storage() {
-            // When: Colored codes hold no wide pair, a resize never needs an edge repaired.
-            if self.row.storage_mut().resize_colored(new_len, &fill) {
+            // When: Colored codes can be resized directly, a cut wide character aside, nothing is expanded.
+            if self.row.storage_mut().resize_colored(new_len, &fill, true) {
                 // When: resize_colored succeeds, the codes already describe the resized row.
                 return;
             }

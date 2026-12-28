@@ -322,6 +322,11 @@ fn an_anchored_image_follows_scrolled_text() {
     assert_eq!(anchored_rect(show, 0, scrolled).1, 50.0 - 2.0 * 20.0, "partly above the pane");
     let back = AnchorScroll { lines_scrolled: 5, rows_back: 4 };
     assert_eq!(anchored_rect(show, 3, back).1, 50.0 + 5.0 * 20.0, "viewport four rows back");
+    assert_eq!(
+        anchored_rect(show, 7, scrolled).1,
+        50.0 + 5.0 * 20.0,
+        "a higher screen took two back"
+    );
 }
 
 /// An image whose scroll mark is past the pane's count was anchored on an alternate screen that is

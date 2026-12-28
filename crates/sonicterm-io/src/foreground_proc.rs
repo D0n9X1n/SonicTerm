@@ -117,6 +117,11 @@ pub fn current_foreground_processes(pty_pids: &[u32]) -> Vec<Option<ForegroundPr
     pty_pids.iter().map(|pty_pid| foreground_process_from_index(&index, *pty_pid)).collect()
 }
 
+/// The normalized executable name of process `pid`, or `None` when it cannot be read.
+pub(crate) fn process_name(pid: u32) -> Option<String> {
+    resolve_process_name(pid).map(|name| normalize_proc_name(&name))
+}
+
 fn foreground_process_from_index(
     index: &ProcessIndex<'_>,
     pty_pid: u32,

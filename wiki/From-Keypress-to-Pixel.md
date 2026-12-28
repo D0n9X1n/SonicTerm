@@ -246,7 +246,7 @@ The channel can hold 64 chunks. The reader constructs one more chunk before a
 full-channel send blocks. If every chunk pins a distinct 64 KiB ring, the
 structural maximum is 65 rings, or 4.0625 MiB. Small shell output normally keeps
 many queued views in one ring. `queued_output_bytes` reports pinned ring
-allocation; `queued_output_payload_bytes` reports bytes waiting to be parsed.
+allocation.
 
 A pane created through the main path uses `sonicterm-vt-loop`. A pane created
 directly in a torn-out window uses `sonicterm-vt-loop-child`. A pane whose PTY
@@ -279,8 +279,8 @@ At the right margin, autowrap sets a one-past-edge cursor and `pending_wrap`.
 The next printable character performs the wrap. Only that actual transition
 marks the destination `Line` as soft-wrapped from its predecessor; a pending
 wrap alone records nothing persistent. LF, VT, FF, IND, NEL, screen erases,
-structural region scrolling, inserted or deleted lines, row recycling, non-reflow
-resize, and `row_mut` clear provenance where continuity cannot be proved. An edit
+structural region scrolling, inserted or deleted lines, row recycling, clipping
+a row to a new width, and `row_mut` clear provenance where continuity cannot be proved. An edit
 that changes the wrapping row's last column (a write there, EL0, EL2, EL1 or ECH
 reaching it, ICH, DCH, or a combining mark on a last-column cell) revokes the wrap
 it passes to the next row. Erasing or writing a continuation row from column 0
@@ -406,8 +406,7 @@ The projected source lends one `FramePane` per visible pane for assembly:
 - inline images and their revision.
 
 `GpuRenderer::render_snapshot_releasing` takes this source and explicit UI
-arguments, not an aggregate `RenderInputs`. It releases the image snapshots
-before presentation.
+arguments. It releases the image snapshots before presentation.
 
 ### 10. Damage and row caches select work
 

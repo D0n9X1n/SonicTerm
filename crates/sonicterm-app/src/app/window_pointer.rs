@@ -200,19 +200,8 @@ impl App {
             }
             // Local selection motion resolves against the press pane's rendered
             // rectangle, so crossing a split, gap, or window edge clamps into it.
-            let (pixel_x, pixel_y) = (position.x as f32, position.y as f32);
-            #[cfg(test)]
-            if self.main_renderer().is_none() {
-                // main_renderer is absent, use the same headless viewport as the press.
-                if let Some((_, row, col)) = self.main_pane_cell_at(pixel_x, pixel_y) {
-                    self.main_mut().unwrap().extend_local_selection_to_cell((row, col));
-                }
-            }
-            if let Some(window) = self.main_mut() {
-                if window.extend_local_selection(pixel_x, pixel_y) {
-                    // Selection is window identity; the row caches key on its overlap.
-                    window.request_window_redraw();
-                }
+            if let Some(main_id) = main_id {
+                self.drag_local_selection(main_id, (cursor_x, cursor_y));
             }
         } else {
             // When: mouse_down is false, update SonicTerm hover owners before terminal motion.
@@ -699,6 +688,7 @@ impl App {
                         }
                     }
                 }
+                self.copy_on_select(win_id, released_gesture);
                 // A plain single click in a shell prompt moves its cursor, once the selection settled.
                 self.try_prompt_click(win_id, released_gesture);
                 let cursor = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));

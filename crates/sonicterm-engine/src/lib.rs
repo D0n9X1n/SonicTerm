@@ -12,7 +12,7 @@ mod resolved_family;
 /// [`DEFAULT_FONT_FAMILY`].
 pub use config::DEFAULT_MONOSPACE_FAMILIES;
 pub use fontstack::{
-    CellMetricsPx, FaceIdentity, FontStack, ResolvedGlyphFace, DEFAULT_FONT_FAMILY,
+    CellMetricsPx, FaceIdentity, FontChoice, FontStack, ResolvedGlyphFace, DEFAULT_FONT_FAMILY,
 };
 /// Installed monospace font families from the platform locator; slow, so it runs on a worker thread.
 pub use sonicterm_font::catalog::installed_monospace_families;

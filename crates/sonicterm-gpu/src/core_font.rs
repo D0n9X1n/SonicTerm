@@ -9,8 +9,9 @@ pub(crate) struct RendererFontStacks {
     pub(crate) status_line: Option<sonicterm_engine::FontStack>,
 }
 
-/// What a body font stack is built from: family, size bits, DPI, weight bits and font directories.
-type BodyIdentity = (String, u64, usize, u32, Vec<PathBuf>);
+/// What a body font stack is built from: family, fallbacks and features, size bits, DPI, weight bits
+/// and font directories.
+type BodyIdentity = (String, [Vec<String>; 2], u64, usize, u32, Vec<PathBuf>);
 
 thread_local! {
     /// The stack [`measure_font_cell`] loaded, until the renderer built next on this thread takes it.
@@ -19,30 +20,33 @@ thread_local! {
 }
 
 fn body_identity(
-    family: &str,
+    fonts: FontChoice<'_>,
     size: f64,
     dpi: usize,
     weight_scale: f32,
     font_dirs: &[PathBuf],
 ) -> BodyIdentity {
-    (family.to_owned(), size.to_bits(), dpi, weight_scale.to_bits(), font_dirs.to_vec())
+    let listed = [fonts.fallback.to_vec(), fonts.features.to_vec()];
+    let family = fonts.family.to_owned();
+    (family, listed, size.to_bits(), dpi, weight_scale.to_bits(), font_dirs.to_vec())
 }
 
 /// The width and natural height in raster pixels of a cell of this font at `scale`, as a renderer
 /// built with the same settings measures it. `None` when no such font loads. The font stays loaded
 /// for that renderer.
 #[must_use]
-pub fn measure_font_cell(
-    family: &str,
+pub fn measure_font_cell<'names>(
+    fonts: impl Into<FontChoice<'names>>,
     size: f32,
     scale: f32,
     weight_scale: f32,
     font_dirs: &[PathBuf],
 ) -> Option<(f32, f32)> {
+    let fonts = fonts.into();
     let (size, dpi) = (f64::from(size), (72.0 * scale).round() as usize);
     let weight_scale = effective_font_weight_scale(weight_scale);
     let stack = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
-        family,
+        fonts,
         size,
         dpi,
         weight_scale,
@@ -50,25 +54,26 @@ pub fn measure_font_cell(
     )
     .ok()?;
     let cell = stack.cell_metrics_raster_px().ok()?;
-    let identity = body_identity(family, size, dpi, weight_scale, font_dirs);
+    let identity = body_identity(fonts, size, dpi, weight_scale, font_dirs);
     MEASURED.set(Some((identity, stack)));
     Some((cell.cell_w as f32, cell.cell_h as f32))
 }
 
-pub(crate) fn renderer_font_stacks(
-    family: &str,
+pub(crate) fn renderer_font_stacks<'names>(
+    fonts: impl Into<FontChoice<'names>>,
     body_size: f32,
     dpi: usize,
     weight_scale: f32,
     font_dirs: &[PathBuf],
 ) -> RendererFontStacks {
+    let fonts = fonts.into();
     let size = f64::from(body_size);
-    let wanted = body_identity(family, size, dpi, weight_scale, font_dirs);
+    let wanted = body_identity(fonts, size, dpi, weight_scale, font_dirs);
     // Taken whether it fits or not: no later renderer should find a font measured for this launch.
     let measured = MEASURED.take().filter(|(identity, _)| *identity == wanted);
     let body = measured.map(|(_, stack)| stack).or_else(|| {
         sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
-            family,
+            fonts,
             size,
             dpi,
             weight_scale,
@@ -102,11 +107,18 @@ pub(crate) fn renderer_font_views(
 impl GpuRenderer {
     /// the next `render()` call cannot short-circuit through the
     /// fast-path against a now-stale frame.
-    pub fn set_font(&mut self, family: &str, size: f32, line_height_mult: f32, weight_scale: f32) {
+    pub fn set_font<'names>(
+        &mut self,
+        fonts: impl Into<FontChoice<'names>>,
+        size: f32,
+        line_height_mult: f32,
+        weight_scale: f32,
+    ) {
+        let fonts = fonts.into();
         let weight_scale = effective_font_weight_scale(weight_scale);
         let dpi = (72.0 * self.scale_factor).round().max(1.0) as usize;
-        let new_stacks = renderer_font_stacks(family, size, dpi, weight_scale, &self.font_dirs);
-        self.adopt_font_stacks(family, size, line_height_mult, weight_scale, new_stacks);
+        let new_stacks = renderer_font_stacks(fonts, size, dpi, weight_scale, &self.font_dirs);
+        self.adopt_font_stacks(fonts, size, line_height_mult, weight_scale, new_stacks);
     }
 }
 
@@ -122,16 +134,17 @@ impl GpuRenderer {
     ) {
         let size = self.font_size;
         let stacks = renderer_font_views(Some(stack), size);
-        self.adopt_font_stacks(family, size, self.line_height_mult, self.font_weight_scale, stacks);
+        let (line_height_mult, weight_scale) = (self.line_height_mult, self.font_weight_scale);
+        self.adopt_font_stacks(family.into(), size, line_height_mult, weight_scale, stacks);
     }
 }
 
 impl GpuRenderer {
-    /// Install `new_stacks` for `family` at `size`: recompute cell metrics, swap the stacks (the
+    /// Install `new_stacks` for `fonts` at `size`: recompute cell metrics, swap the stacks (the
     /// body through the waker-attaching seam), and drop every cache built with the old faces.
     pub(super) fn adopt_font_stacks(
         &mut self,
-        family: &str,
+        fonts: FontChoice<'_>,
         size: f32,
         line_height_mult: f32,
         weight_scale: f32,
@@ -143,18 +156,22 @@ impl GpuRenderer {
                 None => (self.raster_px(size * 0.6), self.raster_px(size * 1.2)),
             };
         let new_line_h = natural_cell_h * line_height_mult.max(0.0).max(0.01);
-        let no_change = self.font_family == family
+        let no_change = self.font_family == fonts.family
+            && self.font_fallback == fonts.fallback
+            && self.font_features == fonts.features
             && (self.font_size - size).abs() < f32::EPSILON
             && (self.line_height - new_line_h).abs() < f32::EPSILON
             && (self.font_weight_scale - weight_scale).abs() < f32::EPSILON
             && (self.cell_w - new_cell_w).abs() < f32::EPSILON
             && (self.cell_h - new_line_h).abs() < f32::EPSILON;
         if no_change {
-            // When: `no_change` — family, size, weight, and both cell metrics
+            // When: `no_change` — fonts, features, size, weight, and both cell metrics
             // all match. The body below drops the atlas and both row caches.
             return;
         }
-        self.font_family = family.to_string();
+        self.font_family = fonts.family.to_string();
+        self.font_fallback = fonts.fallback.to_vec();
+        self.font_features = fonts.features.to_vec();
         self.font_size = size;
         self.line_height = new_line_h;
         self.font_weight_scale = weight_scale;
@@ -165,7 +182,7 @@ impl GpuRenderer {
             new_stacks.body,
             self.fallback_waker.as_ref(),
         );
-        self.tab_title_font.set_font(family, size, weight_scale, new_stacks.tab_title);
+        self.tab_title_font.set_font(fonts.family, size, weight_scale, new_stacks.tab_title);
         self.palette_footer_font_stack = new_stacks.palette_footer;
         self.status_line_font_stack = new_stacks.status_line;
         // The views are built at the default scale; the strip keeps the renderer's own.
@@ -188,7 +205,10 @@ impl GpuRenderer {
         // Field boundaries were measured with the previous font.
         self.presented_fields.clear();
         tracing::info!(
-            "renderer.set_font: family={family} size={size} line_h={} cell={:.2}x{:.2}",
+            "renderer.set_font: family={} fallback={:?} features={:?} size={size} line_h={} cell={:.2}x{:.2}",
+            fonts.family,
+            fonts.fallback,
+            fonts.features,
             self.line_height,
             self.cell_w,
             self.cell_h
@@ -321,7 +341,7 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// Apply a new color theme without reconstructing the renderer.
-    /// Recomputes every cached wgpu / glyphon color derived from the
+    /// Recomputes every cached color derived from the
     /// theme so the next frame reflects the swap.
     pub fn set_theme(&mut self, theme: &Theme) {
         self.set_theme_with_opacity(theme, self.bg_opacity);
@@ -338,33 +358,11 @@ impl GpuRenderer {
         self.bg_rgba = hex_to_premultiplied_rgba(theme.colors.background.0.as_str(), 1.0);
         self.cursor_text_color = cursor_text_color_from_theme(theme);
         self.selection_color = hex_to_premultiplied_rgba(theme.colors.selection_bg.0.as_str(), 0.5);
-        self.tab_bar_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 1.0);
         self.tab_active_bg = hex_to_premultiplied_rgba(theme.colors.tab.active_bg.0.as_str(), 1.0);
-        self.tab_inactive_bg =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_bg.0.as_str(), 1.0);
         self.tab_active_fg = hex_to_chrome_color(theme.colors.tab.active_fg.0.as_str());
         self.tab_inactive_fg = hex_to_chrome_color(theme.colors.tab.inactive_fg.0.as_str());
-        self.tab_separator =
-            hex_to_premultiplied_rgba(theme.colors.tab.inactive_fg.0.as_str(), 0.45);
-        self.hyperlink_underline = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), 0.9);
         self.splitter_color = splitter_color_from_theme(theme);
-        let tint_alpha = match theme.appearance {
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Dark => {
-                // When: `Appearance::Dark` — dark needs more accent before
-                // the hyperlink tint reads as tinted at all.
-                0.14
-            }
-            sonicterm_render_model::boundary::cfg::theme::Appearance::Light => {
-                // When: `Appearance::Light` — 0.14 reads as a highlighter
-                // stripe over the text rather than a hint beneath it.
-                0.10
-            }
-        };
-        self.hyperlink_tint = hex_to_premultiplied_rgba(theme.colors.cursor.0.as_str(), tint_alpha);
-        self.search_highlight =
-            hex_to_premultiplied_rgba(theme.colors.bright.yellow.0.as_str(), 0.35);
         self.search_fg = hex_to_chrome_color(theme.colors.foreground.0.as_str());
-        self.search_bg = hex_to_premultiplied_rgba(theme.colors.tab.bar_bg.0.as_str(), 0.95);
         // Refresh the kept UI palette now, so the next frame with this theme derives nothing.
         let _palette = self.chrome_caches.palette.palette_for(theme);
         self.last_frame_key = None;
@@ -576,22 +574,6 @@ impl GpuRenderer {
     #[must_use]
     pub fn style_rev(&self) -> u64 {
         self.style_rev
-    }
-}
-
-impl GpuRenderer {
-    /// Record a compatibility attachment without starting or changing font fallback work.
-    pub fn set_async_loader(&mut self, _loader: ()) {
-        self.async_loader = Some(());
-    }
-}
-
-impl GpuRenderer {
-    /// Observe the compatibility attachment; `None` until the setter records `Some(())`.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn async_loader(&self) -> Option<&()> {
-        self.async_loader.as_ref()
     }
 }
 

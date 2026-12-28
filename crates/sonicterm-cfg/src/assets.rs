@@ -1,8 +1,4 @@
 //! Bundled-asset directory probe.
-//!
-//! Moved from the deprecated `sonicterm-shared` façade `asset_dir` so the
-//! app crate no longer needs to depend on the deprecated `sonicterm-shared`
-//! façade just to locate `assets/`.
 
 /// Locate packaged assets for app bundles, portable distributions, Linux FHS
 /// installs, or a source-tree development run.

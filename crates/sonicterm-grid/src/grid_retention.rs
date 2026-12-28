@@ -89,6 +89,7 @@ impl Grid {
                 .saturating_add(prompts)
                 .saturating_add(screen.semantic_bytes())
                 .saturating_add(screen.row_buffers.capacity_bytes())
+                .saturating_add(screen.tab_stops.heap_bytes())
                 .saturating_add(std::mem::size_of::<Grid>())
         });
         let dirty = self.dirty_rows.capacity() * std::mem::size_of::<bool>()
@@ -100,6 +101,7 @@ impl Grid {
             .saturating_add(content_stamps)
             .saturating_add(self.semantic_bytes())
             .saturating_add(self.row_buffers.capacity_bytes())
+            .saturating_add(self.tab_stops.heap_bytes())
     }
 
     /// Rows retained across primary and alternate screens.
@@ -256,8 +258,7 @@ impl Grid {
         // a user config reaches directly: 35 MiB held against a 24 MiB budget
         // at one column with hyperlinks, 63 MiB at eighty. Reported tracked
         // held exactly, so the reporting was honest and the comparison was not.
-        let budget_bytes = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
-        if !self.over_budget(budget_bytes) && !self.capacity_excess_is_material() {
+        if !self.over_budget(GRID_BUDGET_BYTES) && !self.capacity_excess_is_material() {
             // When: over_budget is false and excess is immaterial, skip compaction.
             return;
         }
@@ -275,16 +276,15 @@ impl Grid {
         // deque spine, neither of which `shrink_capacity_to_fit` can touch.
         //
         // So the budget has to be enforced against the term that can actually
-        // shrink: scrollback rows. `bounded_scrollback_rows` bounds them by
-        // cell count alone, which understates a linked row by up to 2.7x, so
-        // rows are dropped here until what the grid *reports* fits.
+        // shrink: scrollback rows. Their limit counts rows, not what each
+        // holds, so rows are dropped here until what the grid *reports* fits.
         if let Some(primary) = self.alt_screen.as_mut() {
             for row in &mut primary.visible {
                 row.shrink_capacity_to_fit();
             }
             primary.scrollback.shrink_rows();
         }
-        self.trim_scrollback_to_reported_budget(budget_bytes);
+        self.trim_scrollback_to_reported_budget(GRID_BUDGET_BYTES);
     }
 
     /// Drop the oldest scrollback until the reported figure fits the budget.
@@ -295,8 +295,7 @@ impl Grid {
     /// Scrollback is the right term to cut: the visible screen is what the user
     /// is looking at, the saved primary belongs to a program that will exit,
     /// and history is the one part that is both large and already understood to
-    /// be finite. `bounded_scrollback_rows` already bounds it — by cell count,
-    /// which understates a row carrying rare-attribute boxes by up to 2.7x.
+    /// be finite. Its row limit says nothing about what a row holds.
     ///
     /// Packs every cold row first. A flood leaves packing behind, so without this the rows that fit
     /// would depend on how the output was split into batches.
@@ -320,11 +319,8 @@ impl Grid {
         {
             let removed = TRIM_BLOCK_ROWS.min(self.primary_screen().scrollback.len());
             if let Some(primary) = self.alt_screen.as_mut() {
-                // Fold the saved primary's evictions into the active clock exactly once.
                 drop(primary.drain_scrollback_prefix(removed));
-                self.scrollback_evicted = self
-                    .scrollback_evicted
-                    .saturating_add(std::mem::take(&mut primary.scrollback_evicted));
+                self.take_saved_evictions();
             } else {
                 // When: alt_screen is absent, draining the active primary already advances its clock.
                 drop(self.drain_scrollback_prefix(removed));

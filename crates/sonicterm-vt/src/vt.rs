@@ -20,7 +20,9 @@ use std::{
 
 use crossbeam_channel::Sender;
 use sonicterm_grid::{
-    grid::{Cell, CellFlags, Color, Grid, Pos, PromptRedraw, SemanticMode, UnderlineStyle},
+    grid::{
+        Cell, CellAnchor, CellFlags, Color, Grid, Pos, ResizeHost, SemanticMode, UnderlineStyle,
+    },
     hyperlink::{HyperlinkId, HyperlinkRegistry, MAX_HYPERLINK_CLIENT_ID_BYTES},
 };
 // Governor accounting type, consumed rather than republished.
@@ -156,49 +158,6 @@ pub const MAX_MEDIA_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
 const HYPERLINK_RECLAIM_BACKOFF_LINKS: u32 = 256;
 const MAX_SEMANTIC_OSC_BYTES: usize = 16 * 1024;
 
-/// Whether `code` is a program-state OSC (`9` or `777`) the raw capture owns.
-fn is_program_osc(code: u16) -> bool {
-    matches!(code, 9 | 99 | 777)
-}
-
-/// The program-state OSC number `prefix` names: digits then `;`, valued 9 or 777, leading zeros
-/// included. The probe holds at most its own few bytes, so this costs nothing per output byte.
-fn program_osc_number(prefix: &[u8]) -> Option<u16> {
-    let (digits, b";") = prefix.split_at(prefix.len().checked_sub(1)?) else {
-        // When: prefix does not end in `;`, the OSC number is not complete yet.
-        return None;
-    };
-    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        // When: digits is empty or holds a non-digit, this is no OSC number.
-        return None;
-    }
-    let value = digits.iter().fold(0u32, |value, digit| {
-        value.saturating_mul(10).saturating_add(u32::from(digit - b'0'))
-    });
-    is_program_osc(u16::try_from(value).ok()?).then_some(value as u16)
-}
-
-/// The raw capture's whole-payload bound for `code`; a longer payload is refused whole.
-fn raw_osc_cap(code: u16) -> usize {
-    if is_program_osc(code) {
-        MAX_NOTIFY_BYTES
-    } else if vt_color::is_color_osc(code) {
-        // When: code is a color request, its own bound applies.
-        vt_color::color_osc_cap(code)
-    } else if code == 22 {
-        // When: code is a pointer-shape request, its own bound applies.
-        vt_pointer_shape::MAX_POINTER_SHAPE_OSC_BYTES
-    } else if code == 1337 {
-        // When: code is an OSC 1337 `SetUserVar` payload, its own bound applies.
-        vt_user_vars::MAX_USER_VAR_OSC_BYTES
-    } else if code == 7501 {
-        // When: code is an OSC 7501 program-status report, kitty's wire bound applies.
-        vt_program_status::MAX_STATUS_BODY_BYTES
-    } else {
-        // When: code is a title, CWD, hyperlink or OSC 133 marker, the semantic bound applies.
-        MAX_SEMANTIC_OSC_BYTES
-    }
-}
 const MAX_ITERM2_METADATA_BYTES: usize = 1024;
 const ITERM2_OSC_PREFIX: &[u8; 10] = b"1337;File=";
 /// The OSC 1337 prefix whose whole payload the raw collector owns as user variables.
@@ -257,6 +216,9 @@ pub enum VtEvent {
     /// escape sequence. Decoding/uploading it into the renderer is handled by
     /// higher layers.
     Media(MediaEvent),
+    /// An erase cleared cells that inline images may cover, or kitty's delete-all named them; the
+    /// host removes those images. Raised only in a pane that has received an image.
+    ImagesErased(ImageErase),
     /// DEC private mode ?25 — host should show/hide the cursor.
     CursorVisibility(bool),
     /// DECSCUSR (`CSI Ps SP q`) or RIS changed the program's cursor request; `None` restores the
@@ -306,43 +268,6 @@ struct MediaCapture {
     /// This capture's claim on its parser's staging pool, released when the
     /// capture is dropped or destructured into an event.
     reservation: StagingReservation,
-}
-
-/// Inline-media escape protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaProtocol {
-    /// Sixel graphics payload from `DCS ... q`.
-    Sixel,
-    /// iTerm2 `OSC 1337 ; File=... : <base64>` inline file/image payload.
-    Iterm2File,
-    /// Kitty graphics payload from `APC G...`.
-    Kitty,
-}
-
-/// Captured media payload plus protocol metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaEvent {
-    /// Protocol that produced this payload.
-    pub protocol: MediaProtocol,
-    /// Cursor row when the media sequence completed.
-    pub row: u16,
-    /// Cursor column when the media sequence completed.
-    pub col: u16,
-    /// Protocol-specific metadata before the binary/base64 payload. For Kitty
-    /// this is the comma-separated control section; for iTerm2 this is the
-    /// `File=...` attribute section; for Sixel this is currently empty.
-    pub metadata: String,
-    /// Raw protocol payload bytes, capped at 16 MiB to keep untrusted PTY output
-    /// from growing memory without bound.
-    ///
-    /// Always the whole payload the sequence carried. A payload that could not
-    /// be staged whole is not dispatched at all — see
-    /// [`Parser::cancel_capture`] for why a fragment is worse than nothing —
-    /// so a consumer never has to ask whether what it received is complete.
-    pub data: Vec<u8>,
-    /// The grid's [`Grid::lines_scrolled`] when the sequence completed, so the host can move an
-    /// image anchored at `row` up with the text it was drawn beside as the screen scrolls.
-    pub scroll_mark: u64,
 }
 
 /// Command lifecycle events surfaced from OSC 133 shell-integration markers.
@@ -422,6 +347,8 @@ pub struct Parser {
     /// The cell size in pixels the host last reported, which sizes a kitty placement given without
     /// `c` or `r`; `None` until the host reports one.
     cell_px: Option<(f32, f32)>,
+    /// The log already says that this pane's history is cut to its memory budget.
+    history_cut_logged: bool,
 }
 
 /// SonicTerm-side OSC capture for sequences that vte cannot retain under the
@@ -438,7 +365,7 @@ enum RawOsc {
     Clipboard(Box<vt_clipboard::ClipboardCollector>),
     /// Collecting one whole OSC 5522 packet, held until its terminator.
     KittyClipboard(Box<vt_kitty_clipboard::KittyClipboardCollector>),
-    /// Swallowing the rest of a refused over-cap `Semantic` payload through the same terminators
+    /// Swallowing an OSC nothing acts on, or the rest of a refused over-cap `Semantic` payload, through the same terminators
     /// an accepted one ends on, retaining nothing; `pending_esc` holds an ESC that may start ST.
     Refused { pending_esc: bool },
 }
@@ -514,6 +441,7 @@ impl Parser {
             discard_exits_on_newline: false,
             escape_family: EscapeFamily::Ground,
             cell_px: None,
+            history_cut_logged: false,
         }
     }
 
@@ -603,46 +531,36 @@ impl Parser {
         &mut self.performer.grid
     }
 
-    /// Resize the grid and reset scrolling margins only when bounded cell dimensions change.
+    /// [`Self::resize_for`] a pseudoterminal, with nothing outside the parser to move.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let before = (self.performer.grid.cols, self.performer.grid.rows);
-        self.performer.grid.resize(cols, rows);
-        if before != (self.performer.grid.cols, self.performer.grid.rows) {
-            // Absolute margins must not survive a change to the bounded screen dimensions.
-            self.performer.scroll_top = None;
-            self.performer.scroll_bottom = None;
-        }
+        self.resize_for(ResizeHost::Pty, cols, rows, &mut []);
     }
 
-    /// Resize for the terminal's own geometry (a window or pane size change). When the rows
-    /// shrink under a live prompt on the primary screen (the semantic mode is a prompt or input
-    /// with an anchor, and `redraw` is not `0`) and the cursor would fall off the new height, the
-    /// rows above it first scroll into history, so the cursor's row keeps its cells and column on
-    /// the new bottom row. Nothing is blanked; rows below the cursor are cut as [`Self::resize`]
-    /// cuts them. Every other resize is exactly [`Self::resize`].
-    pub fn resize_terminal(&mut self, cols: u16, rows: u16) -> ResizeOutcome {
-        let (_, bounded_rows) = sonicterm_grid::grid::bounded_grid_size(cols.into(), rows.into());
-        let grid = &mut self.performer.grid;
-        let semantic = grid.semantic();
-        let live_prompt = !grid.is_alt()
-            && semantic.anchor.is_some()
-            && !matches!(semantic.mode, SemanticMode::Output)
-            && semantic.options.redraw != PromptRedraw::Off;
-        let scrolled_rows = if live_prompt && bounded_rows < grid.rows {
-            // A live prompt losing rows scrolls just enough that its cursor row is the last.
-            (grid.cursor.row + 1).saturating_sub(bounded_rows)
-        } else {
-            // When: no `live_prompt` loses rows, the resize clips exactly as `resize` does.
-            0
-        };
-        if scrolled_rows > 0 {
-            // The scroll path keeps the rows in history (or recycles them with scrollback off),
-            // and the cursor follows its row up.
-            grid.scroll_up(scrolled_rows);
-            grid.cursor.row -= scrolled_rows;
+    /// Resize the grid as [`Grid::resize_for`] does, moving `anchors` and the saved cursor of the
+    /// primary screen with their text, and reset scrolling margins when the bounded size changes.
+    pub fn resize_for(
+        &mut self,
+        host: ResizeHost,
+        cols: u16,
+        rows: u16,
+        anchors: &mut [CellAnchor],
+    ) {
+        let performer = &mut self.performer;
+        let before = (performer.grid.cols, performer.grid.rows);
+        let first_line = performer.grid.primary_screen().row_token(0).line;
+        let mut moved = anchors.to_vec();
+        moved.extend(performer.saved_cursor_anchor());
+        performer.grid.resize_for(host, cols, rows, &mut moved);
+        let (ours, saved) = moved.split_at(anchors.len());
+        anchors.copy_from_slice(ours);
+        if let [saved] = saved {
+            performer.move_saved_cursor(*saved, first_line);
         }
-        self.resize(cols, rows);
-        ResizeOutcome { scrolled_rows }
+        if before != (performer.grid.cols, performer.grid.rows) {
+            // Absolute margins must not survive a change to the bounded screen dimensions.
+            performer.scroll_top = None;
+            performer.scroll_bottom = None;
+        }
     }
 
     /// Borrow the hyperlink registry (OSC 8 interned uris).
@@ -692,22 +610,6 @@ impl Parser {
     }
 }
 
-/// What [`Parser::resize_terminal`] did beyond a plain resize.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ResizeOutcome {
-    /// Rows scrolled into history to keep a live prompt's cursor row visible; 0 when the resize
-    /// only clipped, as [`Parser::resize`] does.
-    pub scrolled_rows: u16,
-}
-
-/// Constant-size classification of the only supported DECRQSS selector.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DecrqssRequest {
-    Empty,
-    Sgr,
-    Unsupported,
-}
-
 struct Performer {
     grid: Grid,
     /// The pane's shell token: OSC 133 markers carrying it are the shell's own. Kept across RIS,
@@ -729,6 +631,8 @@ struct Performer {
     events: Vec<VtEvent>,
     hyperlinks: HyperlinkRegistry,
     current_hyperlink: Option<HyperlinkId>,
+    /// The character sets in G0 and G1, and the shift between them.
+    charsets: vt_dispatch::Charsets,
     /// Scrollback-eviction count at the last reclaim sweep.
     ///
     /// The backoff below is only valid while the grid still looks the way it
@@ -763,6 +667,8 @@ struct Performer {
     backarrow_key: bool,
     /// ANSI mode 20 — Return sends CR LF while set.
     newline_mode: bool,
+    /// DECOM: rows are addressed from the scroll region's top margin, and only inside the region.
+    origin_mode: bool,
     /// xterm `modifyOtherKeys` level selected by `CSI > 4 ; Ps m`.
     modify_other_keys: u8,
     /// DEC9001 is pane-global even though Kitty flags belong to each screen.
@@ -832,6 +738,8 @@ struct Performer {
     /// The query-visible theme colors and scheme at the last finished theme update, which a later
     /// update compares against; `None` before the first, which is the pane's creation seed.
     reported_theme: Option<ThemeFingerprint>,
+    /// DEC mode 2027: the program counts grapheme clusters, so each takes one cell or pair.
+    grapheme_clusters: bool,
     /// DEC mode 2031: the program asked to be told when the color scheme or palette changes.
     color_scheme_updates: bool,
     /// The cursor shape and steadiness the program asked for with DECSCUSR; `None` draws the
@@ -855,6 +763,9 @@ struct Performer {
     /// false while vte must retain byte-level ownership, including partial UTF-8
     /// and DCS passthrough.
     fast_path_ready: bool,
+    /// Bytes [`Performer::take_unseen_lines`] took, which tests compare.
+    #[cfg(test)]
+    unseen_bytes: usize,
     /// Most-recently-printed graphic character, for CSI `b` (REP).
     /// ECMA-48: REP repeats the GRAPHIC CHARACTER immediately preceding
     /// REP in the data stream. Reset when a control function intervenes.
@@ -868,8 +779,8 @@ struct Performer {
     ///
     /// Owned here rather than by the parser so the Sixel hook can end it before reserving.
     kitty_transfer: Option<vt_kitty_stream::KittyTransfer>,
-    /// Query selectors never retain terminal-controlled payload bytes.
-    decrqss: Option<DecrqssRequest>,
+    /// The DECRQSS or XTGETTCAP query in flight, its payload held to a fixed bound.
+    decrqss: Option<vt_dispatch::StatusQuery>,
     /// vte unhooks at ESC, before the following byte proves an ST terminator.
     decrqss_awaiting_backslash: bool,
     /// Kitty keyboard flag stacks for the main and alternate screens.
@@ -882,6 +793,10 @@ struct Performer {
     /// Set when a Sixel or iTerm2 image is queued, ending the advance prefix after it so the host
     /// moves the cursor past the image before the text after it is parsed.
     image_yield: bool,
+    /// Set by the first media event: until then an erase has no image to remove.
+    may_hold_images: bool,
+    /// The last erase the host was told, until a later media event: repeating it removes nothing.
+    told_image_erase: Option<ImageErase>,
 }
 
 /// Maximum depth of the kitty keyboard flag stack. The protocol allows nested
@@ -910,11 +825,20 @@ mod vt_modes;
 #[path = "vt_stream.rs"]
 mod vt_stream;
 
+#[path = "vt_flood.rs"]
+mod vt_flood;
+
 #[path = "vt_capture.rs"]
 mod vt_capture;
 
+#[path = "vt_body.rs"]
+mod vt_body;
+
 #[path = "vt_dispatch.rs"]
 mod vt_dispatch;
+
+#[path = "vt_edits.rs"]
+mod vt_edits;
 
 #[path = "vt_osc.rs"]
 mod vt_osc;
@@ -955,6 +879,9 @@ mod vt_kitty_cursor;
 #[path = "vt_image_cursor.rs"]
 mod vt_image_cursor;
 
+#[path = "vt_media.rs"]
+mod vt_media;
+
 #[path = "vt_tap.rs"]
 mod vt_tap;
 
@@ -980,6 +907,7 @@ pub use vt_kitty_clipboard::{
     MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_PACKET_BYTES,
     MAX_KITTY_CLIPBOARD_PASSWORD_BYTES,
 };
+pub use vt_media::{EraseScope, ImageErase, MediaEvent, MediaProtocol};
 pub use vt_pointer_shape::{pointer_shape_of_snapshot, PointerShape};
 pub use vt_program_status::{
     ProgramStatus, StatusKind, StatusRecord, StatusState, StatusSummary, StatusTop,
@@ -990,6 +918,7 @@ pub use vt_user_vars::UserVars;
 
 use vt_capture::parse_iterm2_file_event;
 pub use vt_osc::{parse_osc7_cwd, parse_osc7_cwd_snapshot};
+use vt_raw_osc::{is_program_osc, raw_osc_cap};
 
 #[cfg(test)]
 #[path = "vt_test_support.rs"]

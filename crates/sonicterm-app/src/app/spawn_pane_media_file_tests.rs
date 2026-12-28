@@ -109,7 +109,7 @@ fn kitty_file_query_reply_precedes_da1() {
     std::fs::write(&path, png()).unwrap();
     let (pane, handles) = pane_and_worker_handles();
     let wire = file_wire("a=q,t=f,f=100", &path) + "\x1b[c";
-    assert_eq!(run(&handles, wire.as_bytes()), b"\x1b_Gi=31;OK\x1b\\\x1b[?62;c");
+    assert_eq!(run(&handles, wire.as_bytes()), b"\x1b_Gi=31;OK\x1b\\\x1b[?62;4c");
     assert!(pane.inline_images.lock().is_empty());
     assert!(path.exists());
 }

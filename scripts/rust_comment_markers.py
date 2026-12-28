@@ -132,14 +132,3 @@ def _semantic_tokens(text: str) -> set[str]:
             pieces = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", underscore).split()
             words.extend(piece.lower() for piece in pieces if piece)
     return {word for word in words if word not in rust_comment_model.STOPWORDS}
-
-
-def _comments_between(unit: rust_comment_model.SourceUnit, start: int, end: int) -> list[rust_comment_model.Comment]:
-    return [comment for comment in unit.lexed.comments if start <= comment.start and comment.end <= end]
-
-
-def _first_nonspace_offset(unit: rust_comment_model.SourceUnit, start: int, end: int) -> int:
-    cursor = start
-    while cursor < end and unit.text[cursor].isspace():
-        cursor += 1
-    return cursor

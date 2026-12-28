@@ -136,20 +136,11 @@ fn luminance_linear(rgb: [f32; 3]) -> f32 {
     0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
 }
 
-/// One sRGB-encoded channel to linear light.
-fn srgb_channel_to_linear(channel: u8) -> f32 {
-    let value = f32::from(channel) / 255.0;
-    if value <= 0.04045 {
-        value / 12.92
-    } else {
-        // When: `value` is above the sRGB linear segment, the 2.4 power curve applies.
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// WCAG contrast ratio of `color` against a linear-sRGB opaque `background`.
 pub fn contrast_ratio(color: ChromeColor, background: [f32; 4]) -> f32 {
-    let text = luminance_linear([color.r, color.g, color.b].map(srgb_channel_to_linear));
+    let linear = crate::color::srgb_u8_to_linear_lut();
+    let text =
+        luminance_linear([color.r, color.g, color.b].map(|channel| linear[usize::from(channel)]));
     let back = luminance_linear([background[0], background[1], background[2]]);
     let (light, dark) = (text.max(back), text.min(back));
     (light + 0.05) / (dark + 0.05)
