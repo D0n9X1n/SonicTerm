@@ -40,7 +40,8 @@ impl Line {
     }
 
     /// Columns from the row's start through its last cell that is not blank.
-    pub(crate) fn text_columns(&self) -> usize {
+    #[must_use]
+    pub fn text_columns(&self) -> usize {
         // Every form but Flat and Cluster stores its last cell once for all columns up to the width.
         let (stored, len) = match self.row.storage() {
             LineStorage::Flat(cells) => ((self.row.tail_start() + 1).min(cells.len()), cells.len()),

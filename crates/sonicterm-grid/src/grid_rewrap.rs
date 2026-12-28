@@ -27,7 +27,7 @@ pub enum ResizeHost {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CellAnchor {
     /// The absolute row. Rows the resize itself evicts are not subtracted; they advance
-    /// [`Grid::scrollback_evicted`], as any other eviction does. `None` once the row was cut off.
+    /// [`Grid::scrollback_evicted`], as any other eviction does. `None` once the cell was cut off.
     pub row: Option<u64>,
     /// The column.
     pub col: u16,
@@ -97,10 +97,16 @@ impl Anchors {
         anchor.col = u16::try_from(col).map_or(last, |col| col.min(last));
     }
 
-    /// Move the anchors `here` to new row `row` without changing their columns.
-    fn place_unmoved(&mut self, here: std::ops::Range<usize>, row: u64) {
+    /// Move the anchors `here` to new row `row` without changing their columns. A cell that is cut off a
+    /// `clipped` row takes its anchor along.
+    fn place_unmoved(&mut self, here: std::ops::Range<usize>, row: u64, clipped: bool) {
         for place in here {
             let index = self.order[place];
+            let CellAnchor { col, past_end, .. } = self.old[index];
+            if clipped && !past_end && col >= self.cols && index != CURSOR {
+                // When: `col` is cut off, no cell has that text; only the cursor needs a place still.
+                continue;
+            }
             self.place(index, row, usize::from(self.old[index].col));
         }
     }
@@ -134,8 +140,8 @@ impl Rewrapped {
         let row = self.rows;
         self.rows += 1;
         self.compact_rows += u64::from(from_history);
-        if has_text || from_history {
-            // The cursor is below all of history, so its row or a later one ends the text.
+        if has_text || cursor.is_none() {
+            // The cursor's row is still to come while `cursor` is unknown, so the text ends below this row.
             self.text_end = self.rows;
         }
         // The screen starts at the cursor's row at the latest, so rows a screen below it are cut.
@@ -579,12 +585,17 @@ impl Grid {
                 && slot.read().get(0).is_some_and(|cell| cell.flags.contains(CellFlags::NARROWED));
             if clipped || (open.is_none() && next.is_none() && used <= width && !narrowed) {
                 // When: the row is `clipped`, or its line fits both widths, the row itself moves.
-                anchors.place_unmoved(here, out.rows);
+                anchors.place_unmoved(here, out.rows, clipped);
                 slot.resize_to_cols(cols);
                 if clipped {
                     slot.set_soft_wrapped_from_previous(false);
                 }
                 slot.edit().set_content_seq(out.content_seq);
+                if let Some(line) = slot.unique().filter(|_| from_history && cols > self.cols) {
+                    // A row stored as cells grew with the screen, and all of history would wait like that.
+                    out.compact(line);
+                    line.pack_cold();
+                }
                 out.push(slot, from_history, used > 0, anchors.new[CURSOR].row);
                 continue;
             }

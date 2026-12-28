@@ -1155,8 +1155,8 @@ splits it at the new width.
 - The cell under the cursor counts as text, so the cursor keeps its distance from the text
   before it. A full row still owes its wrap.
 - A row whose line fits both widths is moved, not copied. The other rows are read cell by cell
-  into one new row at a time, and history rows are packed again at once, so a long history is
-  never expanded. The last rows wait until it is certain which of them the new screen shows; no more
+  into one new row at a time. History rows are packed again at once, also those that only got wider, so
+  a long history is never expanded. The last rows wait until it is certain which of them the new screen shows; no more
   than a screen of them waits. If the rows above that screen are more than history may hold, the oldest go.
 - A line whose start already left history is wrapped as far as it is kept, and its first row
   keeps its mark.

@@ -404,3 +404,47 @@ fn a_very_narrow_resize_never_holds_every_row() {
     let grown = PEAK.get() - start;
     assert!(grown < 1 << 20, "{grown} bytes");
 }
+
+/// Rows of history that fit a much wider screen grow with it. Each is stored compactly before the next
+/// one is read, also one too short or too varied to be stored as codes, so none of them costs its width.
+#[test]
+fn history_rows_that_grow_never_wait_as_cells() {
+    // More kinds of cells than one palette holds.
+    let varied: Vec<_> = (0..300_u32)
+        .map(|index| {
+            let color = Color::Rgb(index as u8, (index >> 8) as u8, 9);
+            Cell::plain('x', color, Color::Default, CellFlags::empty())
+        })
+        .collect();
+    let short = vec![plain('a'), plain('b')];
+    for (cells, rows) in [(short, 1_500), (varied, 400)] {
+        let mut grid = Grid::new(cells.len() as u16, 4);
+        grid.set_scrollback_limit(rows);
+        for _ in 0..rows {
+            grid.row_mut(3).as_flat_slice_mut().clone_from_slice(&cells);
+            grid.scroll_up(1);
+        }
+        grid.goto(3, 0);
+        let start = live();
+        PEAK.set(start);
+        grid.resize(4096, 4);
+        let grown = PEAK.get() - start;
+        assert!(grown < 1 << 20, "{} columns: {grown} bytes", cells.len());
+        assert_eq!((grid.scrollback_len(), grid.budget_trimmed_rows()), (rows, 0));
+        assert_eq!(grid.scrollback_row(rows - 1).unwrap()[1], cells[1]);
+    }
+}
+
+/// Blank rows above the cursor cannot stay on a lower screen, so they are not kept until it is reached.
+#[test]
+fn blank_rows_above_the_cursor_do_not_wait() {
+    let mut grid = Grid::new(2, 4096);
+    grid.goto(4095, 0);
+    let start = live();
+    PEAK.set(start);
+    grid.resize(4096, 16);
+    // The new screen has 16 rows of cells. A few more are held while rows move.
+    let grown = PEAK.get() - start;
+    let row_bytes = 4096 * size_of::<Cell>() as isize;
+    assert!(grown < 24 * row_bytes, "{} rows", grown / row_bytes);
+}

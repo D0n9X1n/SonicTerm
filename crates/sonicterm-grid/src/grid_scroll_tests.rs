@@ -491,6 +491,14 @@ fn resize_trimmed_history_repairs_a_clipped_wide_pair() {
     assert_eq!(row.fat_attribute_bytes(), 0);
 }
 
+/// The oldest row of [`resize_trimmed_grid`] at `width` columns, one more than it was trimmed at.
+fn widened_trimmed_row(prefix: &str, width: usize, tail: Cell) -> Line {
+    let grid = resize_trimmed_grid(prefix, (width - 1) as u16, tail);
+    let mut line = grid.scrollback_row(0).unwrap().clone();
+    line.resize(width, Cell::default());
+    line
+}
+
 /// Price the actual runs against the widened flat payload. Seven stored cells are out of bounds
 /// even when repeated letters would compress to fewer than eight runs.
 #[test]
@@ -504,14 +512,13 @@ fn resize_trimmed_history_respects_the_byte_floor_and_prefix_bound() {
         ("shell$$", 201, false),
     ] {
         let tail = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
-        let mut grid = resize_trimmed_grid(prefix, (width - 1) as u16, tail);
-        let mut expected = grid.scrollback_row(0).unwrap().iter().cloned().collect::<Vec<_>>();
+        let mut expected: Vec<_> = prefix.chars().map(plain).collect();
+        expected.resize(width - 1, tail.clone());
         expected.push(Cell::default());
-        grid.resize(width as u16, 1);
-        let row = grid.scrollback_row(0).unwrap();
+        let row = widened_trimmed_row(prefix, width, tail);
         assert!(row.iter().eq(&expected));
         let flat = width * size_of::<Cell>();
-        let bytes = grid.retained_amount_by_region().history.bytes;
+        let bytes = row.approx_capacity_byte_size();
         if compact {
             assert!(row.is_clustered());
             assert_eq!(bytes, 7 * size_of::<Cluster>());
@@ -530,16 +537,14 @@ fn resize_trimmed_rich_tail_below_the_inline_floor_stays_flat() {
     let width = cutoff - 1;
     let tail = rich_scroll_fill();
     let fat = size_of::<FatAttributes>() + tail.extras().unwrap().len();
-    let mut grid = resize_trimmed_grid("ABCDE", (width - 1) as u16, tail.clone());
-    grid.resize(width as u16, 1);
-    let row = grid.scrollback_row(0).unwrap();
+    let row = widened_trimmed_row("ABCDE", width, tail.clone());
     let LineStorage::Flat(cells) = row.storage() else { panic!("expected flat") };
     assert_eq!(cells.capacity(), width);
     assert!(cells[..5].iter().cloned().eq("ABCDE".chars().map(plain)));
     assert!(cells[5..width - 1].iter().all(|cell| *cell == tail));
     assert_eq!(cells[width - 1], Cell::default());
     let bytes = width * size_of::<Cell>() + (width - 1 - 5) * fat;
-    assert_eq!(grid.retained_amount_by_region().history.bytes, bytes);
+    assert_eq!(row.approx_capacity_byte_size() + row.fat_attribute_bytes(), bytes);
 }
 
 /// Public trimming can leave an empty prefix; scroll eject would compress a uniform row directly.
@@ -580,10 +585,10 @@ fn resize_trimmed_matching_tail_keeps_the_prefix_buffer() {
     assert_eq!(line.storage(), &storage);
 }
 
-/// The seven-cell prompt exceeds the six-cell prefix limit. Different padding must expand it
-/// to exactly the new width, and a round trip must preserve its cells without excess capacity.
+/// The seven-cell prompt exceeds the six-cell prefix limit, so different padding expands it to cells.
+/// History stores it compactly again at once, and a round trip preserves its cells.
 #[test]
-fn widening_a_trimmed_row_with_a_coloured_fill_stores_it_flat_at_exact_width() {
+fn widening_a_trimmed_row_with_a_coloured_fill_keeps_it_compact() {
     let coloured = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
     let mut grid = Grid::new(80, 24);
     let bottom = grid.rows - 1;
@@ -601,19 +606,15 @@ fn widening_a_trimmed_row_with_a_coloured_fill_stores_it_flat_at_exact_width() {
         grid.scrollback_iter().map(|row| row.iter().cloned().collect()).collect();
 
     grid.resize(81, 24);
-    assert_eq!(grid.scrollback_trimmed_rows(), 0);
-    // The grid's initial blank rows end in the default pad and stay compact.
-    for row in grid.scrollback_iter().filter(|row| row[0].ch == 'p') {
-        let LineStorage::Flat(cells) = row.storage() else { panic!("widened rows are flat") };
-        assert_eq!(cells.capacity(), 81, "one exact reserve, no doubling");
-    }
+    let widened = grid.retained_amount_by_region().history.bytes;
+    assert!(widened * 2 < grid.scrollback_len() * 81 * size_of::<Cell>(), "{widened} bytes");
+    assert!(grid.scrollback_iter().all(|row| !row.storage().is_flat()));
     grid.resize(80, 24);
 
     let cells_after: Vec<Vec<Cell>> =
         grid.scrollback_iter().map(|row| row.iter().cloned().collect()).collect();
     assert_eq!(cells_after, cells_before);
-    let flat_at_widest = grid.scrollback_len() * 81 * std::mem::size_of::<Cell>();
-    assert!(grid.retained_amount_by_region().history.bytes <= flat_at_widest);
+    assert!(grid.retained_amount_by_region().history.bytes <= widened);
 }
 
 /// `lines_scrolled` counts every full-screen scroll, with or without history, and ignores a proper

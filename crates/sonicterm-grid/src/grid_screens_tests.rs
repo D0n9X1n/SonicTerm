@@ -164,8 +164,8 @@ fn entering_alt_screen_compacts_saved_primary_capacity() {
 }
 
 #[test]
-fn adjacent_column_resize_preserves_populated_history_capacity() {
-    // An adjacent column shrink keeps reusable history capacity below the compaction threshold.
+fn adjacent_column_resize_never_adds_history_capacity() {
+    // An adjacent column shrink keeps its rows' buffers, and growing back stores the rows compactly.
     let mut grid = Grid::new(100, 24);
     grid.scrollback_limit = 256;
     for index in 0..256 {
@@ -186,7 +186,7 @@ fn adjacent_column_resize_preserves_populated_history_capacity() {
         grid.scrollback_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
 
     assert_eq!(retained_after_shrink, retained_before);
-    assert_eq!(retained_after_restore, retained_before);
+    assert!(retained_after_restore <= retained_before);
 }
 
 #[test]
@@ -310,26 +310,19 @@ fn dragging_a_window_edge_does_not_thrash_allocations() {
     );
 }
 
-/// A resize that genuinely shrinks the grid must still release, immediately.
-///
-/// The hysteresis must not become an excuse to keep memory after the user has
-/// made the window materially smaller — that is the case where they can see
-/// the space they gave back.
+/// The same lines cost no more in a wide window, though every row there has 130 more blanks, and none
+/// of that is left in a narrow one, where each line takes two rows.
 #[test]
-fn a_large_shrink_releases_without_waiting_for_a_threshold() {
-    let mut grid = grid_with_scrollback(12_000);
+fn a_large_resize_keeps_what_the_text_costs() {
+    let mut grid = grid_with_scrollback(5_000);
+    let before = grid.retained_amount().bytes;
     grid.resize(200, 24);
     let wide = grid.retained_amount().bytes;
 
     grid.resize(40, 24);
     let narrow = grid.retained_amount().bytes;
 
-    assert!(
-        narrow < wide / 2,
-        "shrinking 200 → 40 columns must release: {} MiB → {} MiB",
-        wide / 1048576,
-        narrow / 1048576
-    );
+    assert!(wide <= before && narrow <= before, "{before} B, wide {wide} B, narrow {narrow} B");
 }
 
 /// Content must survive the compaction.

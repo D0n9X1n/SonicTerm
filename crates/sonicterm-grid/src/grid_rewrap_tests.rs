@@ -627,3 +627,19 @@ fn a_resize_never_changes_the_text() {
         }
     }
 }
+
+/// A cell cut off a prompt row, which is clipped for its shell, has no place on the new screen. The end of
+/// the text has one, past the last column.
+#[test]
+fn a_cell_clipped_with_its_prompt_is_gone() {
+    let mut grid = Grid::new(20, 3);
+    grid.mark_semantic_prompt(PromptKind::Initial, Some(PromptOptions::default()));
+    print(&mut grid, "$ ");
+    grid.mark_semantic_input(false);
+    print(&mut grid, "echo one");
+    let mut anchors =
+        [CellAnchor::cell(0, 3), CellAnchor::cell(0, 9), CellAnchor::after(Some(0), 10)];
+    grid.resize_for(ResizeHost::Pty, 6, 3, &mut anchors);
+    assert_eq!(anchors.map(|anchor| anchor.row), [Some(0), None, Some(0)]);
+    assert_eq!((anchors[0].col, anchors[2].col), (3, 6));
+}
