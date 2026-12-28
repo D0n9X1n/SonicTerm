@@ -1,0 +1,87 @@
+//! When to hand text to the grid unwritten, because it scrolls away before anything can read it.
+
+use super::vt_stream::valid_text;
+use super::*;
+use sonicterm_grid::grid::{flowing_text_len, start_of_last_lines};
+
+/// What is known about the text ahead, as offsets in one piece of input.
+#[derive(Default)]
+pub(super) struct TextAhead {
+    /// Up to here there is only text, tabs and line ends.
+    end: usize,
+    /// The start of the lines that fill the screen last. All text before it scrolls away.
+    last_screen: usize,
+    /// Lines that had to be written after all.
+    refused: usize,
+}
+
+/// With this many lines in a piece of input that have to be written, looking ahead in the rest is not worth it.
+const MAX_REFUSED_LINES: usize = 8;
+
+impl Performer {
+    /// With `offset` just behind a line feed in `bytes`, take the lines from there on that scroll off the
+    /// screen within `bytes`, and return their length. `ahead` belongs to `bytes` and the scroll region.
+    pub(super) fn take_unseen_lines(
+        &mut self,
+        bytes: &[u8],
+        offset: usize,
+        ahead: &mut TextAhead,
+    ) -> usize {
+        let (top, bottom) = self.effective_scroll_region();
+        let height = usize::from(bottom.saturating_sub(top)) + 1;
+        if self.grid.cursor.row != bottom || bytes.len() - offset < 2 * height {
+            // When: the cursor.row is not the bottom one, or too few bytes are left, no whole screen scrolls away.
+            return 0;
+        }
+        // Each byte is looked at once, however often the text is interrupted.
+        let fresh = offset >= ahead.end;
+        if fresh {
+            let length = flowing_text_len(&bytes[offset..]);
+            *ahead = TextAhead { end: offset + length, last_screen: offset, refused: 0 };
+        }
+        if self.tap.is_some() || self.charsets.graphics_active() {
+            // When: a tap or a character set needs each character, all of it is written.
+            return 0;
+        }
+        // With mode 2027 on, only the writer knows which characters share a cell.
+        let valid = [valid_text, |_: &[u8]| ""][usize::from(self.grapheme_clusters)];
+        let text = &bytes[offset..ahead.end];
+        if !self.grid.region_feeds_history(top, bottom) {
+            // When: region_feeds_history is false, rows leave for good, and one look skips all there is to skip.
+            let looks = fresh.then(|| self.grid.skip_unseen_text(top, bottom, text, valid));
+            return looks.unwrap_or(0);
+        }
+        if fresh {
+            ahead.last_screen = offset + start_of_last_lines(text, height).unwrap_or(0);
+        }
+        if offset >= ahead.last_screen {
+            // When: last_screen is reached, the lines from here on stay on the screen.
+            return 0;
+        }
+        let text = &bytes[offset..ahead.last_screen];
+        let mut taken = 0;
+        if self.prints_plain_text() {
+            taken = self.grid.store_unseen_lines(text, valid);
+        }
+        if taken < text.len() {
+            // The taken lines end early, the next line is one the writer has to print.
+            ahead.refused += 1;
+            if ahead.refused > MAX_REFUSED_LINES {
+                ahead.last_screen = offset;
+            }
+        }
+        taken
+    }
+
+    /// Whether a printed character gets a cell of the default style.
+    fn prints_plain_text(&self) -> bool {
+        self.fg == Color::Default
+            && self.bg == Color::Default
+            && self.graphic_flags().is_empty()
+            && self.current_hyperlink.is_none()
+    }
+}
+
+#[cfg(test)]
+#[path = "vt_flood_tests.rs"]
+mod vt_flood_tests;

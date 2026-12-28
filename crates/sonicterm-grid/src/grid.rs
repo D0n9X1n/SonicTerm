@@ -896,6 +896,10 @@ mod grid_tabs;
 #[path = "grid_scroll.rs"]
 mod grid_scroll;
 
+#[path = "grid_flood.rs"]
+mod grid_flood;
+pub use grid_flood::{flowing_text_len, start_of_last_lines};
+
 #[path = "grid_erase.rs"]
 mod grid_erase;
 

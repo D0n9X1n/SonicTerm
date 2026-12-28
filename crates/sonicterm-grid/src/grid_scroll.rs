@@ -150,23 +150,7 @@ impl Grid {
             // newly blank row at the bottom.
             self.row_content_seq.make_contiguous().fill(changed_at);
         }
-        // Enforce the retained budget on the scroll path, amortized.
-        //
-        // Alt-screen transitions and resizes enforce it too, but ordinary output
-        // reaches neither, and `cat` alone can fill history past the budget.
-        //
-        // Amortized because the check walks every row: per-scroll it would
-        // make a long `cat` quadratic in history depth. One walk per
-        // `ROWS_BETWEEN_BUDGET_CHECKS` scrolls bounds the overshoot to that
-        // many rows while keeping the scroll path linear. That many wide, rich rows can hold several
-        // budgets, so history past the whole budget by itself, a sum that is kept, is cut at once.
-        self.rows_since_budget_check = self.rows_since_budget_check.saturating_add(line_count);
-        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS
-            || self.scrollback.totals().held() > GRID_BUDGET_BYTES
-        {
-            self.rows_since_budget_check = 0;
-            self.trim_scrollback_to_reported_budget(GRID_BUDGET_BYTES);
-        }
+        self.check_history_budget(line_count);
 
         // Every row's content shifted up — the entire visible region
         // changed identity, so every cached span set is stale. The dirty
@@ -175,6 +159,24 @@ impl Grid {
         // and costs nothing at terminal row counts (~40).
         self.mark_all();
         self.bump();
+    }
+
+    /// Enforce the retained budget on the scroll path, amortized, after `line_count` rows entered history.
+    ///
+    /// Alt-screen transitions and resizes enforce it too, but ordinary output reaches neither, and
+    /// `cat` alone can fill history past the budget. The check walks every row: per scroll it would
+    /// make a long `cat` quadratic in history depth. One walk per `ROWS_BETWEEN_BUDGET_CHECKS`
+    /// scrolls bounds the overshoot to that many rows while keeping the scroll path linear. That
+    /// many wide, rich rows can hold several budgets, so history past the whole budget by itself, a
+    /// sum that is kept, is cut at once.
+    pub(super) fn check_history_budget(&mut self, line_count: usize) {
+        self.rows_since_budget_check = self.rows_since_budget_check.saturating_add(line_count);
+        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS
+            || self.scrollback.totals().held() > GRID_BUDGET_BYTES
+        {
+            self.rows_since_budget_check = 0;
+            self.trim_scrollback_to_reported_budget(GRID_BUDGET_BYTES);
+        }
     }
 
     /// Scroll the visible region DOWN by `line_count` lines: every row

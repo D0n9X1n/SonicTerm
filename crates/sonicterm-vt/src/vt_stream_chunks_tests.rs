@@ -308,7 +308,8 @@ fn a_stream_means_the_same_however_it_is_cut() {
         // Several streams on one screen, so later ones overwrite wide, linked and packed rows.
         for step in 0..3 {
             let bytes = stream(&mut rng);
-            let since = single.parser.grid().content_seq();
+            // Text skipped unseen advances no counter, so each parser has its own.
+            let since = [&whole, &pieces, &single].map(|fed| fed.parser.grid().content_seq());
             whole.chunk(&bytes);
             let mut rest = bytes.as_slice();
             while !rest.is_empty() {
@@ -325,9 +326,9 @@ fn a_stream_means_the_same_however_it_is_cut() {
             );
             assert_same_effects(&whole, &single, &format!("whole, {context}"));
             assert_same_effects(&pieces, &single, &format!("pieces, {context}"));
-            let changed = changed_rows(&single, since);
-            assert_eq!(changed_rows(&whole, since), changed, "whole, {context}");
-            assert_eq!(changed_rows(&pieces, since), changed, "pieces, {context}");
+            let changed = changed_rows(&single, since[2]);
+            assert_eq!(changed_rows(&whole, since[0]), changed, "whole, {context}");
+            assert_eq!(changed_rows(&pieces, since[1]), changed, "pieces, {context}");
         }
         // End any open sequence, then print through both saved cursors to compare them too.
         let probe = b"\x18\x1b8Q\x1b[?1049l\x1b8R\x1b[2b";

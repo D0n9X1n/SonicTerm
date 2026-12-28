@@ -42,9 +42,13 @@ pub(super) fn assert_same_output(actual: &Parser, expected: &Parser, context: &s
     assert_eq!(grid.pending_wrap(), reference.pending_wrap(), "{context}: pending wrap");
     assert_eq!(grid.autowrap(), reference.autowrap(), "{context}: autowrap");
     assert_eq!(grid.semantic(), reference.semantic(), "{context}: shell state");
-    assert_eq!(grid.revision(), reference.revision(), "{context}: revision");
-    assert_eq!(grid.content_seq(), reference.content_seq(), "{context}: content sequence");
-    assert_eq!(grid.dirty_generation(), reference.dirty_generation(), "{context}: dirty stamps");
+    if actual.performer.unseen_bytes == expected.performer.unseen_bytes {
+        // Text that was never written advances no counter for its characters.
+        assert_eq!(grid.revision(), reference.revision(), "{context}: revision");
+        assert_eq!(grid.content_seq(), reference.content_seq(), "{context}: content sequence");
+        let (stamps, others) = (grid.dirty_generation(), reference.dirty_generation());
+        assert_eq!(stamps, others, "{context}: dirty stamps");
+    }
     assert!(grid.dirty_rows().eq(reference.dirty_rows()), "{context}: dirty rows");
     assert_eq!(grid.lines_scrolled(), reference.lines_scrolled(), "{context}: scrolls");
     assert_eq!(grid.scrollback_len(), reference.scrollback_len(), "{context}: history rows");

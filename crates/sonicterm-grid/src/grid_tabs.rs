@@ -43,6 +43,14 @@ impl Grid {
         self.tab_forward(1);
     }
 
+    /// The column a tab leads to from `column`.
+    pub(super) fn tab_target(&self, column: u16) -> u16 {
+        let last_col = self.cols.saturating_sub(1);
+        (column.saturating_add(1)..last_col)
+            .find(|col| self.tab_stops.contains(*col))
+            .unwrap_or(last_col)
+    }
+
     /// Advance the cursor by `count` tab stops, ending at the last column when they run out.
     pub fn tab_forward(&mut self, count: u16) {
         let last_col = self.cols.saturating_sub(1);

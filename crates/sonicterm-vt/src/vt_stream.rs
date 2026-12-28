@@ -1,3 +1,4 @@
+use super::vt_flood::TextAhead;
 use super::*;
 use sonicterm_grid::grid::printable_ascii_len;
 
@@ -99,7 +100,7 @@ fn complete_csi_len(bytes: &[u8]) -> Option<usize> {
 
 /// The valid text at the start of `bytes`, up to the first C0 control. The look-ahead is bounded,
 /// so input that stops the writer at every character is still read in linear time.
-fn valid_text(bytes: &[u8]) -> &str {
+pub(super) fn valid_text(bytes: &[u8]) -> &str {
     const MAX_TEXT_BYTES: usize = 256;
     let window = &bytes[..bytes.len().min(MAX_TEXT_BYTES)];
     let span = &window[..valid_text_len(window)];
@@ -115,14 +116,17 @@ fn valid_text(bytes: &[u8]) -> &str {
 fn valid_text_len(bytes: &[u8]) -> usize {
     let mut offset = 0;
     while let Some(next) = bytes.get(offset..offset + 4) {
+        if (0x20..=0x7e).contains(&next[0]) {
+            // When: contains holds for ASCII, the whole run of it is checked in blocks.
+            offset += printable_ascii_len(&bytes[offset..]);
+            continue;
+        }
         let word = u32::from_le_bytes([next[0], next[1], next[2], next[3]]);
         let (lead, second) = (next[0], next[1]);
         // A lead byte's own length, once every byte that must follow it has the `10` prefix. Where the
         // first byte allows shorter or too large values, or a surrogate, the second byte rules them out.
-        let length = if (0x20..=0x7e).contains(&lead) {
-            1
-        } else if word & 0x00c0_c0f0 == 0x0080_80e0 {
-            // When: `word` starts with a three-byte lead and two bytes that go on.
+        let length = if word & 0x00c0_c0f0 == 0x0080_80e0 {
+            // `word` starts a three-byte character, two bytes go on.
             let allowed = match lead {
                 0xe0 => second >= 0xa0,
                 0xed => second < 0xa0,
@@ -305,6 +309,7 @@ impl Parser {
     /// path, which also owns a sequence cut by the end of `bytes`.
     fn consume_ground(&mut self, bytes: &[u8]) -> usize {
         let mut offset = 0;
+        let mut ahead = TextAhead::default();
         while let Some(&byte) = bytes.get(offset) {
             let rest = &bytes[offset..];
             match byte {
@@ -318,6 +323,14 @@ impl Parser {
                 0x08..=0x0d => {
                     self.performer.execute(byte);
                     offset += 1;
+                    if byte == b'\n' {
+                        let taken = self.performer.take_unseen_lines(bytes, offset, &mut ahead);
+                        #[cfg(test)]
+                        {
+                            self.performer.unseen_bytes += taken;
+                        }
+                        offset += taken;
+                    }
                 }
                 0x1b => {
                     // When: byte is ESC, only a whole CSI is taken here.

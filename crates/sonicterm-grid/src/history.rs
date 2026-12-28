@@ -168,6 +168,36 @@ impl History {
         self.appended += 1;
     }
 
+    /// Make the oldest row the newest one, with ASCII `text` in it. Returns false, with nothing changed, unless
+    /// that row holds plain text in a buffer that fits, and no view reads it.
+    pub(crate) fn turn_oldest_text(
+        &mut self,
+        text: &[u8],
+        stamp: u64,
+        wrapped: bool,
+        columns: usize,
+    ) -> bool {
+        let Some(RowSlot::Owned(line)) = self.rows.front_mut() else {
+            // When: front_mut finds no Owned row, a view can be reading it.
+            return false;
+        };
+        let live = line.approx_byte_size();
+        if !line.replace_history_text(text, columns) {
+            // When: replace_history_text is false, the row leaves history as any other does.
+            return false;
+        }
+        line.set_content_seq(stamp);
+        line.set_soft_wrapped_from_previous(wrapped);
+        self.totals.live = self.totals.live - live + line.approx_byte_size();
+        if let Some(row) = self.rows.pop_front() {
+            self.rows.push_back(row);
+        }
+        self.stamp_ceiling = self.stamp_ceiling.max(stamp);
+        self.appended += 1;
+        self.forget_oldest();
+        true
+    }
+
     /// Pack what one parser batch may. A flood evicts most rows before anything reads them, so it
     /// packs only a few; a quiet pass catches up afterwards.
     pub(crate) fn compact_cold_after_output(&mut self) {
@@ -236,9 +266,14 @@ impl History {
     pub(crate) fn pop_front(&mut self) -> Option<RowSlot> {
         let row = self.rows.pop_front()?;
         self.totals = self.totals.sub(RowCost::of(&row));
+        self.forget_oldest();
+        Some(row)
+    }
+
+    /// Every index is one lower, because the oldest row is no longer there.
+    fn forget_oldest(&mut self) {
         self.next_cold = self.next_cold.saturating_sub(1);
         self.skipped = self.skipped.start.saturating_sub(1)..self.skipped.end.saturating_sub(1);
-        Some(row)
     }
 
     /// Remove and return the newest row, for a screen that takes it back.

@@ -252,6 +252,13 @@ correctness, not only speed.
   surface for both atlas residency and emission. Visible UVs preserve the source
   transform; separate original tile bounds clamp GPU and CPU bilinear taps. Images
   retain fractional pixel coordinates without changing text glyph alignment.
+- Text that scrolls away within the piece of output it arrived in is not written to the screen.
+  Where rows leave for good (a scroll region, the alternate screen, no scrollback), only the
+  number of rows and the cursor's column are kept. Lines in the default style that scrollback
+  keeps are stored there at once, in the buffers of the rows they push out. The screen,
+  scrollback, prompts and scroll count end as if each character had been written; only the
+  change counters advance less. Styled or linked text, shell input, special character sets and a
+  pane whose output is being recorded take the ordinary path.
 - Changes to terminal cells mark affected rows in the same frame. This includes
   scrolling, reverse index, line insertion/deletion, erase, resize, and
   wide-cell repair.

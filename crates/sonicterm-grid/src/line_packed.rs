@@ -88,10 +88,16 @@ impl PackedRow {
         self.codes.shrink_to_fit();
     }
 
+    /// Whether a buffer for `capacity` codes can hold `stored` without much waste.
+    #[inline]
+    pub(super) fn fits(capacity: usize, stored: usize) -> bool {
+        const SPARE_CODES: usize = 64;
+        (stored..=stored * 2 + SPARE_CODES).contains(&capacity)
+    }
+
     /// An empty row in `spare`'s buffers when they fit `stored` codes without much waste, else in
     /// new ones. Returns whether it allocated.
-    fn reuse(spare: &mut Option<LineStorage>, stored: usize) -> (Box<Self>, bool) {
-        const SPARE_CODES: usize = 64;
+    pub(super) fn reuse(spare: &mut Option<LineStorage>, stored: usize) -> (Box<Self>, bool) {
         let mut row = match spare.take() {
             Some(LineStorage::Packed { row, .. }) => row,
             other => {
@@ -103,7 +109,7 @@ impl PackedRow {
             }
         };
         row.restart();
-        let fits = (stored..=stored * 2 + SPARE_CODES).contains(&row.codes.capacity());
+        let fits = Self::fits(row.codes.capacity(), stored);
         if !fits {
             row.codes = Vec::with_capacity(stored);
         }

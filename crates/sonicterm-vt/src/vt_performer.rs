@@ -112,6 +112,8 @@ impl Performer {
             scroll_top: None,
             scroll_bottom: None,
             fast_path_ready: true,
+            #[cfg(test)]
+            unseen_bytes: 0,
             last_printed_char: None,
             tap: None,
             dcs_capture: None,
@@ -460,7 +462,7 @@ impl Performer {
         (self.underline_style, self.underline_color)
     }
 
-    fn graphic_flags(&self) -> CellFlags {
+    pub(super) fn graphic_flags(&self) -> CellFlags {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
         if matches!(self.grid.semantic().mode, SemanticMode::Input { .. }) {

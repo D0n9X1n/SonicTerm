@@ -763,6 +763,9 @@ struct Performer {
     /// false while vte must retain byte-level ownership, including partial UTF-8
     /// and DCS passthrough.
     fast_path_ready: bool,
+    /// Bytes [`Performer::take_unseen_lines`] took, which tests compare.
+    #[cfg(test)]
+    unseen_bytes: usize,
     /// Most-recently-printed graphic character, for CSI `b` (REP).
     /// ECMA-48: REP repeats the GRAPHIC CHARACTER immediately preceding
     /// REP in the data stream. Reset when a control function intervenes.
@@ -821,6 +824,9 @@ mod vt_modes;
 
 #[path = "vt_stream.rs"]
 mod vt_stream;
+
+#[path = "vt_flood.rs"]
+mod vt_flood;
 
 #[path = "vt_capture.rs"]
 mod vt_capture;

@@ -10,7 +10,7 @@ use super::{
     line_packed::{plain_ascii, FIRST_PALETTE_CODE, MAX_PALETTE_CELLS},
     Cell, CellFlags, Line, LineStorage, PackedRow,
 };
-use crate::grid::MAX_GRID_AXIS;
+use crate::grid::{printable_ascii_len, MAX_GRID_AXIS};
 use sonicterm_types::cell::{Color, MARK_BOX_BYTES};
 
 const BLANK: u8 = b' ';
@@ -28,6 +28,8 @@ pub(crate) struct RowBuffers {
     /// Replaced cells that own only a box, which the next combining mark, link or underline color
     /// can use.
     marked: Vec<Cell>,
+    /// A line whose tabs are written as blanks, on its way to history.
+    pub(crate) expanded: Vec<u8>,
 }
 
 /// The most boxes kept: about one row of linked text.
@@ -113,6 +115,7 @@ impl RowBuffers {
             + self.blank.as_ref().map_or(0, |cells| cells.capacity() * size_of::<Cell>())
             + self.marked.capacity() * size_of::<Cell>()
             + self.marked.len() * MARK_BOX_BYTES
+            + self.expanded.capacity()
     }
 
     /// An empty text row of `len` columns.
@@ -122,6 +125,14 @@ impl RowBuffers {
         row.codes.push(BLANK);
         LineStorage::Packed { row, len }
     }
+}
+
+/// The codes a row of `columns` that starts with ASCII `text` keeps, and the one that fills its rest.
+#[inline]
+fn text_and_fill(text: &[u8], columns: usize) -> (&[u8], u8) {
+    let fill = text.get(columns - 1).copied().unwrap_or(BLANK);
+    let kept = text.iter().rposition(|code| *code != fill).map_or(0, |last| last + 1);
+    (&text[..kept], fill)
 }
 
 /// What a run of characters did to a text row.
@@ -144,12 +155,10 @@ pub(crate) struct TextRun {
 pub(crate) fn character_columns(character: char) -> usize {
     match character {
         ' '..='~' => 1,
+        '\u{4e00}'..='\u{9fff}' => 2,
         '\u{2500}'..='\u{259f}' => 1,
         '\u{300}'..='\u{36f}' => 0,
-        '\u{3041}'..='\u{3096}'
-        | '\u{30a1}'..='\u{30fa}'
-        | '\u{4e00}'..='\u{9fff}'
-        | '\u{ac00}'..='\u{d7a3}' => 2,
+        '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' | '\u{ac00}'..='\u{d7a3}' => 2,
         // A control character has no width, and only the scalar writer gives it a cell.
         _ => unicode_width::UnicodeWidthChar::width(character).unwrap_or(usize::MAX),
     }
@@ -166,6 +175,67 @@ impl Line {
             buffers.replace(slot, Cell::default());
         }
         self.row.set_unboxed();
+    }
+
+    /// Whether nothing is written on this row yet, and plain text would be written as codes.
+    pub(crate) fn is_blank_text(&self) -> bool {
+        match self.row.storage() {
+            LineStorage::Packed { row, .. } => row.codes == [BLANK],
+            _ => self.starts_text(),
+        }
+    }
+
+    /// A row of `columns` that starts with printable ASCII `text`, stored as [`Self::pack_text_for_history`]
+    /// would, in the buffers of `spare` when they fit. Returns whether it allocated as well.
+    pub(crate) fn history_text(
+        text: &[u8],
+        columns: usize,
+        spare: &mut Option<LineStorage>,
+    ) -> (Self, bool) {
+        let (kept, fill) = text_and_fill(text, columns);
+        let (mut row, allocated) = PackedRow::reuse(spare, kept.len() + 1);
+        row.codes.extend_from_slice(kept);
+        row.codes.push(fill);
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = LineStorage::Packed { row, len: columns };
+        (line, allocated)
+    }
+
+    /// A row of `columns` with `text`, which [`Self::pack_text_for_history`] can store as text. `None` when it
+    /// does not fit on one row, or its cells would be smaller.
+    pub(crate) fn text_of(text: &str, columns: usize, buffers: &mut RowBuffers) -> Option<Self> {
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = buffers.text(columns);
+        let run = line.write_text(0, text, false, buffers);
+        let LineStorage::Packed { row, .. } = line.row.storage_mut() else {
+            unreachable!("written as text above")
+        };
+        if run.bytes == text.len() && row.saves() && row.ends_plain() {
+            // When: the whole run fits and `row` saves memory, history can take it.
+            return Some(line);
+        }
+        let mut row = std::mem::replace(row, Box::new(PackedRow::empty()));
+        row.restart();
+        buffers.codes = Some(row);
+        None
+    }
+
+    /// Replace this history row of plain text with `text`, or return false when it holds anything else, or its
+    /// buffer does not fit.
+    #[inline]
+    pub(crate) fn replace_history_text(&mut self, text: &[u8], columns: usize) -> bool {
+        let (kept, fill) = text_and_fill(text, columns);
+        let fits = matches!(self.row.storage(), LineStorage::Packed { row, len } if *len == columns
+            && row.cells.capacity() == 0
+            && PackedRow::fits(row.codes.capacity(), kept.len() + 1));
+        if fits {
+            if let LineStorage::Packed { row, .. } = self.row.storage_mut() {
+                row.codes.clear();
+                row.codes.extend_from_slice(kept);
+                row.codes.push(fill);
+            }
+        }
+        fits
     }
 
     /// Whether this is a flat row of default blanks that can become a text row.
@@ -256,7 +326,23 @@ impl Line {
         row.codes.resize(start, BLANK);
         let mut run = TextRun::default();
         let mut follower = None;
-        for character in text.chars() {
+        while let Some(character) = text[run.bytes..].chars().next() {
+            if character.is_ascii() {
+                // When: `character` is_ascii, it is its own code, and a run of them is copied.
+                let ascii = printable_ascii_len(&text.as_bytes()[run.bytes..]);
+                let taken = ascii.min(len - row.codes.len());
+                if taken == 0 {
+                    // When: `taken` is zero, the row is full or the character is a control.
+                    break;
+                }
+                let codes = &text.as_bytes()[run.bytes..run.bytes + taken];
+                row.codes.extend_from_slice(codes);
+                run.columns += taken;
+                run.bytes += taken;
+                run.characters += taken as u64;
+                run.last = Some(char::from(codes[taken - 1]));
+                continue;
+            }
             let width = character_columns(character);
             if width == 0 && run.columns > 0 {
                 // When: `width` is zero, the mark joins the character this run just wrote.
@@ -273,11 +359,8 @@ impl Line {
             } else if !(1..=2).contains(&width) || row.codes.len() + width > len {
                 // When: `width` does not fit here, only the scalar writer may wrap, clip or combine.
                 break;
-            } else if character.is_ascii() {
-                // When: `character` is_ascii, it is its own code.
-                row.codes.push(character as u8);
             } else {
-                // When: `character` is not ASCII, it takes a palette cell, and a wide one a second half.
+                // When: `width` fits, the character takes a palette cell, and a wide one a second half.
                 let wide = width == 2;
                 if wide && follower.is_none() {
                     follower = row.find_follower();
