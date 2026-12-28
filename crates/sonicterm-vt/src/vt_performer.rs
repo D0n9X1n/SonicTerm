@@ -360,9 +360,9 @@ impl Performer {
 
     /// Write a segment that fits on the cursor's row at once, or return false with nothing changed.
     fn put_ascii_segment(&mut self, segment: &[u8]) -> bool {
-        let plain = self.current_hyperlink.is_none()
-            && self.underline_style == UnderlineStyle::Single
-            && self.underline_color.is_none();
+        let (style, color) = self.shown_underline(' ');
+        let plain =
+            self.current_hyperlink.is_none() && style == UnderlineStyle::Single && color.is_none();
         let flags = self.graphic_flags();
         let taken = if plain {
             self.grid.try_put_ascii_run(segment, self.fg, self.bg, flags)
@@ -374,8 +374,8 @@ impl Performer {
                 self.bg,
                 flags,
                 self.current_hyperlink,
-                self.underline_style,
-                self.underline_color,
+                style,
+                color,
             )
         };
         if !taken {
@@ -447,6 +447,17 @@ impl Performer {
         self.write_graphic(character, region, self.erase_fill_cell());
     }
 
+    /// The underline that `character`'s cell keeps. Programs leave a color or style set after their
+    /// underline ends; without one it would show nothing and still cost the cell a box. A Kitty
+    /// placeholder is no ASCII, and names its placement by that color.
+    fn shown_underline(&self, character: char) -> (UnderlineStyle, Option<Color>) {
+        if character.is_ascii() && !self.flags.contains(CellFlags::UNDERLINE) {
+            // When: an ASCII `character` has no UNDERLINE, nothing draws the style or the color.
+            return (UnderlineStyle::Single, None);
+        }
+        (self.underline_style, self.underline_color)
+    }
+
     fn graphic_flags(&self) -> CellFlags {
         let mut flags = self.flags;
         // A cell printed while the shell's OSC 133 state is input is typed input click-to-move counts.
@@ -459,14 +470,15 @@ impl Performer {
     fn write_graphic(&mut self, character: char, region: Option<(u16, u16)>, fill: Cell) {
         #[cfg(test)]
         SCALAR_GRAPHICS.set(SCALAR_GRAPHICS.get() + 1);
+        let (style, color) = self.shown_underline(character);
         self.grid.put_char_styled_in_region(
             character,
             self.fg,
             self.bg,
             self.graphic_flags(),
             self.current_hyperlink,
-            self.underline_style,
-            self.underline_color,
+            style,
+            color,
             region,
             fill,
         );

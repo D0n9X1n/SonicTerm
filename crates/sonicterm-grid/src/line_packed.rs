@@ -117,6 +117,10 @@ impl PackedRow {
 
     /// Drop the palette, and keep the boxes its cells owned in `buffers`.
     pub(super) fn empty_palette(&mut self, buffers: &mut RowBuffers) {
+        if self.fat == 0 {
+            // When: `fat` is zero, no cell has a box, and the row that takes the buffers empties them.
+            return;
+        }
         buffers.empty(&mut self.cells);
         self.fat = 0;
     }

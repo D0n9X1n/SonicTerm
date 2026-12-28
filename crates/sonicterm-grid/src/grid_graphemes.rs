@@ -53,6 +53,7 @@ impl Grid {
             || character.width() == Some(2)
             || ('\u{1f1e6}'..='\u{1f1ff}').contains(&character);
         if !widens || lead.flags.contains(CellFlags::WIDE) || cluster.width() < 2 {
+            // When: `widens` is false or the cluster is as wide as it gets, its cells stay in place.
             self.append_to_lead(column, character);
             return true;
         }

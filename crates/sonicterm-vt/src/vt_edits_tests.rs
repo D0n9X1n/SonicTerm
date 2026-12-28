@@ -133,3 +133,16 @@ fn replaced_links_hand_their_boxes_on() {
     }
     assert_eq!(parser.grid().retained_amount(), retained, "the kept boxes do not pile up");
 }
+
+/// An underline color or style that outlives its underline is kept as state, not in each cell, until
+/// an underline is drawn again. A Kitty placeholder keeps it, because it names the placement.
+#[test]
+fn text_without_an_underline_keeps_no_underline_color() {
+    let mut parser = Parser::new(Grid::new(20, 2));
+    parser.advance("\x1b[4:3;58;5;44ma\x1b[24mbc\x1b[2bé\u{10eeee}\x1b[4md".as_bytes());
+    let row = parser.grid().row(0);
+    let colors: Vec<_> = row.iter().take(8).map(|cell| cell.underline_color()).collect();
+    let color = Some(Color::Indexed(44));
+    assert_eq!(colors, [color, None, None, None, None, color, color, color]);
+    assert!(!row[1].has_fat() && !row[4].has_fat());
+}

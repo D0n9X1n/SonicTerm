@@ -213,18 +213,21 @@ impl StampedStorage {
         let unboxed = self.unboxed();
         let mut storage = std::mem::replace(self.storage_mut(), LineStorage::Flat(Vec::new()));
         match &mut storage {
-            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } if unboxed => {
-                // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
-                unsafe { cells.set_len(0) };
-            }
-            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => buffers.empty(cells),
-            LineStorage::Packed { row, .. } => {
-                // Dropping a palette that owns nothing is left to the row that takes its buffer.
-                if row.fat_bytes() > 0 {
-                    row.empty_palette(buffers);
+            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => {
+                // When: the storage is Flat or Trimmed, its cell buffer can become another row's.
+                if unboxed {
+                    // When: `unboxed` is known, forgetting the cells leaks nothing.
+                    // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
+                    unsafe { cells.set_len(0) };
+                } else {
+                    // When: `unboxed` is not known, the boxes that the cells own are kept.
+                    buffers.empty(cells);
                 }
             }
-            LineStorage::Cluster(_) | LineStorage::Colored(_) => {}
+            LineStorage::Packed { row, .. } => row.empty_palette(buffers),
+            LineStorage::Cluster(_) | LineStorage::Colored(_) => {
+                // When: the storage is Cluster or Colored, its few cells or codes go with it.
+            }
         }
         storage
     }
