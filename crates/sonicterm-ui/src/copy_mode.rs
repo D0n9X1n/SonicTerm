@@ -64,7 +64,7 @@ impl QuickSelectState {
     ///
     /// Hints are listed in row-major order, but their letters go by distance from the cursor's row,
     /// or from the view's bottom when the cursor is not shown: the nearest have one letter, and the
-    /// others two once 26 are not enough. The farthest matches past [`MAX_LABELS`] get none.
+    /// others two once 26 are not enough. The farthest matches past `MAX_LABELS` get none.
     /// Each hint owns a copy of its text, so later writes to `grid` do not change
     /// what a hint keypress copies.
     pub fn scan_viewport(grid: &Grid, view_top: usize, style: PathStyle) -> (Self, u64) {

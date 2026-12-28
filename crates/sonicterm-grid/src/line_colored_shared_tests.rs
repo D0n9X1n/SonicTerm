@@ -108,7 +108,7 @@ fn every_code_names_its_own_cell() {
     let _guard = allow_learning();
     let cells = row_of("ąa\u{328}a\u{328}\u{301}漢汉ßẞ─│", 20);
     let codes: Vec<Option<u16>> =
-        cells.iter().map(|cell| (0..=SIGHTINGS).filter_map(|_| code_of(cell)).last()).collect();
+        cells.iter().map(|cell| (0..=SIGHTINGS).find_map(|_| code_of(cell))).collect();
     for (cell, code) in cells.iter().zip(&codes).filter(|(cell, _)| outside_styles(cell)) {
         assert_eq!(super::cell(code.expect("the cell came back")), cell);
     }

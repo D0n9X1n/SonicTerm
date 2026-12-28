@@ -20,7 +20,7 @@ mod heap_counter;
 mod history_rows;
 use heap_counter::{alloc_events, live, PEAK};
 use history_rows::{
-    share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
+    share_letters, share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
 };
 
 fn check_heap(grid: &Grid, before: isize) -> usize {
@@ -55,8 +55,9 @@ fn store_without_codes(line: &mut Line) {
     }
 }
 
-/// Make the cells that every row in the color of a build line shares, before a test measures.
+/// Make the cells that rows share for a build line's color and for letters beyond ASCII, before a test measures.
 fn share_build_style() {
+    share_letters(EDITOR);
     share_style(&Cell::plain('x', BUILD_COLOR, Color::Default, CellFlags::empty()));
 }
 
@@ -214,12 +215,14 @@ fn cold_history_search_and_resize_never_expand_the_history() {
 #[test]
 fn cold_history_frozen_rich_rows_survive_partial_eviction_and_grid_drop() {
     share_style(&Cell::plain('x', Color::Default, Color::Default, CellFlags::PROMPT_INPUT));
+    let text = "aaaa 中文 cafe\u{301} https://example.org/aaaa";
+    share_letters(&[text]);
     let before = live();
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(120, 3), None, CaptureStagingPool::new());
     parser.grid_mut().set_scrollback_limit(DEPTH);
     for index in 0..1024 {
-        write_row(parser.grid_mut(), 0, "aaaa 中文 cafe\u{301} https://example.org/aaaa");
+        write_row(parser.grid_mut(), 0, text);
         let row = parser.grid_mut().row_mut(0);
         row[0].flags.insert(CellFlags::PROMPT_INPUT);
         row[1].set_hyperlink(Some(HyperlinkId(index + 1)));
@@ -303,9 +306,21 @@ fn cold_history_batch_cap_limits_one_parser_turn() {
 /// Check the entire hot suffix, not just its last row.
 #[test]
 fn cold_history_hot_window_keeps_exactly_the_newest_256_rows() {
-    let (grid, _) = corpus(&["   Compiling café v1.0.105"], Path::Parser);
-    for index in 0..DEPTH {
-        assert_eq!(packed(&grid, index), index < DEPTH - 256, "row {index}");
+    let mut parser =
+        Parser::new_with_staging_pool(Grid::new(COLUMNS, ROWS), None, CaptureStagingPool::new());
+    parser.grid_mut().set_scrollback_limit(DEPTH);
+    let screens = DEPTH / usize::from(ROWS);
+    for _ in 0..screens {
+        for row in 0..ROWS {
+            write_colored_start(parser.grid_mut(), row);
+        }
+        parser.advance(format!("\x1b[{ROWS}S").as_bytes());
+    }
+    let grid = parser.grid();
+    let kept = screens * usize::from(ROWS);
+    assert_eq!(grid.scrollback_len(), kept);
+    for index in 0..kept {
+        assert_eq!(packed(grid, index), index < kept - 256, "row {index}");
     }
 }
 
@@ -406,8 +421,9 @@ fn cold_history_selection_keeps_wrap_provenance_words_and_ranges() {
     let mut grid = wrapped_history();
     grid.compact_cold_history();
     for index in 0..3 {
-        assert!(packed(&grid, index));
         let row = grid.scrollback_row(index).unwrap();
+        // Its few characters beyond ASCII may already have a shared place, which is smaller still.
+        assert!(matches!(row.storage(), LineStorage::Packed { .. } | LineStorage::Colored(_)));
         assert_eq!(row.soft_wrapped_from_previous(), index == 1);
         assert_eq!(Some(row), direct.scrollback_row(index));
         assert_eq!(
