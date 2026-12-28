@@ -296,6 +296,12 @@ pub(super) fn logical_path_scan_in(
     let mut rows = SmallVec::<[PathRowIdentity; 2]>::new();
     for segment in &segments {
         let row = frame.row(segment.row)?;
+        let ends_grid_row = |last: &AbsoluteCell| last.col.checked_add(1) == Some(grid.cols());
+        if row.wrap_padded() && segment.left == 0 && positions.last().is_some_and(ends_grid_row) {
+            // The row above ends in a column that only this row's wide character left blank.
+            cells.pop();
+            positions.pop();
+        }
         rows.push(PathRowIdentity { row: segment.row, fingerprint: row_fingerprint(row) });
         let row_cells = row.iter();
         if segments.len() == 1 {

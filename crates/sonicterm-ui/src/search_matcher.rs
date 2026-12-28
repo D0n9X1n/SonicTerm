@@ -167,6 +167,9 @@ impl PreparedMatcher {
         let capacity = text.capacity();
         if text.rows == 0 {
             text.first_row = abs_row;
+        } else if row.wrap_padded() {
+            // When: the unit has the row above and `row` is wrap_padded, that row's last column is no text.
+            text.drop_last_lead();
         }
         match &self.kind {
             MatcherKind::Literal(_) => text.fill_literal(row, self.case_sensitive),
@@ -189,6 +192,9 @@ impl PreparedMatcher {
         work: &mut SearchWork,
         out: &mut Vec<MatchRange>,
     ) {
+        if context.padded_end {
+            text.drop_last_lead();
+        }
         if let MatcherKind::Regex(regex) = &self.kind {
             scan_regex(regex, text, context, work, out);
             self.count(text, work);
@@ -313,6 +319,11 @@ mod counted {
             self.0.push(value);
         }
 
+        /// Keep the first `len` entries.
+        pub(super) fn truncate(&mut self, len: usize) {
+            self.0.truncate(len);
+        }
+
         /// Grow or shrink to `len` entries, filling new ones with `value`.
         pub(super) fn resize(&mut self, len: usize, value: usize) {
             self.0.resize(len, value);
@@ -370,6 +381,15 @@ impl RowText {
         self.haystack.clear();
         self.owner.clear();
         self.starts.clear();
+    }
+
+    /// Forget the last cell gathered, a blank.
+    fn drop_last_lead(&mut self) {
+        self.leads.pop();
+        self.starts.truncate(self.leads.len());
+        self.scalars.pop();
+        self.haystack.pop();
+        self.owner.truncate(self.scalars.len().max(self.haystack.len()));
     }
 
     /// Append each lead cell's character and zero-width extras in NFC,

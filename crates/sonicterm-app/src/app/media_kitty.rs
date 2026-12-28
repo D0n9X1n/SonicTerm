@@ -13,6 +13,7 @@ use sonicterm_vt::vt::{
 
 use super::{
     decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra, ImageList,
+    NOWHERE,
 };
 
 /// Wire errors contain fixed text only. Never include an OS error or the transmitted path.
@@ -402,7 +403,8 @@ pub(in crate::app) fn erase_images(
     erase: &ImageErase,
 ) -> Vec<InlineImage> {
     let text = erase.scope() == EraseScope::Text;
-    let mut removed = take_where(images, |entry| {
+    let keeps_data = erase.scope() == EraseScope::KittyPlacements;
+    take_placements(images, keeps_data, |entry| {
         let (boxed, source_px) = match entry.kitty {
             Some(KittyTag { show: KittyShow::Anchored { cols, rows }, source_rect, .. }) => {
                 ((cols, rows), (source_rect[2], source_rect[3]))
@@ -414,9 +416,25 @@ pub(in crate::app) fn erase_images(
             }
         };
         erase.covers((entry.row, entry.col, entry.scroll_mark), boxed, source_px)
-    });
-    if erase.scope() == EraseScope::KittyPlacements && !removed.is_empty() {
-        // The scope keeps data: one entry of each addressable image left unplaced stays as an upload.
+    })
+}
+
+/// Remove the images whose row a resize cut, which it moved to [`NOWHERE`]. A kitty image keeps its data,
+/// since its program was told that the terminal has it.
+pub(in crate::app) fn take_unplaced(images: &mut impl ImageList) -> Vec<InlineImage> {
+    take_placements(images, true, |entry| entry.scroll_mark == NOWHERE.2)
+}
+
+/// Move the entries matching `gone` out of `images`. With `keeps_data`, an image that a kitty command can
+/// still name stays as an upload once no placement of it is left.
+fn take_placements(
+    images: &mut impl ImageList,
+    keeps_data: bool,
+    gone: impl FnMut(&InlineImage) -> bool,
+) -> Vec<InlineImage> {
+    let mut removed = take_where(images, gone);
+    if keeps_data && !removed.is_empty() {
+        // One entry of each addressable image left unplaced stays as an upload.
         let mut held: std::collections::HashSet<u32> =
             images.view().iter().map(|entry| tag_of(entry).image_id).collect();
         held.insert(0);

@@ -446,6 +446,10 @@ impl<'grid> LogicalLine<'grid> {
     }
 
     fn push_row(&mut self, row_idx: usize, row: &'grid Row) {
+        if row.wrap_padded() && !self.rows.is_empty() {
+            // The blank that ends the text so far only made `row`'s wide character wrap.
+            self.text.pop();
+        }
         self.rows.push((row_idx, row, self.text.len()));
         append_row_text(row, &mut self.text);
     }

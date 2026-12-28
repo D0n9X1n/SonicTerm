@@ -171,7 +171,8 @@ bottom, or submitting input with Enter, follows live output again.
 A new width wraps long lines again, in scrollback too, so a narrower pane shows the whole line on
 more rows and a wider one joins them. A lower pane keeps the newest output and moves older rows
 into scrollback; a higher one brings them back. The selection, a view scrolled into history, the
-current search match and images stay on their text. Full-screen programs draw themselves again.
+current search match and images stay on their text. A block selection is cleared when its text no longer
+forms a rectangle. Full-screen programs draw themselves again.
 The line you are typing is left to the shell when it marks its prompt; without the marks, some
 prompts leave a part of the old one behind, as in other terminals.
 

@@ -74,6 +74,24 @@ impl ImageErase {
         self.scope
     }
 
+    /// The first and last erased cell, and the first cell of the first and last judged line, for a host
+    /// that resizes the screen before it applies the erase. An erase to the end of a row names column
+    /// `u16::MAX`, whatever the width.
+    #[must_use]
+    pub fn corners(&self) -> [(u64, u16); 4] {
+        let [first, (line, col)] = self.cells;
+        let last = (line, if col >= self.last_col { u16::MAX } else { col });
+        [first, last, (self.lines[0], 0), (self.lines[1], 0)]
+    }
+
+    /// This erase after a resize moved its [`Self::corners`] to `corners` on a screen whose last column
+    /// is `last_col`.
+    #[must_use]
+    pub fn moved(self, corners: [(u64, u16); 4], last_col: u16) -> Self {
+        let [first, last, top, bottom] = corners;
+        Self { cells: [first, last], lines: [top.0, bottom.0], last_col, ..self }
+    }
+
     /// Whether every judged cell of an image was erased. The image was anchored at `row` and `col`
     /// when the grid's scroll count was `scroll_mark`; its size is its `cols` x `rows` box, or, for a
     /// side that is 0, the cells its `source_px` pixels cover, as when it moved the cursor.

@@ -523,15 +523,15 @@ fn walk_grid_range(
         }
         // A selected row keeps its trailing cells only when the next selected
         // row continues it; the final row and hard breaks trim padding.
-        let continues = row_idx < end_row
-            && grid.row_at_abs(row_idx + 1).is_some_and(Row::soft_wrapped_from_previous);
+        let below = (row_idx < end_row).then(|| grid.row_at_abs(row_idx + 1)).flatten();
+        let continues = below.is_some_and(Row::soft_wrapped_from_previous);
         let col_start = if row_idx == start_row { start_col } else { 0 }.min(row.len());
         let requested_end = if row_idx == end_row {
             end_col.saturating_add(1)
         } else {
             // When: row_idx is an intermediate row inside the span, so the
-            // whole row width belongs to the selection.
-            row.len()
+            // whole row belongs to the selection, without a column left blank by a wrap.
+            row.line_columns(below)
         };
         let requested_end = requested_end.min(row.len());
         let col_end = if strip_right_frame {
@@ -761,6 +761,10 @@ pub fn revalidate_selection(selection: &mut Selection, pane_id: u64, grid: &Grid
 #[cfg(test)]
 #[path = "selection_wide_tests.rs"]
 mod selection_wide_tests;
+
+#[cfg(test)]
+#[path = "selection_padding_tests.rs"]
+mod selection_padding_tests;
 
 #[cfg(test)]
 #[path = "selection_tests.rs"]

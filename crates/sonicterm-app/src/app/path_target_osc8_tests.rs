@@ -480,3 +480,21 @@ fn a_bottom_edge_target_of_a_scrolled_back_view_is_refused_without_reading_below
         app.cell_target_from_parser(window, pane, 2, 3, &guard, None).expect("live bottom row");
     assert!(matches!(target.target, ResolvedCellTarget::Path(_)));
 }
+
+/// A link whose text wrapped before a wide character is one link: the blank column has no link of its
+/// own and does not end it.
+#[test]
+fn a_padding_column_does_not_split_an_osc8_link() {
+    let mut parser = sonicterm_vt::vt::Parser::new(Grid::new(5, 4));
+    parser.advance("\x1b]8;;https://example.com\x1b\\abcd文件e\x1b]8;;\x1b\\".as_bytes());
+    let grid = parser.grid();
+    assert!(grid.row(1).wrap_padded() && grid.row(0)[4].hyperlink().is_none());
+    let link = grid.row(0)[0].hyperlink().expect("a link");
+    let frame = FrameRows::new(grid, 0);
+    for (row, col) in [(0, 1), (1, 1)] {
+        let cells = hyperlink_hover_cells(&frame, 1, row, col, link).expect("the link's cells");
+        let spans: Vec<_> =
+            cells.spans().iter().map(|span| (span.row, span.start_col, span.end_col)).collect();
+        assert_eq!(spans, [(0, 0, 4), (1, 0, 5)], "from {row} {col}");
+    }
+}

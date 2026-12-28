@@ -233,7 +233,10 @@ fn whole_line_matches(grid: &Grid, pattern: &str) -> Option<Vec<MatchRange>> {
             .unwrap_or(total);
         let (mut text, mut owner) = (String::new(), Vec::new());
         for row in start..end {
-            for (col, cell) in row_at(row).iter().enumerate() {
+            // The column a wide character on the next row left blank is no text of the line.
+            let padded = row + 1 < end && row_at(row + 1).wrap_padded();
+            let columns = row_at(row).len() - usize::from(padded);
+            for (col, cell) in row_at(row).iter().take(columns).enumerate() {
                 if !cell.flags.contains(CellFlags::WIDE_CONT) {
                     text.push(cell.ch);
                     text.push_str(cell.extras().unwrap_or_default());
@@ -485,5 +488,46 @@ fn random_edits_keep_every_incremental_scan_equal_to_a_fresh_scan() {
                 );
             }
         }
+    }
+}
+
+/// The column a wide character leaves blank when it wraps is not searched, in either mode, by a fresh
+/// scan or a worker, and a cut between two units of a long line knows the character before it.
+#[test]
+fn a_padding_column_is_not_part_of_the_searched_line() {
+    let mut grid = Grid::new(5, 4);
+    write_text(&mut grid, "abc/文件.txt");
+    assert!(grid.row(1).wrap_padded());
+    for (mode, query) in [(SearchMode::Substring, "c/文件"), (SearchMode::Regex, "c/文\\w")] {
+        let mut search = SearchState::new();
+        search.mode = mode;
+        search.set_query(query, &grid);
+        assert_eq!(search.matches, [across(0, 2, 1, 4)], "{query}");
+        let mut field = SearchState::new();
+        field.defer_history(true);
+        field.mode = mode;
+        field.set_query(query, &grid);
+        finish_deferred(&mut field, &mut grid, None);
+        assert_eq!(field.matches, search.matches, "{query}");
+        search.set_query("/ ", &grid);
+        assert!(search.matches.is_empty(), "the blank column has no text");
+    }
+    // Every row holds two letters and a blank, and the last one before a cut is a letter of the word.
+    let mut long = Grid::new(3, 4);
+    long.set_scrollback_limit(400);
+    write_text(&mut long, &"文".repeat(300));
+    let mut search = SearchState::new();
+    search.mode = SearchMode::Regex;
+    search.set_query(r"\b文", &long);
+    assert_eq!(search.matches.len(), 1, "{:?}", search.matches);
+    // Neither mode finds the blank column of a row at a cut, also when a longer query narrows a search.
+    let last = long.scrollback_len() as u32 + u32::from(long.rows) - 1;
+    for mode in [SearchMode::Substring, SearchMode::Regex] {
+        let mut search = SearchState::new();
+        search.mode = mode;
+        search.set_query("文", &long);
+        search.set_query("文 ", &long);
+        // Only the last row ends in a blank that ends the line.
+        assert_eq!(search.matches, [across(last, 0, last, 3)], "{mode:?}");
     }
 }

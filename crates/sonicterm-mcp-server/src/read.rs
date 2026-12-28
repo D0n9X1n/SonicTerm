@@ -489,7 +489,9 @@ fn collect_rows(grid: &Grid, span: RowSpan, walk: Walk, budget: &mut Budget) -> 
         };
         // Only the newest row can end early, at the column where D arrived.
         let last_cols = span.last_cols.filter(|_| abs == span.last);
-        let width = last_cols.map_or(row.len(), usize::from);
+        // A blank column that only a wrapped wide character left is no text of the line.
+        let width =
+            last_cols.map_or_else(|| row.line_columns(grid.row_at_abs(abs + 1)), usize::from);
         if width > budget.cells {
             // When: the row's `width` is more than the `cells` left, the read stops before it.
             budget.cells = 0;

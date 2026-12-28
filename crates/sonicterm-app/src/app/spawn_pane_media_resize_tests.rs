@@ -1,0 +1,134 @@
+//! A resize while the worker decodes an image: what the section names by cell, its images and its
+//! erases, moves with the text just like the images the pane already holds.
+
+use base64::Engine;
+
+use super::super::super::resize_anchors::CellHolders;
+use super::super::spawn_pane_tests::pane_and_worker_handles;
+use super::spawn_pane_media_tests::{png, run};
+use super::*;
+
+/// A pane with 10 x 5 px cells whose first row holds 60 letters, and its worker.
+fn pane_with_text() -> (super::super::PaneState, PaneVtHandles) {
+    let (pane, handles) = pane_and_worker_handles();
+    pane.parser.lock().set_cell_pixel_size(10.0, 5.0);
+    run(&handles, "a".repeat(60).as_bytes());
+    (pane, handles)
+}
+
+/// Resize `pane` as its window does.
+fn resize(pane: &super::super::PaneState, cols: u16, rows: u16) {
+    CellHolders {
+        pane_id: 1,
+        viewport: (&mut Default::default(), &mut None),
+        selection: &mut None,
+        select_anchor: &mut (0, 0),
+        search: None,
+        copy_mode: &mut None,
+        images: &pane.inline_images,
+        image_charge: &pane.inline_media_charge,
+    }
+    .resize(&mut pane.parser.lock(), cols, rows);
+}
+
+/// Feed `bytes`, and resize the pane to `size` while the image numbered `during` decodes.
+fn run_resized(
+    pane: &super::super::PaneState,
+    handles: &PaneVtHandles,
+    bytes: &str,
+    during: usize,
+    size: (u16, u16),
+) {
+    let mut decoded = 0;
+    process_pane_vt_batch_with(
+        handles,
+        bytes.as_bytes(),
+        None,
+        &mut None,
+        &mut SyncLatch::default(),
+        |event| {
+            if decoded == during {
+                resize(pane, size.0, size.1);
+            }
+            decoded += 1;
+            crate::app::media::decode_inline_image(event)
+        },
+        |_| {},
+        Instant::now,
+        |_| {},
+    );
+    assert!(decoded > during, "the resize happened");
+}
+
+/// The line and column of every image the pane draws at its anchor.
+fn drawn(pane: &super::super::PaneState) -> Vec<(u64, u16)> {
+    let images = pane.inline_images.lock();
+    let anchored = images.iter().filter(|image| image.draws_at_anchor());
+    anchored.map(|image| (image.scroll_mark + u64::from(image.row), image.col)).collect()
+}
+
+/// A kitty image of one cell at zero-based `row` and `col` that leaves the cursor where it is.
+fn kitty_at(row: u16, col: u16, keys: &str) -> String {
+    let payload = base64::engine::general_purpose::STANDARD.encode(png());
+    let (row, col) = (row + 1, col + 1);
+    format!("\x1b[{row};{col}H\x1b_Ga=T,f=100,q=2,c=1,r=1,C=1,{keys};{payload}\x1b\\")
+}
+
+const SIXEL: &str = "\x1bPq#1~~-~~\x1b\\";
+
+/// An image lands beside its text whichever protocol sent it, and so does a placement that waited for
+/// the image before it.
+#[test]
+fn an_image_decoded_during_a_resize_lands_beside_its_text() {
+    let payload = base64::engine::general_purpose::STANDARD.encode(png());
+    let iterm2 = format!("\x1b[4;6H\x1b]1337;File=inline=1:{payload}\x07");
+    for image in [&format!("\x1b[4;6H{SIXEL}"), &iterm2, &kitty_at(3, 5, "i=4")] {
+        let (pane, handles) = pane_with_text();
+        run_resized(&pane, &handles, image, 0, (40, 24));
+        // The letters take two rows of 40 columns, so everything below them is one line further down.
+        assert_eq!(drawn(&pane), [(4, 5)], "{image:?}");
+        resize(&pane, 80, 24);
+        assert_eq!(drawn(&pane), [(3, 5)], "{image:?}");
+    }
+    let (pane, handles) = pane_with_text();
+    run(&handles, kitty_at(1, 0, "i=4").as_bytes());
+    let place = kitty_at(2, 1, "i=5") + "\x1b[4;6H\x1b_Ga=p,i=4,p=9,C=1,q=2\x1b\\";
+    run_resized(&pane, &handles, &place, 0, (40, 24));
+    assert_eq!(drawn(&pane), [(2, 0), (3, 1), (4, 5)]);
+}
+
+/// An erase that waits for the next image removes the images whose cells it named, not the ones that
+/// moved into those rows.
+#[test]
+fn an_erase_that_waits_during_a_resize_takes_its_own_images() {
+    let (pane, handles) = pane_with_text();
+    run(&handles, (kitty_at(1, 0, "i=1") + &kitty_at(3, 0, "i=2")).as_bytes());
+    // The erase starts on the row between the two images.
+    let erase = "\x1b[3;1H\x1b[J".to_owned() + &kitty_at(6, 2, "i=3");
+    run_resized(&pane, &handles, &erase, 0, (40, 24));
+    assert_eq!(drawn(&pane), [(2, 0), (7, 2)]);
+    // An erase in the same section as the image it removes, which decodes during the resize.
+    let (pane, handles) = pane_with_text();
+    let frame = kitty_at(2, 0, "i=1") + "\x1b[3;1H\x1b[J" + &kitty_at(5, 0, "i=2");
+    run_resized(&pane, &handles, &frame, 0, (40, 24));
+    assert_eq!(drawn(&pane), [(6, 0)]);
+    // One that is still waiting when the next section is parsed, after the resize.
+    let (pane, handles) = pane_with_text();
+    run(&handles, (kitty_at(1, 0, "i=1") + &kitty_at(3, 0, "i=2")).as_bytes());
+    let sections = format!("\x1b[8;1H{SIXEL}\x1b[3;1H\x1b[J\x1b[c\x1b[9;1H{SIXEL}");
+    run_resized(&pane, &handles, &sections, 1, (40, 24));
+    assert_eq!(drawn(&pane), [(2, 0), (9, 0)]);
+}
+
+/// A row that is cut while its image decodes takes the image with it. A kitty image keeps its data, so a
+/// program can place it again.
+#[test]
+fn an_image_whose_row_was_cut_while_it_decoded_never_shows() {
+    let (pane, handles) = pane_with_text();
+    let image = kitty_at(10, 0, "i=1") + "\x1b[H";
+    run_resized(&pane, &handles, &image, 0, (80, 5));
+    resize(&pane, 80, 24);
+    assert_eq!(drawn(&pane), []);
+    run(&handles, b"\x1b[3;1H\x1b_Ga=p,i=1,q=2,C=1\x1b\\");
+    assert_eq!(drawn(&pane), [(2, 0)]);
+}

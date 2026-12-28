@@ -209,3 +209,12 @@ fn a_busy_parser_and_limit_clamping() {
     assert_eq!(limit_arg(&json!({ "limit": 0 })), 1);
     assert_eq!(limit_arg(&json!({ "limit": 9_999 })), MAX_COMMANDS);
 }
+
+/// A typed command that wrapped before a wide character is listed as it was typed.
+#[test]
+fn a_wrapped_wide_character_adds_no_blank_to_a_command() {
+    let entry = test_entry(7, 10, 100);
+    run(&entry, "vi a文件", "done", 0);
+    prompt(&entry);
+    assert_eq!(command_texts(&history(&entry, &json!({}))), vec![json!("vi a文件")]);
+}

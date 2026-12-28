@@ -22,8 +22,20 @@ pub(super) struct Wraps {
     /// History rows evicted before this scan, so a row keeps its number across evictions.
     evicted: u64,
     /// The character next to each place a cut can fall: the last one of the row above it and the
-    /// first one of the row below it, sorted by row. Kept only for a matcher that looks past a cut.
-    edges: Option<Vec<(u32, char)>>,
+    /// first one of the row below it, sorted by row. A matcher that never looks past a cut needs only
+    /// the padded rows below one.
+    edges: Vec<(u32, Edge)>,
+    keeps_edges: bool,
+}
+
+/// The text of one row beside a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Edge {
+    beside: char,
+    /// Above the cut, the character before `beside`, for a row whose last column is only padding.
+    inner: Option<char>,
+    /// Below the cut, whether the row above ends in such a column.
+    padded: bool,
 }
 
 /// The characters beside a unit that a cut separated from its line; `None` at a line's real end.
@@ -31,11 +43,13 @@ pub(super) struct Wraps {
 pub(super) struct Context {
     pub(super) before: Option<char>,
     pub(super) after: Option<char>,
+    /// The unit's last column is only padding before a wide character below the cut.
+    pub(super) padded_end: bool,
 }
 
 impl Wraps {
     pub(super) fn new(evicted: u64, keeps_edges: bool) -> Self {
-        Self { rows: Vec::new(), evicted, edges: keeps_edges.then(Vec::new) }
+        Self { rows: Vec::new(), evicted, edges: Vec::new(), keeps_edges }
     }
 
     /// The rows before `limit` of a scan `removed` rows ago, renumbered for this one.
@@ -44,10 +58,13 @@ impl Wraps {
             (row as usize).checked_sub(removed).filter(|&kept| kept < limit).map(|kept| kept as u32)
         };
         let rows = self.rows.iter().filter_map(|&row| renumber(row)).filter(|&row| row != 0);
-        let edges = self.edges.as_ref().map(|edges| {
-            edges.iter().filter_map(|&(row, edge)| Some((renumber(row)?, edge))).collect()
-        });
-        Self { rows: rows.collect(), evicted: self.evicted.saturating_add(removed as u64), edges }
+        let edges = self.edges.iter().filter_map(|&(row, edge)| Some((renumber(row)?, edge)));
+        Self {
+            rows: rows.collect(),
+            evicted: self.evicted.saturating_add(removed as u64),
+            edges: edges.collect(),
+            keeps_edges: self.keeps_edges,
+        }
     }
 
     /// [`Self::rebased`] with the sorted `changed` rows read again through `line`. Allocates
@@ -60,8 +77,8 @@ impl Wraps {
     ) -> Self {
         let old = self.rebased(removed, usize::MAX);
         let mut kept = old.rows.iter().map(|&row| row as usize).peekable();
-        let mut edges = old.edges.iter().flatten().copied().peekable();
-        let mut next = Self::new(old.evicted, old.edges.is_some());
+        let mut edges = old.edges.iter().copied().peekable();
+        let mut next = Self::new(old.evicted, old.keeps_edges);
         for row in changed {
             while let Some(retained) = kept.next_if(|&listed| listed < row) {
                 next.push(retained, true);
@@ -84,15 +101,25 @@ impl Wraps {
     /// Append one row of the document: whether it continues the row above, and its cut edge.
     pub(super) fn read(&mut self, row: usize, line: &Row) {
         self.push(row, line.soft_wrapped_from_previous());
-        if self.edges.is_none() {
-            // When: `edges` is None, no matcher reads the text beside a cut.
+        let at = (self.evicted + row as u64) % UNIT_ROWS;
+        if !self.keeps_edges && !(at == 0 && line.wrap_padded()) {
+            // When: keeps_edges is false, no matcher reads the text beside a cut, and `row` pads none.
             return;
         }
         let mut leads = line.iter().filter(|cell| !cell.flags.contains(CellFlags::WIDE_CONT));
-        let edge = match (self.evicted + row as u64) % UNIT_ROWS {
-            0 => leads.next().map(|cell| cell.ch),
-            LAST_ROW => leads.next_back().map(|cell| {
-                cell.extras().and_then(|extras| extras.chars().last()).unwrap_or(cell.ch)
+        let last = |cell: &sonicterm_grid::grid::Cell| {
+            cell.extras().and_then(|extras| extras.chars().last()).unwrap_or(cell.ch)
+        };
+        let edge = match at {
+            0 => leads.next().map(|cell| Edge {
+                beside: cell.ch,
+                inner: None,
+                padded: line.wrap_padded(),
+            }),
+            LAST_ROW => leads.next_back().map(|cell| Edge {
+                beside: last(cell),
+                inner: leads.next_back().map(last),
+                padded: false,
             }),
             _ => None,
         };
@@ -110,31 +137,33 @@ impl Wraps {
         self.push_edge(other.edge(row).map(|edge| (row as u32, edge)));
     }
 
-    fn push_edge(&mut self, edge: Option<(u32, char)>) {
-        if let Some(edges) = self.edges.as_mut() {
-            edges.extend(edge);
-        }
+    fn push_edge(&mut self, edge: Option<(u32, Edge)>) {
+        self.edges.extend(edge);
     }
 
-    fn edge(&self, row: usize) -> Option<char> {
-        let edges = self.edges.as_ref()?;
-        let index = edges.binary_search_by_key(&(row as u32), |&(listed, _)| listed).ok()?;
-        Some(edges[index].1)
+    fn edge(&self, row: usize) -> Option<Edge> {
+        let index = self.edges.binary_search_by_key(&(row as u32), |&(listed, _)| listed).ok()?;
+        Some(self.edges[index].1)
     }
 
     /// What a matcher may look at beside `unit`, whose neighbouring rows were already read.
     pub(super) fn context(&self, unit: &Range<usize>) -> Context {
-        if self.edges.is_none() {
-            // When: `edges` is None, no matcher reads the text beside a cut.
-            return Context::default();
+        let below = Some(unit.end).filter(|&row| self.joined(row)).and_then(|row| self.edge(row));
+        let padded_end = below.is_some_and(|edge| edge.padded);
+        if !self.keeps_edges {
+            // When: `keeps_edges` is false, no matcher reads the text beside a cut.
+            return Context { padded_end, ..Context::default() };
         }
+        let above = unit.start.checked_sub(1).filter(|_| self.joined(unit.start));
+        let padded = self.edge(unit.start).is_some_and(|edge| edge.padded);
         Context {
-            before: unit
-                .start
-                .checked_sub(1)
-                .filter(|_| self.joined(unit.start))
-                .and_then(|row| self.edge(row)),
-            after: Some(unit.end).filter(|&row| self.joined(row)).and_then(|row| self.edge(row)),
+            // The blank column before a wide character that wrapped is not beside it.
+            before: above.and_then(|row| self.edge(row)).and_then(|edge| match padded {
+                true => edge.inner,
+                false => Some(edge.beside),
+            }),
+            after: below.map(|edge| edge.beside),
+            padded_end,
         }
     }
 
@@ -150,10 +179,8 @@ impl Wraps {
         if self.rows.capacity() > self.rows.len().saturating_mul(2) {
             self.rows.shrink_to_fit();
         }
-        if let Some(edges) = self.edges.as_mut() {
-            if edges.capacity() > edges.len().saturating_mul(2) {
-                edges.shrink_to_fit();
-            }
+        if self.edges.capacity() > self.edges.len().saturating_mul(2) {
+            self.edges.shrink_to_fit();
         }
     }
 

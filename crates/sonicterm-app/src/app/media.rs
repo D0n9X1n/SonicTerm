@@ -587,6 +587,8 @@ fn sorted_pixel_buffers(images: &[InlineImage]) -> smallvec::SmallVec<[(u64, usi
 #[path = "media_sixel.rs"]
 mod media_sixel;
 use media_sixel::decode_sixel;
+#[path = "media_flight.rs"]
+mod media_flight;
 #[path = "media_kitty.rs"]
 mod media_kitty;
 #[cfg(unix)]
@@ -598,12 +600,13 @@ pub(super) use media_kitty_file::filesystem_allowed;
 pub(super) use media_kitty_file::{file_location_allowed, open_canonical, read_with_roots};
 #[path = "media_store.rs"]
 mod media_store;
+pub(super) use media_flight::{anchor_at, NOWHERE};
 #[cfg(test)]
 pub(super) use media_kitty::INFLATE_CALLS;
 #[cfg(test)]
 pub(super) use media_kitty::MAX_KITTY_PLACEMENTS;
-pub(super) use media_kitty::{apply_kitty, erase_images, KittyError, KittyOp};
-pub(super) use media_store::{ImageList, MediaBatch};
+pub(super) use media_kitty::{apply_kitty, erase_images, take_unplaced, KittyError, KittyOp};
+pub(super) use media_store::{ImageList, InlineImagesGuard, MediaBatch};
 pub use media_store::{InlineImageStore, MediaSnapshot};
 
 #[cfg(test)]

@@ -455,3 +455,24 @@ fn fish_click_events_fixture() {
     let (mut app, pane_id) = app_with(screen);
     assert_eq!(click(&mut app, pane_id, (0, 4)), b"\x1b[<0;5;1M");
 }
+
+/// A click past a wrapped wide character sends one key for each character, and none for the blank column
+/// the character left on the row above.
+#[test]
+fn a_padding_column_costs_no_key() {
+    // The prompt and four letters take six columns of seven; the wide characters wrap.
+    let line = "$ abcd文件";
+    for input in [mark("B", ""), String::new()] {
+        let mut parser = Parser::new(Grid::new(7, 4));
+        parser.advance(format!("{}$ {input}abcd文件", mark("A", "")).as_bytes());
+        let grid = parser.grid();
+        assert!(grid.row(1).wrap_padded(), "{line}");
+        let mut budget = MAX_VISITED_CELLS;
+        let moved = if input.is_empty() {
+            text_move(grid, (0, 2), &mut budget)
+        } else {
+            input_move(grid, (0, 2), &mut budget)
+        };
+        assert_eq!(moved, Some((6, false)), "marked input: {}", !input.is_empty());
+    }
+}

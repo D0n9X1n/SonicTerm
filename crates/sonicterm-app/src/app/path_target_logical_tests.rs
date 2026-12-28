@@ -493,3 +493,23 @@ fn logical_path_scan_never_joins_hard_newlines() {
     )
     .is_none());
 }
+
+/// The blank column before a wide character that wrapped does not cut a path, and points at nothing.
+#[test]
+fn a_padding_column_does_not_split_a_path() {
+    let mut grid = Grid::new(7, 4);
+    for character in "./abc/文件.txt".chars() {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    }
+    assert!(grid.row(1).wrap_padded());
+    let scan = |row, col| {
+        let pointed = AbsoluteCell { row, col };
+        logical_path_scan_at_cell(&grid, 0, pointed, PathStyle::Posix, false)
+    };
+    for (row, col) in [(0, 0), (0, 5), (1, 0), (1, 5)] {
+        let found = scan(row, col).expect("the whole path");
+        let target = DetectedTarget::PathCandidate("./abc/文件.txt".into());
+        assert!(found.candidates.iter().any(|candidate| candidate.target == target), "{row} {col}");
+    }
+    assert!(scan(0, 6).is_none());
+}

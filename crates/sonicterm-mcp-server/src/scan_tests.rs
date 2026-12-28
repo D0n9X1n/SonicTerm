@@ -463,3 +463,14 @@ fn a_budget_stop_keeps_coverage_already_established() {
     assert!(steps.step(&entry).is_none());
     assert!(!steps.flags.missed, "only covered rows left history");
 }
+
+/// A wait matches the text that was printed, not the blank column a wide character left when it
+/// wrapped.
+#[test]
+fn a_scan_leaves_out_the_padding_before_a_wrapped_wide_character() {
+    let entry = test_entry(5, 6, 100);
+    emit(&entry, "abc/文件.txt".as_bytes());
+    let guard = entry.parser.lock();
+    let step = scan_from(guard.grid(), ScanCursor::at(RowToken { line: 0, alt: false }));
+    assert_eq!(step.lines[0].text, "abc/文件.txt");
+}

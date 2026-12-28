@@ -241,3 +241,13 @@ fn a_height_change_keeps_a_wrapped_line_whole() {
         assert_eq!(lines, ["abcdef"], "at {rows} rows");
     }
 }
+
+/// The column a wide character leaves blank when it wraps is not in the line an agent reads, and a
+/// space that was printed is.
+#[test]
+fn a_joined_line_has_no_blank_for_a_wrapped_wide_character() {
+    let pane = entry(5, 6);
+    pane.parser.lock().advance("abc/文件.txt\r\nab 文件".as_bytes());
+    let read = read_pane(&pane, ReadMode::Tail, ReadLimits::clamped(None, None));
+    assert_eq!(texts(&read), vec!["abc/文件.txt", "ab 文件"]);
+}

@@ -200,3 +200,102 @@ fn search_focus_and_copy_mode_stay_on_their_text() {
         assert!(state.hints[0].col_end < usize::from(cols));
     }
 }
+
+/// A block selection stays only while its cells are still one rectangle: each row's part on a row of its
+/// own, all in the same columns. Any other rectangle would copy text that was never selected.
+#[test]
+fn a_block_selection_never_covers_other_text() {
+    let select = |text: &str, size: (u16, u16)| {
+        let mut app = app();
+        let pane = window_with(&mut app, 8, 6, text);
+        let window = app.main_mut().unwrap();
+        let parser = window.panes[&pane].parser.clone();
+        let mut selection = Selection::new(0, 1);
+        selection.extend(1, 2);
+        selection.block = true;
+        let guard = parser.lock();
+        let grid = guard.grid();
+        assert_eq!(selection.as_text(grid), "bc\njk");
+        window.selection = Some(
+            selection
+                .with_content_state(pane, grid.content_seq(), false, 0)
+                .with_content_fingerprint(grid),
+        );
+        drop(guard);
+        resize(window, pane, size.0, size.1);
+        let guard = parser.lock();
+        window.selection.map(|selection| selection.as_text(guard.grid()))
+    };
+    let long = "abcdefgh\nijklmnop\n1\n2\n3\n4";
+    assert_eq!(select(long, (4, 9)), None, "both rows wrapped, so other rows lie between them");
+    assert_eq!(select(long, (2, 9)), None, "the parts themselves wrapped");
+    let kept = Some("bc\njk".to_owned());
+    assert_eq!(select(long, (12, 3)), kept, "the rows moved together");
+    assert_eq!(select("abc\nijk\n1\n2\n3\n4", (4, 6)), kept, "no row wrapped");
+    // The part of one row moved to another column.
+    assert_eq!(select("abc\nijk", (2, 6)), None);
+}
+
+/// Rows below a cursor high on the screen are cut when the pane gets lower. Their images and labels go
+/// with them and do not come back when it is higher again, and copy mode stays on a row there is.
+#[test]
+fn what_names_a_cut_row_goes_with_it() {
+    let text = "/top/path\n\n\n\n/low/path\nend";
+    let image = |row, id, kitty| InlineImage {
+        id,
+        row,
+        col: 0,
+        scroll_mark: 0,
+        width: 1,
+        height: 1,
+        bgra: Arc::from([0_u8; 4]),
+        kitty,
+    };
+    let tag = sonicterm_render_model::KittyTag {
+        image_id: 7,
+        image_number: 0,
+        placement_id: 2,
+        show: sonicterm_render_model::KittyShow::Anchored { cols: 1, rows: 1 },
+        source_px: (1, 1),
+        source_rect: [0, 0, 1, 1],
+    };
+    for (cols, alt) in [(20, ""), (12, ""), (20, "\x1b[?1049h")] {
+        let mut app = app();
+        let pane = window_with(&mut app, 20, 6, &format!("{alt}{text}\x1b[H"));
+        let window = app.main_mut().unwrap();
+        let parser = window.panes[&pane].parser.clone();
+        let mark = parser.lock().grid().lines_scrolled();
+        let mut images = vec![image(0, 1, None), image(4, 2, None), image(5, 3, Some(tag))];
+        images.iter_mut().for_each(|image| image.scroll_mark = mark);
+        *window.panes[&pane].inline_images.lock() = images;
+        let mut mode = CopyModeState::new_at((3, 5));
+        mode.anchor = Some((0, 4));
+        mode.quick_select = Some(QuickSelectState::from_viewport(parser.lock().grid(), 0));
+        assert_eq!(mode.quick_select.as_ref().unwrap().hints.len(), 2);
+        window.copy_mode = Some(mode);
+        resize(window, pane, cols, 3);
+        resize(window, pane, cols, 6);
+        let list = window.panes[&pane].inline_images.lock();
+        let shown: Vec<_> =
+            list.iter().filter(|image| image.draws_at_anchor()).map(|image| image.id).collect();
+        assert_eq!(shown, [1], "{cols} {alt:?}");
+        assert!(list.iter().any(|image| image.id == 3), "a kitty image keeps its data");
+        assert_eq!(list.len(), 2);
+        drop(list);
+        let mode = window.copy_mode.as_ref().unwrap();
+        assert_eq!((mode.cursor, mode.anchor), ((3, 2), None), "{cols} {alt:?}");
+        let hints: Vec<_> =
+            mode.quick_select.as_ref().unwrap().hints.iter().map(|hint| &hint.text).collect();
+        assert_eq!(hints, ["/top/path"]);
+    }
+    // Quick select without a label left ends.
+    let mut app = app();
+    let pane = window_with(&mut app, 20, 6, "\n\n\n\n/low/path\x1b[H");
+    let window = app.main_mut().unwrap();
+    let mut mode = CopyModeState::new_at((0, 0));
+    let hints = QuickSelectState::from_viewport(window.panes[&pane].parser.lock().grid(), 0);
+    mode.quick_select = Some(hints);
+    window.copy_mode = Some(mode);
+    resize(window, pane, 20, 3);
+    assert_eq!(window.copy_mode, None);
+}

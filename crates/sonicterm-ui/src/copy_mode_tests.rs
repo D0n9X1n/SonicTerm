@@ -645,3 +645,18 @@ fn a_height_change_keeps_a_wrapped_line_whole_when_copied() {
         assert_eq!(copied, "abcdef", "at {rows} rows");
     }
 }
+
+/// The blank column before a wide character that wrapped does not split a path.
+#[test]
+fn a_padding_column_does_not_split_a_quick_select_match() {
+    for (cols, text) in [(5, "abc/文件.txt"), (7, "/a/bc/文件.txt")] {
+        let mut grid = blank_grid(cols, 6);
+        write(&mut grid, text);
+        assert!(grid.row(1).wrap_padded());
+        let state = QuickSelectState::scan_viewport(&grid, 0, PathStyle::Posix).0;
+        let found: Vec<_> = state.hints.iter().map(|hint| hint.text.as_str()).collect();
+        assert_eq!(found, [text]);
+        // The match reaches the last column that has text.
+        assert_eq!((state.hints[0].col_start, state.hints[0].col_end), (0, usize::from(cols) - 2));
+    }
+}

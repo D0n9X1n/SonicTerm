@@ -57,11 +57,18 @@ struct Revisioned {
     /// or any other, ever share one; 0 is never drawn.
     revision: u64,
     batch: Option<MediaBatch>,
+    /// The cells of images and erases the worker has yet to bring here.
+    flight: super::media_flight::FlightCells,
 }
 
 impl Default for Revisioned {
     fn default() -> Self {
-        Self { images: Arc::default(), revision: next_revision(), batch: None }
+        Self {
+            images: Arc::default(),
+            revision: next_revision(),
+            batch: None,
+            flight: super::media_flight::FlightCells::default(),
+        }
     }
 }
 
@@ -164,6 +171,11 @@ impl InlineImagesGuard<'_> {
         if self.0.revision != previous {
             self.0.batch = Some(batch);
         }
+    }
+
+    /// The cells in flight; neither reading nor moving them changes the list or its revision.
+    pub(in crate::app) fn flight(&mut self) -> &mut super::media_flight::FlightCells {
+        &mut self.0.flight
     }
 
     /// Identify the pre-edit list without cloning its storage or advancing its revision.

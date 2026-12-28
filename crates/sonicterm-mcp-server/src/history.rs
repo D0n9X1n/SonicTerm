@@ -335,7 +335,9 @@ fn command_text(
         *cells_left -= row.len();
         if abs > first_row {
             if row.soft_wrapped_from_previous() {
-                text.extend(std::iter::repeat_n(' ', pending_blanks));
+                // A blank column that only this row's wide character left was not typed.
+                let typed = pending_blanks.saturating_sub(usize::from(row.wrap_padded()));
+                text.extend(std::iter::repeat_n(' ', typed));
             } else {
                 // When: the row does not wrap from the previous one, a hard break separates them.
                 text.push('\n');

@@ -607,8 +607,8 @@ mod snapshot;
 mod worker;
 pub(super) use worker::spawn_pane_workers;
 
-// Lock order: parser -> echo slot; then, one at a time after the parser releases: clipboard,
-// inline_images -> inline_media_charge, command_events.
+// Lock order: parser -> echo slot or inline_images; then, one at a time after the parser releases:
+// clipboard, inline_images -> inline_media_charge, command_events.
 // Ordering: cursor_visible, cursor_steady, keyboard_input, pointer_input, pointer_shape, paste_events, bells,
 // output_generation: Relaxed, one writer each.
 #[allow(clippy::too_many_arguments)]
@@ -684,6 +684,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             sync_latch.note_section(sync_state);
             // Only media sections need a store fence. The batch commits after moves and replies.
             media_origin = result.1.iter().any(media_batch::is_media).then(|| {
+                pending_erases.begin_section(handles, &result.1);
                 let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
                 super::media::MediaBatch::capture(&parser, next)
             });

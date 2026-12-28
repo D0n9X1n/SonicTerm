@@ -167,6 +167,7 @@ pub fn resize_panes_to_rects(
             (content_w / cell_w).floor() as u64,
             (content_h / cell_h).floor() as u64,
         );
+        let mut elsewhere = None;
         let holders = super::resize_anchors::CellHolders {
             pane_id: *id,
             viewport: (&mut pane.viewport_anchor, &mut pane.viewport_top_abs),
@@ -177,8 +178,13 @@ pub fn resize_panes_to_rects(
                 .iter_mut()
                 .filter(|tab| tab.active_pane == *id)
                 .find_map(|tab| tab.search.as_mut()),
-            copy_mode: window.copy_mode.as_mut().filter(|_| copy_mode_pane == Some(*id)),
+            copy_mode: if copy_mode_pane == Some(*id) {
+                &mut window.copy_mode
+            } else {
+                &mut elsewhere
+            },
             images: &pane.inline_images,
+            image_charge: &pane.inline_media_charge,
         };
         let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
         // The clock is read only while the counters are on, to time the resize's parser hold.

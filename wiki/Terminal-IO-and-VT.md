@@ -1181,6 +1181,14 @@ run, the primary screen's saved cursor (DECSC and `?1049`), and, in the app, the
 top row of a view scrolled into history, the focused search match, the copy-mode cursor and
 quick-select labels, and images. The app gives those to the grid as `CellAnchor` values and
 reads them back under the same parser lock (`resize_anchors.rs`). A selection drag still ends.
+A block selection stays only if its cells are still one rectangle, with each row's part on a row of
+its own in the same columns; otherwise it is cleared.
+The worker decodes images outside the parser lock, so it gives the image store the cells that
+its section's images and erases name (`media_flight.rs`). A resize moves those too, and an image or an
+erase is applied where its cells are then.
+What names a row that was cut goes with it, on either screen: a selection, an image and a
+quick-select label. A kitty image keeps its data, so a program can place it again. The copy-mode
+cursor moves to the last row, and quick select ends when no label is left.
 A `size_generation` that advanced tells any other holder of a row and column that they may name
 different text.
 
@@ -1830,7 +1838,9 @@ active drag anchor. A screen epoch or pane change, an evicted selected row, or a
 changed row intersecting the selection clears it; unrelated row changes and
 same-value repaints do not. A changed row is compared by its selected cells and,
 after the first selected row, by its automatic-wrap mark, which decides whether
-copy joins it to the row above. The epoch rejects a primary-to-alternate-to-primary
+copy joins it to the row above. Text that joins wrapped rows leaves out the column that a wide character
+on the next row left blank (`Line::line_columns`): copy, search, quick select, links, prompt clicks
+and the control server's reads all do. The epoch rejects a primary-to-alternate-to-primary
 ABA transition even when the restored cells match. The check runs before
 rendering and immediately before copy.
 
