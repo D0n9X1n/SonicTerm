@@ -45,6 +45,27 @@ fn font_weight_preserves_values_adjusts_weight_and_formats_names() {
     assert_eq!(FontWeight::from_opentype_weight(450).to_string(), "450");
 }
 
+/// Every named weight prints its own quoted name, so a diagnostic never shows a neighbour's.
+#[test]
+fn every_named_font_weight_prints_its_name() {
+    for (weight, name) in [
+        (FontWeight::THIN, "Thin"),
+        (FontWeight::EXTRALIGHT, "ExtraLight"),
+        (FontWeight::LIGHT, "Light"),
+        (FontWeight::DEMILIGHT, "DemiLight"),
+        (FontWeight::BOOK, "Book"),
+        (FontWeight::REGULAR, "Regular"),
+        (FontWeight::MEDIUM, "Medium"),
+        (FontWeight::DEMIBOLD, "DemiBold"),
+        (FontWeight::BOLD, "Bold"),
+        (FontWeight::EXTRABOLD, "ExtraBold"),
+        (FontWeight::BLACK, "Black"),
+        (FontWeight::EXTRABLACK, "ExtraBlack"),
+    ] {
+        assert_eq!(weight.to_string(), format!("\"{name}\""));
+    }
+}
+
 #[test]
 fn style_and_stretch_defaults_and_labels_are_stable() {
     assert_eq!(FontStyle::default(), FontStyle::Normal);
