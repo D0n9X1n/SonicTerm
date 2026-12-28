@@ -461,7 +461,9 @@ pointer motion, OSC 52, and smoke maintenance do not suppress a coincident repai
 If no entry is due, servicing leaves the list intact. The next complete fold
 reuses storage for up to 256 entries and discards larger allocations before
 rebuilding. This does not limit how many deadlines can be armed. Command badge
-transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop.
+transitions feed the list directly. With no deadline, `ControlFlow::Wait` parks the loop. The system can still
+wake it for its own reasons, as macOS does while it measures an app's launch. A turn that
+brings no event before the armed deadline ends at once and leaves the wait as it is.
 
 A visible sibling or an active accessibility client can keep status line sampling
 running. A sample is not a redraw. `status_line_redraws` counts strip content

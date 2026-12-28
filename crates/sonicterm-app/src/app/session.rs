@@ -250,6 +250,7 @@ impl App {
             dispatch_redraws: super::redraw::DispatchRedraws::default(),
             pending_caption_close: Vec::new(),
             band_check: Default::default(),
+            turn_had_event: true,
             accessibility: Default::default(),
             event_loop_proxy,
             path_workers,
