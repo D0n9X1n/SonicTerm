@@ -290,8 +290,8 @@ Actions without arguments use a string. The active action names are:
 | Agents | `show_agents` |
 
 `clear_scrollback` (palette: "Clear Scrollback") drops the active pane's history
-and keeps its screen, as a program does with `CSI 3 J`. A view scrolled back returns
-to live output. It does nothing on the alternate screen, which keeps no history, and
+and the images in it, and keeps its screen, as a program does with `CSI 3 J`. An image
+that is partly on the screen stays. A view scrolled back returns to live output. It does nothing on the alternate screen, which keeps no history, and
 in READONLY.
 
 `focus_status_line` (palette: "Focus Status Line") has no default binding and is

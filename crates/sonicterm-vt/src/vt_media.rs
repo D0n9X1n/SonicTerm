@@ -114,8 +114,13 @@ impl Performer {
         self.events.push(VtEvent::Media(event));
     }
 
-    /// Tell the host that `CSI mode J` erased the text from or up to `cursor`.
-    pub(super) fn erase_images_in_display(&mut self, mode: u16, cursor: (u16, u16)) {
+    /// Tell the host that `CSI mode J` erased the text from or up to `cursor`, returning what it was
+    /// told, or `None` when no image can lose a row.
+    pub(super) fn erase_images_in_display(
+        &mut self,
+        mode: u16,
+        cursor: (u16, u16),
+    ) -> Option<ImageErase> {
         let top = self.grid.lines_scrolled();
         let bottom = top + u64::from(self.grid.rows.saturating_sub(1));
         let cursor = (top + u64::from(cursor.0), cursor.1);
@@ -129,10 +134,10 @@ impl Performer {
             }
             _ => {
                 // When: mode erases nothing here, no image loses a row.
-                return;
+                return None;
             }
         };
-        self.push_image_erase(EraseScope::Text, [first, last], lines);
+        self.push_image_erase(EraseScope::Text, [first, last], lines)
     }
 
     /// Queue kitty's delete of every placement on the screen.
@@ -145,10 +150,15 @@ impl Performer {
     }
 
     /// Queue one erase, unless this pane never received an image or the host knows this one.
-    fn push_image_erase(&mut self, scope: EraseScope, cells: [(u64, u16); 2], lines: [u64; 2]) {
+    fn push_image_erase(
+        &mut self,
+        scope: EraseScope,
+        cells: [(u64, u16); 2],
+        lines: [u64; 2],
+    ) -> Option<ImageErase> {
         if !self.may_hold_images {
             // When: may_hold_images is false, programs that only draw text pay nothing for an erase.
-            return;
+            return None;
         }
         let last_col = self.grid.cols.saturating_sub(1);
         let erase = ImageErase { scope, cells, lines, last_col, cell_px: self.report_cell_px };
@@ -156,6 +166,17 @@ impl Performer {
             // A program that erases the same screen every frame sends nothing while no image arrives.
             self.events.push(VtEvent::ImagesErased(erase));
         }
+        Some(erase)
+    }
+}
+
+impl Parser {
+    /// Drop the scrollback for the host, as `CSI 3 J` does for a program; the alternate screen has
+    /// none. Returns the erase for the host to apply to the images it holds now. It is queued as
+    /// well, so an image that is still being decoded goes with the next output.
+    pub fn clear_scrollback(&mut self) -> Option<ImageErase> {
+        self.performer.grid.clear_scrollback();
+        self.performer.erase_images_in_display(3, (0, 0))
     }
 }
 

@@ -211,3 +211,61 @@ fn an_erase_waits_for_its_synchronized_update() {
     assert!(erased.is_empty());
     assert!(!erased.compatible_with(&view), "the old text would show without its image");
 }
+
+/// The Clear Scrollback action removes the images `CSI 3 J` would, with their memory: those whose
+/// rows all scrolled into history. One that still shows a row on the screen stays.
+#[test]
+fn clearing_the_scrollback_removes_the_images_in_it() {
+    for (lines, kept) in [(3, 0), (2, 1)] {
+        let pool = crate::app::media::InlineMediaPool::new();
+        let mut app =
+            crate::app::App::new(Default::default(), Default::default(), Default::default())
+                .with_inline_media_pool(std::sync::Arc::clone(&pool));
+        app.__test_seed_tab("main");
+        let window = app.registry.main_window_id.unwrap();
+        let pane_id = app.registry.windows[&window].tab_states[0].active_pane;
+        let pane = app.registry.pane(pane_id).unwrap();
+        pane.parser.lock().set_cell_pixel_size(10.0, 5.0);
+        let rows = pane.parser.lock().grid().rows;
+        let handles = PaneVtHandles::from_pane_state(pane);
+        run(&handles, kitty_at(0, 0, "i=1").as_bytes());
+        run(&handles, format!("\x1b[{rows};1H{}", "\n".repeat(lines)).as_bytes());
+        assert_eq!(drawn(app.registry.pane(pane_id).unwrap()).len(), 1);
+        assert!(pool.bytes() > 0);
+        let clear = sonicterm_cfg::keymap::Action::ClearScrollback;
+        assert!(app.run_action_for_window(&clear, window));
+        let pane = app.registry.pane(pane_id).unwrap();
+        assert_eq!(drawn(pane).len(), kept, "{lines} rows scrolled");
+        assert_eq!(pool.bytes() > 0, kept > 0, "the charge follows the images");
+        let retained = super::super::super::retention::measure_pane(pane).unwrap();
+        assert_eq!(retained.inline_media.bytes > 0, kept > 0);
+    }
+}
+
+/// An image that was still being decoded when the scrollback was cleared goes with the next output,
+/// when it was drawn in the rows that were dropped.
+#[test]
+fn clearing_the_scrollback_reaches_an_image_still_being_decoded() {
+    let (pane, handles) = pane_with_cells();
+    let mut cleared = None;
+    process_pane_vt_batch_with(
+        &handles,
+        kitty_at(0, 0, "i=1").as_bytes(),
+        None,
+        &mut None,
+        &mut SyncLatch::default(),
+        |event| {
+            let mut parser = pane.parser.lock();
+            let _ = parser.advance(format!("\x1b[24;1H{}", "\n".repeat(3)).as_bytes());
+            cleared = parser.clear_scrollback();
+            drop(parser);
+            super::super::super::media::decode_inline_image(event)
+        },
+        |_| {},
+        Instant::now,
+        |_| {},
+    );
+    assert!(cleared.is_some());
+    run(&handles, b"$ ");
+    assert!(drawn(&pane).is_empty(), "the image's rows are gone");
+}

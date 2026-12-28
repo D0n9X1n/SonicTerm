@@ -413,6 +413,8 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("app/spawn_pane_media.rs", "inline_images", 2),
     // The image store's own lock and snapshot: its mutex guards image entries, never a parser.
     ("app/media_store.rs", "images", 1),
+    // The same store, whose images in history Clear Scrollback removes after it frees the parser.
+    ("app/misc.rs", "inline_images", 1),
     // The same store, whose anchors a resize moves while it holds the parser.
     ("app/resize_anchors.rs", "images", 1),
     // A pane's change signal: its mutex guards a counter and the closed flag, never a parser.

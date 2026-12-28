@@ -139,9 +139,11 @@ impl App {
         }
     }
 
-    /// Drop the scrollback of the active pane in the window `kind` names. Its screen stays, and a
-    /// view scrolled into the dropped rows returns to the live ones. The alternate screen keeps no
-    /// scrollback, so there it does nothing.
+    /// Drop the scrollback of the active pane in the window `kind` names, with the images in it. Its
+    /// screen stays, with every image that shows a row there, and a view scrolled into the dropped
+    /// rows returns to the live ones. The alternate screen keeps no scrollback, so there it does
+    /// nothing.
+    // Lock order: parser is released first, then inline_images, with inline_media_charge inside it.
     pub(super) fn clear_scrollback_for_kind(&mut self, kind: FrontmostKind) {
         let Some(pane_id) = self.active_pane_id_for_kind(kind) else {
             // When: active_pane_id_for_kind is None, no pane has history to drop.
@@ -153,9 +155,21 @@ impl App {
         };
         let parser = pane.parser.clone();
         let mut parser = crate::app::frame_counters::lock_parser(&parser);
-        parser.grid_mut().clear_scrollback();
+        let erase = parser.clear_scrollback();
         pane.reconcile_viewport(parser.grid());
         drop(parser);
+        if let Some(erase) = erase {
+            let mut images = pane.inline_images.lock();
+            let mut removed = super::media::erase_images(&mut images, &erase);
+            // The trim also returns the freed bytes to the pane's charge.
+            removed.extend(super::media::trim_inline_images_charged(
+                &mut images,
+                &pane.inline_media_charge,
+            ));
+            // The pixels are freed outside the lock, which a frame may be probing.
+            drop(images);
+            drop(removed);
+        }
         pane.display_changed();
         pane.adopt_display_view();
         self.redraw_window_of_pane(pane_id);

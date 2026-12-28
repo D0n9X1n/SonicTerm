@@ -232,8 +232,8 @@ super+ctrl+alt+shift+key
 | 诊断 | `show_memory_usage`、`copy_memory_report`、`show_about` |
 | Agent | `show_agents` |
 
-`clear_scrollback`（命令面板：“清除回滚历史”）丢弃活动窗格的历史并保留其屏幕，与程序发送
-`CSI 3 J` 相同。回看中的视图会回到实时输出。备用屏幕不保留历史，在那里它不起作用；在
+`clear_scrollback`（命令面板：“清除回滚历史”）丢弃活动窗格的历史及其中的图像并保留其屏幕，与程序发送
+`CSI 3 J` 相同。仍有一部分在屏幕上的图像会保留。回看中的视图会回到实时输出。备用屏幕不保留历史，在那里它不起作用；在
 READONLY 下也不起作用。
 
 `focus_status_line`（命令面板：“聚焦状态栏”）默认未绑定，并在 READONLY 下允许，因为它只
