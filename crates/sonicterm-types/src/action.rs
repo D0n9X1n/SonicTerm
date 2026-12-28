@@ -65,6 +65,18 @@ impl ScrollAction {
     }
 }
 
+/// Text a binding types into the active pane, with its escapes already resolved by TOML. `Debug`
+/// shows only the length: a snippet can hold a secret, and actions are written to debug logs.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TypedText(pub String);
+
+impl std::fmt::Debug for TypedText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "TypedText({} bytes)", self.0.len())
+    }
+}
+
 /// All actions a binding may trigger. The renaming makes the TOML pretty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -128,6 +140,8 @@ pub enum Action {
     EnterQuickSelect,
     /// Paste from the system clipboard into the active pane.
     PasteFromClipboard,
+    /// Type a fixed text into the active pane, as if the user typed it.
+    SendText(TypedText),
 
     // Font
     /// Increase the configured font size by one step.
@@ -214,6 +228,8 @@ pub enum Action {
 
     /// Scroll the active pane.
     Scroll(ScrollAction),
+    /// Drop the active pane's scrollback history and keep its screen.
+    ClearScrollback,
 
     // Shell integration (OSC 133)
     /// Jump to the previous shell prompt (OSC 133 mark).
@@ -240,3 +256,7 @@ pub enum Action {
     /// the user chooses Apply. Nothing else changes a system default.
     SetDefaultHandlers,
 }
+
+#[cfg(test)]
+#[path = "action_tests.rs"]
+mod action_tests;

@@ -230,6 +230,8 @@ impl App {
             Action::EnterCopyMode => self.enter_copy_mode_for_kind(self.frontmost_kind()),
             Action::EnterQuickSelect => self.enter_quick_select(),
             Action::PasteFromClipboard => self.paste_clipboard_for_kind(self.frontmost_kind()),
+            Action::SendText(text) => self.send_text_for_kind(self.frontmost_kind(), &text.0),
+            Action::ClearScrollback => self.clear_scrollback_for_kind(self.frontmost_kind()),
             Action::ReloadConfig => self.force_reload_config(),
             Action::NewTab => {
                 // When: action is Action::NewTab, create a tab in the routed terminal window.

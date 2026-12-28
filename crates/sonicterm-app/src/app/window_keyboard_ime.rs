@@ -1,6 +1,7 @@
 //! Source-window IME routing and commit handling.
 
 use super::*;
+use crate::app::FrontmostKind;
 
 impl App {
     /// Where an IME commit in `win_id` goes now, or `None` when the window is gone. The handler and
@@ -81,9 +82,42 @@ impl App {
             }
             ImeRoute::Pane | ImeRoute::Palette => {
                 if let Some(active_pane) = active_pane {
-                    let bytes = committed.into_bytes();
-                    self.write_source_input(win_id, active_pane, bytes.clone(), None);
-                    self.broadcast_from(active_pane, bytes, PtyInputSource::Ime);
+                    self.type_text(win_id, active_pane, committed);
+                }
+            }
+        }
+    }
+
+    /// Type `text` into `active_pane` of `win_id`, and into its broadcast receivers when it is the
+    /// broadcast source.
+    fn type_text(&mut self, win_id: WindowId, active_pane: u64, text: String) {
+        let bytes = text.into_bytes();
+        self.write_source_input(win_id, active_pane, bytes.clone(), None);
+        self.broadcast_from(active_pane, bytes, PtyInputSource::Ime);
+    }
+
+    /// Send a binding's `text` where typed text goes in the window `kind` names: its open search
+    /// field, else its active pane. READONLY and copy mode send nothing.
+    pub(in crate::app) fn send_text_for_kind(&mut self, kind: FrontmostKind, text: &str) {
+        let win_id = match kind {
+            FrontmostKind::Child(id) => Some(id),
+            _ => self.registry.main_window_id,
+        };
+        let Some((win_id, route)) = win_id.and_then(|id| Some((id, self.ime_route(id)?))) else {
+            // When: win_id has no live window, there is nothing to type into.
+            return;
+        };
+        match route {
+            ImeRoute::Search => {
+                self.search_handle_ime_commit(win_id, text);
+            }
+            ImeRoute::CopyMode => {
+                // When: route is CopyMode, that mode owns the keyboard and no typed text reaches the pane.
+            }
+            ImeRoute::Pane | ImeRoute::Palette => {
+                let pane = self.active_pane_id_for_kind(kind);
+                if let Some(pane_id) = pane.filter(|id| self.admits_new_user_input(*id)) {
+                    self.type_text(win_id, pane_id, text.to_owned());
                 }
             }
         }

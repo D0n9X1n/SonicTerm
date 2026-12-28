@@ -62,12 +62,17 @@ The listed `Alt` chords can therefore replace shell Meta bindings.
 | Scroll one line | `Cmd+Up`, `Cmd+Down` | `Alt+Up`, `Alt+Down` | `Alt+Up`, `Alt+Down` |
 | Scroll one page | `Cmd+PageUp`, `Cmd+PageDown` | `Alt+PageUp`, `Alt+PageDown` | `Alt+PageUp`, `Alt+PageDown` |
 | Scroll to top or bottom | `Cmd+Home`, `Cmd+End` | `Alt+Home`, `Alt+End` | `Alt+Home`, `Alt+End` |
+| Clear scrollback | `Cmd+K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
 | Reload config | `Cmd+R`, `Cmd+Shift+R` | `Alt+R`, `Alt+Shift+R` | `Alt+R`, `Alt+Shift+R` |
 | Quit from keyboard | Press `Cmd+Q` twice within 5 seconds | — | — |
 
 On macOS, the first `Cmd+Q` displays **Press ⌘Q one more time to quit**. Auto-repeat
 does not confirm the quit. The prompt expires after 5 seconds. The native
 **Quit SonicTerm** menu item quits immediately.
+
+A keymap file you already have keeps its own bindings, so a new default shortcut
+such as clear scrollback reaches it only when you add the binding. The command
+palette lists the action either way.
 
 Windows deliberately does not bind `Alt+V`; that chord continues to the PTY.
 Use `Ctrl+Shift+V` for paste. Linux binds both `Alt+V` and `Ctrl+Shift+V`.
@@ -278,8 +283,14 @@ Actions without arguments use a string. The active action names are:
 | Window and app | `new_window`, `rename_window`, `move_tab_to_new_window`, `toggle_fullscreen`, `quit_app` |
 | Files and maintenance | `edit_config_file`, `open_keymap_file`, `reload_config`, `check_for_updates` |
 | Shell navigation | `scroll_to_prev_prompt`, `scroll_to_next_prompt` |
+| Scrollback | `clear_scrollback` |
 | Diagnostics | `show_memory_usage`, `copy_memory_report`, `show_about` |
 | Agents | `show_agents` |
+
+`clear_scrollback` (palette: "Clear Scrollback") drops the active pane's history
+and keeps its screen, as a program does with `CSI 3 J`. A view scrolled back returns
+to live output. It does nothing on the alternate screen, which keeps no history, and
+in READONLY.
 
 `focus_status_line` (palette: "Focus Status Line") has no default binding and is
 allowed in READONLY, because it only moves focus. It focuses the first clickable
@@ -337,6 +348,10 @@ action = { toggle_broadcast = { scope = "tab" } }
 [[binding]]
 keys = "super+shift+1"
 action = { apply_theme = "nord" }
+
+[[binding]]
+keys = "shift+enter"
+action = { send_text = "\n" }
 ```
 
 `activate_tab` is zero-based. Directions are `left`, `right`, `up`, and `down`.
@@ -344,6 +359,14 @@ Each named resize action moves the divider by 5%. `resize_pane.amount` repeats
 that 5% step; `0` does nothing. Scroll values are
 `line_up`, `line_down`, `page_up`, `page_down`, `to_top`, and `to_bottom`.
 Broadcast scopes are `tab` and `all_tabs`.
+
+`send_text` types its text into the active pane as if you typed it, and into the
+broadcast receivers when that pane is the broadcast source. Use the escapes of a TOML
+basic string for control characters: `\n`, `\r` (what Enter sends), `\t` and `\u001b`
+(Escape). READONLY sends nothing. While a search is open its key keeps its search
+meaning, so nothing reaches the pane. The text is never logged or shown: the command
+palette lists each bound text as "Send Text" beside its key. The keymap file holds the
+text as it is, so do not keep a password there.
 
 Font-size actions step by `1` point and clamp the live size to `8..=48`.
 Font-weight actions step by `0.25` and clamp to `0.5..=5.0`. Reset returns to

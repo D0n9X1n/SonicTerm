@@ -135,6 +135,29 @@ impl App {
             window.request_window_redraw();
         }
     }
+
+    /// Drop the scrollback of the active pane in the window `kind` names. Its screen stays, and a
+    /// view scrolled into the dropped rows returns to the live ones. The alternate screen keeps no
+    /// scrollback, so there it does nothing.
+    pub(super) fn clear_scrollback_for_kind(&mut self, kind: FrontmostKind) {
+        let Some(pane_id) = self.active_pane_id_for_kind(kind) else {
+            // When: active_pane_id_for_kind is None, no pane has history to drop.
+            return;
+        };
+        let Some(pane) = self.registry.pane_mut(pane_id) else {
+            // When: pane_id closed, its history went with it.
+            return;
+        };
+        let parser = pane.parser.clone();
+        let mut parser = crate::app::frame_counters::lock_parser(&parser);
+        parser.grid_mut().clear_scrollback();
+        pane.reconcile_viewport(parser.grid());
+        drop(parser);
+        pane.display_changed();
+        pane.adopt_display_view();
+        self.redraw_window_of_pane(pane_id);
+    }
+
     pub(super) fn scroll_to_prompt(&mut self, forward: bool) {
         let updated = {
             let Some(main) = self.main_mut() else {

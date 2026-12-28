@@ -440,7 +440,7 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.
     ("app/memory_report_window.rs", 2),
-    ("app/misc.rs", 5),
+    ("app/misc.rs", 6),
     ("app/overlays.rs", 2),
     // The local status line a held pane or a failed command launch writes into its own grid.
     ("app/pane_exit.rs", 1),

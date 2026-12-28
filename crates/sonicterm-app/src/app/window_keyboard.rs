@@ -182,7 +182,7 @@ impl App {
                     ) {
                         FieldBinding::Clipboard { chord, action } => Some((chord, action)),
                         FieldBinding::Other { chord, action, primary: true }
-                            if !matches!(action, Action::OpenSearch) =>
+                            if !super::field_input::search_keeps_key(&action) =>
                         {
                             Some((chord, action))
                         }

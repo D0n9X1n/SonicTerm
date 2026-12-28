@@ -211,7 +211,7 @@ pub enum PtyInputSource {
     Paste,
     /// Quoted paths dropped onto a terminal.
     FileDrop,
-    /// Committed input-method text.
+    /// Committed input-method text, or the text of a `send_text` binding.
     Ime,
     /// Terminal mouse-button press or release.
     PointerButton,

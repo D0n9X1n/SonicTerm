@@ -141,7 +141,8 @@ command keeps printing, the same text stays at the top even after history is ful
 and each new line evicts the oldest row. Lowering `terminal.scrollback` on reload
 keeps the pinned text too. If the pinned row itself is dropped, the view moves to
 the oldest row still retained; when no history remains, as after `CSI 3 J` erases
-it (many `clear` commands send it), the view follows live output again.
+it (many `clear` commands send it) or you run **Clear Scrollback** (`Cmd+K` on macOS,
+`Ctrl+Shift+K` elsewhere), the view follows live output again.
 
 A full-screen program on the alternate screen shows its own screen. When it exits,
 the view returns to the pinned row, shifted by any history dropped in the meantime.

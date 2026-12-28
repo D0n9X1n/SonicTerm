@@ -917,6 +917,8 @@ pub(crate) fn report_route(action: &Action) -> ReportRoute {
         | Action::ShowAgents
         | Action::SaveCurrentSettings => ReportRoute::Redirect,
         Action::PasteFromClipboard
+        | Action::SendText(_)
+        | Action::ClearScrollback
         | Action::EnterQuickSelect
         | Action::SplitRight
         | Action::SplitDown

@@ -96,6 +96,12 @@ pub(super) fn first_field_binding(
     FieldBinding::Unbound
 }
 
+/// Whether an open search handles a key itself instead of running the `action` bound to it: the
+/// search is open already, and text the key would send belongs to the pane, not the field.
+pub(super) fn search_keeps_key(action: &Action) -> bool {
+    matches!(action, Action::OpenSearch | Action::SendText(_))
+}
+
 impl App {
     /// Consume configured copy or paste for `window_id`'s editable field before READONLY or terminal routing.
     ///

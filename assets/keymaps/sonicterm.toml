@@ -223,6 +223,11 @@ action = { scroll = "to_top" }
 keys = "super+end"
 action = { scroll = "to_bottom" }
 
+# Drop the scrollback and keep the screen.
+[[binding]]
+keys = "super+k"
+action = "clear_scrollback"
+
 # --- Reload config ---
 [[binding]]
 keys = "super+shift+r"

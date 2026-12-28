@@ -572,3 +572,52 @@ fn opening_a_user_file_starts_no_command_interpreter() {
     }
     assert!(source.contains("crate::url_open::open_path(path)"));
 }
+
+/// `clear_scrollback` and `send_text` parse from a keymap; TOML's own escapes spell control bytes,
+/// and text that is not a string is not an action.
+#[test]
+fn clear_scrollback_and_send_text_parse_with_toml_escapes() {
+    let source = "[meta]\nname = \"test\"\nversion = \"1\"\n\n[[binding]]\nkeys = \"f8\"\naction = \"clear_scrollback\"\n\n[[binding]]\nkeys = \"shift+enter\"\naction = { send_text = \"a\\n\\u001b[Z\" }\n\n[[binding]]\nkeys = \"f9\"\naction = { send_text = 3 }\n";
+    let keymap = Keymap::parse_resilient(source, "test").expect("the document parses");
+    assert_eq!(keymap.lookup("f8"), Some(&Action::ClearScrollback));
+    assert_eq!(
+        keymap.lookup("shift+enter"),
+        Some(&Action::SendText(sonicterm_types::TypedText("a\n\u{1b}[Z".into())))
+    );
+    assert_eq!(keymap.lookup("f9"), None);
+}
+
+/// Each platform's bundled keymap binds one free chord to `clear_scrollback`, and binds no chord
+/// twice, so the new default takes no key another binding uses.
+#[test]
+fn bundled_keymaps_bind_clear_scrollback_to_a_free_chord() {
+    for (text, chord) in [
+        (include_str!("../../../assets/keymaps/sonicterm.toml"), "super+k"),
+        (include_str!("../../../assets/keymaps/sonicterm-macos.toml"), "super+k"),
+        (include_str!("../../../assets/keymaps/sonicterm-windows.toml"), "ctrl+shift+k"),
+        (include_str!("../../../assets/keymaps/sonicterm-linux.toml"), "ctrl+shift+k"),
+    ] {
+        let bundled: Keymap = toml::from_str(text).expect("bundled keymap parses");
+        let mut chords: Vec<_> =
+            bundled.bindings.iter().map(|binding| binding.keys.as_str()).collect();
+        assert_eq!(bundled.lookup(chord), Some(&Action::ClearScrollback), "{}", bundled.meta.name);
+        let count = chords.len();
+        chords.sort_unstable();
+        chords.dedup();
+        assert_eq!(chords.len(), count, "{} binds a chord twice", bundled.meta.name);
+    }
+}
+
+/// Every way a keymap loads stores its chords in lower case, so a key press compares them as they
+/// are, and a chord written in capitals still matches.
+#[test]
+fn loading_a_keymap_lowercases_its_chords_once() {
+    let source = "[meta]\nname = \"test\"\nversion = \"1\"\n\n[[binding]]\nkeys = \"Super+Shift+T\"\naction = \"new_tab\"\n";
+    for keymap in [
+        Keymap::parse_resilient(source, "test").expect("resilient parse"),
+        toml::from_str(source).expect("direct parse"),
+    ] {
+        assert_eq!(keymap.bindings[0].keys, "super+shift+t");
+        assert_eq!(keymap.lookup("SUPER+shift+t"), Some(&Action::NewTab));
+    }
+}

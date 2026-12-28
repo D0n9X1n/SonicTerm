@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 // crate can match on an Action without pulling in toml/notify/etc. Re-exported
 // for source compatibility: every existing
 // `use sonicterm_cfg::keymap::{Action, Direction, ScrollAction}` keeps compiling.
-pub use sonicterm_types::{Action, BroadcastScope, Direction, ScrollAction};
+pub use sonicterm_types::{Action, BroadcastScope, Direction, ScrollAction, TypedText};
 
 /// Platform-specific bundled default keymap name used to seed the editable
 /// user keymap file.
@@ -107,10 +107,18 @@ impl<'de> Deserialize<'de> for ActionWrapper {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ActionWrapper(pub Action);
 
+/// Read a chord in lower case, so each key press compares it as it is.
+fn lowercase_keys<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let mut keys = String::deserialize(deserializer)?;
+    keys.make_ascii_lowercase();
+    Ok(keys)
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 /// A single key binding: keystroke string → action.
 pub struct Binding {
-    /// Keystroke specification, e.g. `"super+t"`.
+    /// Keystroke specification in lower case, e.g. `"super+t"`; loading lowercases it once.
+    #[serde(deserialize_with = "lowercase_keys")]
     pub keys: String,
     /// Action to dispatch when the keystroke fires.
     pub action: ActionWrapper,
@@ -143,6 +151,7 @@ struct RawKeymap {
 /// One binding with its action left unresolved. See [`RawKeymap`].
 #[derive(Debug, Clone, Deserialize)]
 struct RawBinding {
+    #[serde(deserialize_with = "lowercase_keys")]
     keys: String,
     action: toml::Value,
 }
@@ -321,14 +330,12 @@ impl Keymap {
         }
     }
 
-    /// Look up the first action bound to `keys` (case-insensitive). Returns
-    /// `None` if no binding matches.
+    /// Look up the first action bound to `keys`, in any letter case. The bindings are in lower
+    /// case since they loaded, so only `keys` is lowercased here. Returns `None` if no binding
+    /// matches.
     pub fn lookup(&self, keys: &str) -> Option<&Action> {
         let needle = keys.to_ascii_lowercase();
-        self.bindings
-            .iter()
-            .find(|binding| binding.keys.to_ascii_lowercase() == needle)
-            .map(|binding| &binding.action.0)
+        self.bindings.iter().find(|binding| binding.keys == needle).map(|binding| &binding.action.0)
     }
 }
 

@@ -60,12 +60,16 @@ macOS 的应用修饰键是 `Cmd`。Windows 和 Linux 使用 `Alt`，这样大�
 | 滚动一行 | `Cmd+Up`、`Cmd+Down` | `Alt+Up`、`Alt+Down` | `Alt+Up`、`Alt+Down` |
 | 滚动一页 | `Cmd+PageUp`、`Cmd+PageDown` | `Alt+PageUp`、`Alt+PageDown` | `Alt+PageUp`、`Alt+PageDown` |
 | 滚动到顶部或底部 | `Cmd+Home`、`Cmd+End` | `Alt+Home`、`Alt+End` | `Alt+Home`、`Alt+End` |
+| 清除回滚历史 | `Cmd+K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
 | 重载配置 | `Cmd+R`、`Cmd+Shift+R` | `Alt+R`、`Alt+Shift+R` | `Alt+R`、`Alt+Shift+R` |
 | 用键盘退出 | 5 秒内按两次 `Cmd+Q` | — | — |
 
 macOS 中，第一次按 `Cmd+Q` 会显示 **Press ⌘Q one more time to quit**。
 按键自动重复不会确认退出。提示会在 5 秒后失效。原生菜单中的
 **Quit SonicTerm** 会立即退出。
+
+已有的 keymap 文件保留它自己的绑定，因此清除回滚历史等新的默认快捷键，只有在你添加绑定后才会生效。
+命令面板始终列出该操作。
 
 Windows 特意不绑定 `Alt+V`；该组合键会继续发送给 PTY。请使用
 `Ctrl+Shift+V` 粘贴。Linux 同时绑定 `Alt+V` 和 `Ctrl+Shift+V`。
@@ -223,8 +227,13 @@ super+ctrl+alt+shift+key
 | 窗口与应用 | `new_window`、`rename_window`、`move_tab_to_new_window`、`toggle_fullscreen`、`quit_app` |
 | 文件与维护 | `edit_config_file`、`open_keymap_file`、`reload_config`、`check_for_updates` |
 | Shell 导航 | `scroll_to_prev_prompt`、`scroll_to_next_prompt` |
+| 回滚历史 | `clear_scrollback` |
 | 诊断 | `show_memory_usage`、`copy_memory_report`、`show_about` |
 | Agent | `show_agents` |
+
+`clear_scrollback`（命令面板：“清除回滚历史”）丢弃活动窗格的历史并保留其屏幕，与程序发送
+`CSI 3 J` 相同。回看中的视图会回到实时输出。备用屏幕不保留历史，在那里它不起作用；在
+READONLY 下也不起作用。
 
 `focus_status_line`（命令面板：“聚焦状态栏”）默认未绑定，并在 READONLY 下允许，因为它只
 移动焦点。它聚焦窗口状态栏中第一个可点击的段，没有可点击的段时聚焦第一个段；状态栏关闭或
@@ -270,6 +279,10 @@ action = { toggle_broadcast = { scope = "tab" } }
 [[binding]]
 keys = "super+shift+1"
 action = { apply_theme = "nord" }
+
+[[binding]]
+keys = "shift+enter"
+action = { send_text = "\n" }
 ```
 
 `activate_tab` 从 `0` 开始。方向值是 `left`、`right`、`up`、`down`。
@@ -277,6 +290,12 @@ action = { apply_theme = "nord" }
 5% step 的次数；`0` 不执行调整。滚动值是 `line_up`、
 `line_down`、`page_up`、`page_down`、`to_top`、`to_bottom`。广播范围是
 `tab` 和 `all_tabs`。
+
+`send_text` 把文字输入活动窗格，与你键入相同；该窗格是广播源时，也输入各广播接收窗格。控制字符
+使用 TOML 基本字符串的转义：`\n`、`\r`（Enter 发送的字节）、`\t` 和 `\u001b`（Escape）。
+READONLY 下不发送任何内容。搜索打开时，该按键保持它在搜索中的含义，因此没有内容到达窗格。文字从不
+写入日志，也不显示：命令面板把每段绑定的文字列为“发送文字”，旁边是它的按键。keymap 文件按原样
+保存这段文字，因此不要把密码放在那里。
 
 字号 action 每次调整 `1` point，并把当前字号限制在 `8..=48`。字重 action
 每次调整 `0.25`，范围是 `0.5..=5.0`。Reset 会回到最近加载或保存的配置值。

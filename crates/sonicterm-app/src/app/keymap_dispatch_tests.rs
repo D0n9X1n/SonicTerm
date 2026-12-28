@@ -786,6 +786,99 @@ fn real_pty_search_paste_unicode_and_unavailable_targets() {
     }
 }
 
+/// `send_text` takes the route of typed text: the source window's pane and its broadcast
+/// receivers get it, an open search field takes it instead, and READONLY sends nothing, whether
+/// the action comes from a key or a menu.
+#[cfg(any(windows, unix))]
+#[test]
+fn real_pty_send_text_follows_typed_text_and_readonly_refuses_it() {
+    if isolated() {
+        return;
+    }
+    let action = Action::SendText(sonicterm_types::TypedText("ls\r".into()));
+    for source_index in 0..2 {
+        let (mut app, windows) = input_test_windows();
+        app.__test_enable_pty_write_log();
+        let (source_window, source) = windows[source_index];
+        app.registry.frontmost_window = Some(source_window);
+        app.wait_for_input_queues();
+        assert!(app.run_action_for_window(&action, source_window));
+        assert!(app.run_action(&action));
+        let typed = (source, b"ls\r".to_vec());
+        assert_eq!(app.__test_drain_pty_writes(), [typed.clone(), typed.clone()]);
+
+        app.interaction.broadcast =
+            BroadcastState::On { scope: BroadcastScope::AllTabs, source_pane: source };
+        app.wait_for_input_queues();
+        assert!(app.run_action_for_window(&action, source_window));
+        let mut reached: Vec<_> = app.__test_drain_pty_writes();
+        assert_eq!(reached.remove(0), typed, "the source comes first");
+        let peers: std::collections::BTreeSet<_> =
+            windows.iter().map(|(_, pane)| *pane).filter(|pane| *pane != source).collect();
+        assert_eq!(
+            reached.iter().map(|(pane, _)| *pane).collect::<Vec<_>>(),
+            Vec::from_iter(peers)
+        );
+
+        app.registry.windows.get_mut(&source_window).unwrap().tab_states[0].search =
+            Some(SearchState::new());
+        assert!(app.run_action_for_window(&action, source_window));
+        let tab = &app.registry.windows[&source_window].tab_states[0];
+        assert_eq!(tab.search.as_ref().unwrap().query, "ls", "the field owns typed text");
+        assert_eq!(app.__test_drain_pty_writes(), []);
+
+        app.registry.windows.get_mut(&source_window).unwrap().tab_states[0].search = None;
+        app.registry.windows.get_mut(&source_window).unwrap().copy_mode =
+            Some(CopyModeState::read_only_at((0, 0)));
+        assert!(app.run_action_for_window(&action, source_window));
+        assert!(app.run_action(&action));
+        assert_eq!(app.__test_drain_pty_writes(), [], "READONLY sends nothing");
+    }
+}
+
+/// `clear_scrollback` drops the source pane's history and keeps its screen; a view scrolled into
+/// that history returns to the live rows. The alternate screen has no history, so nothing changes.
+#[test]
+fn clear_scrollback_empties_history_and_keeps_the_screen() {
+    let screen = |grid: &Grid| -> Vec<String> {
+        grid.rows_iter().map(|row| row.iter().map(|cell| cell.ch).collect()).collect()
+    };
+    let mut app = App::new(Default::default(), Default::default(), Default::default());
+    app.__test_seed_tab("main");
+    let child = app.__test_seed_child_window(&["child"]);
+    let main = app.registry.main_window_id.unwrap();
+    for window_id in [main, child] {
+        let pane_id = app.registry.windows[&window_id].tab_states[0].active_pane;
+        let pane = app.registry.pane_mut(pane_id).unwrap();
+        let (rows, baseline) = {
+            let mut parser = pane.parser.lock();
+            for line in 0..200 {
+                let _ = parser.advance(format!("line {line}\r\n").as_bytes());
+            }
+            assert!(parser.grid().scrollback_len() > 10);
+            let baseline = crate::app::viewport_anchor::ViewportBaseline::of(parser.grid());
+            (screen(parser.grid()), baseline)
+        };
+        pane.set_viewport_top_at(baseline, Some(3));
+        assert!(app.run_action_for_window(&Action::ClearScrollback, window_id));
+        let pane = app.registry.pane(pane_id).unwrap();
+        assert!(pane.follows_tail(), "the view follows live rows again");
+        let mut parser = pane.parser.lock();
+        assert_eq!(parser.grid().scrollback_len(), 0);
+        assert_eq!(screen(parser.grid()), rows);
+
+        for line in 0..200 {
+            let _ = parser.advance(format!("line {line}\r\n").as_bytes());
+        }
+        let _ = parser.advance(b"\x1b[?1049h");
+        drop(parser);
+        assert!(app.run_action_for_window(&Action::ClearScrollback, window_id));
+        let mut parser = app.registry.pane(pane_id).unwrap().parser.lock();
+        let _ = parser.advance(b"\x1b[?1049l");
+        assert!(parser.grid().scrollback_len() > 10, "the alternate screen clears nothing");
+    }
+}
+
 /// A queued action for a closed window is refused and is not authority to change whichever window
 /// now has focus.
 #[test]

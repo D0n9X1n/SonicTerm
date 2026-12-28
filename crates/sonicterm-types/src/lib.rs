@@ -27,7 +27,7 @@ pub mod shell_quote;
 pub mod terminal_report;
 pub mod window_key;
 
-pub use action::{Action, BroadcastScope, Direction, ScrollAction};
+pub use action::{Action, BroadcastScope, Direction, ScrollAction, TypedText};
 pub use captured_frame::CapturedFrame;
 pub use cell::{Cell, CellFlags, Color, FatAttributes, UnderlineStyle};
 pub use cluster_text::ClusterText;
