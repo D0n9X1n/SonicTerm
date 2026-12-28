@@ -1,6 +1,6 @@
-//! Pins `Parser::resize_terminal`: when the window loses rows under a live prompt on the primary
-//! screen, rows above the cursor scroll into history so the cursor's row keeps its cells and
-//! column and stays visible; nothing is blanked; and every other resize clips as `resize` does.
+//! Pins `Parser::resize`: when the window loses rows, rows above the cursor scroll into history so
+//! the newest output and the cursor's row stay visible, with or without a shell's prompt marks;
+//! nothing is blanked; and the alternate screen is cut at the bottom.
 
 use super::*;
 
@@ -38,27 +38,25 @@ fn cursor(parser: &Parser) -> (u16, u16) {
 }
 
 #[test]
-fn cursor_mid_multiline_input_keeps_cursor_row_truncates_rows_below() {
-    // The cursor on the second of four input rows: rows above it scroll into history so it sits
-    // on the new bottom row with its cells and column; input rows below it are cut, as today.
+fn cursor_mid_multiline_input_keeps_the_input_below_it() {
+    // The cursor on the second of four input rows: just enough rows above it scroll into history
+    // that the input rows below it stay too.
     let mut parser = prompt_with_input("");
     parser.advance(b"\x1b[7;4H");
     assert_eq!(cursor(&parser), (6, 3));
-    let outcome = parser.resize_terminal(20, 5);
-    assert_eq!(outcome.scrolled_rows, 2);
-    assert_eq!(cursor(&parser), (4, 3));
-    assert_eq!(crate::vt::vt_test_support::row_text(&parser, 4).trim_end(), "ln1");
-    let rows = all_rows(&parser);
-    assert_eq!(&rows[..7], &["o0", "o1", "o2", "o3", "o4", "$ ln0", "ln1"]);
-    assert!(!rows.iter().any(|row| row == "ln2" || row == "ln3"), "rows below are cut");
+    parser.resize(20, 5);
+    assert_eq!(parser.grid().scrollback_len(), 4);
+    assert_eq!(cursor(&parser), (2, 3));
+    assert_eq!(crate::vt::vt_test_support::row_text(&parser, 2).trim_end(), "ln1");
+    assert_eq!(all_rows(&parser), ["o0", "o1", "o2", "o3", "o4", "$ ln0", "ln1", "ln2", "ln3"]);
 }
 
 #[test]
 fn height_smaller_than_prompt_keeps_cursor_row() {
     // A one-row window still shows the cursor's row; the prompt's start goes to history.
     let mut parser = prompt_with_input("redraw=last");
-    let outcome = parser.resize_terminal(20, 1);
-    assert_eq!(outcome.scrolled_rows, 8);
+    parser.resize(20, 1);
+    assert_eq!(parser.grid().scrollback_len(), 8);
     assert_eq!(cursor(&parser), (0, 3));
     assert_eq!(crate::vt::vt_test_support::row_text(&parser, 0).trim_end(), "ln3");
     assert_eq!(parser.grid().prompts().last().and_then(|region| region.start_row), Some(5));
@@ -67,11 +65,11 @@ fn height_smaller_than_prompt_keeps_cursor_row() {
 #[test]
 fn no_cell_ever_blanked() {
     // Every row up to the cursor survives in order, in history or on screen, for each redraw
-    // value that acts; nothing is erased to make room.
-    for options in ["", "redraw=1", "redraw=last"] {
+    // value; nothing is erased to make room.
+    for options in ["", "redraw=0", "redraw=1", "redraw=last"] {
         let mut parser = prompt_with_input(options);
         let before = all_rows(&parser);
-        parser.resize_terminal(20, 3);
+        parser.resize(20, 3);
         assert_eq!(all_rows(&parser), before[..9].to_vec(), "{options:?}");
     }
 }
@@ -83,8 +81,8 @@ fn rows_above_go_to_scrollback_in_order() {
     let output: String = (0..12).map(|line| format!("o{line}\r\n")).collect();
     parser.advance(format!("{output}{}$ ", mark("A")).as_bytes());
     assert_eq!((parser.grid().scrollback_len(), cursor(&parser)), (3, (9, 2)));
-    let outcome = parser.resize_terminal(20, 4);
-    assert_eq!(outcome.scrolled_rows, 6);
+    parser.resize(20, 4);
+    assert_eq!(parser.grid().scrollback_len(), 9);
     let expected: Vec<String> =
         (0..12).map(|line| format!("o{line}")).chain(["$".to_owned()]).collect();
     assert_eq!(all_rows(&parser), expected);
@@ -99,8 +97,7 @@ fn no_scrollback_rows_above_discarded_cursor_row_kept() {
     parser.grid_mut().set_scrollback_limit(0);
     parser.advance(format!("o0\r\no1\r\no2\r\no3\r\no4\r\no5\r\n{}$ ab", mark("A")).as_bytes());
     assert_eq!(cursor(&parser), (6, 4));
-    let outcome = parser.resize_terminal(20, 3);
-    assert_eq!(outcome.scrolled_rows, 4);
+    parser.resize(20, 3);
     assert_eq!(parser.grid().scrollback_len(), 0);
     assert_eq!(all_rows(&parser), ["o4", "o5", "$ ab"]);
     assert_eq!(cursor(&parser), (2, 4));
@@ -108,39 +105,56 @@ fn no_scrollback_rows_above_discarded_cursor_row_kept() {
 }
 
 #[test]
-fn no_action_for_output_alt_redraw0_noop_or_clamped_resize() {
-    // Output mode, `redraw=0`, a no-op or growing resize, the alternate screen, and a request the
-    // bounds clamp to the current height all clip exactly as `resize` does: nothing scrolls.
+fn output_and_shells_without_marks_keep_their_newest_rows() {
+    // A running command and a shell that sends no marks lose nothing either.
     let mut output = prompt_with_input("");
     output.advance(mark("C").as_bytes());
-    let cases = [
-        ("output", output, 5),
-        ("redraw=0", prompt_with_input("redraw=0"), 5),
-        ("no-op", prompt_with_input(""), 10),
-        ("growing", prompt_with_input(""), 12),
-    ];
-    for (label, mut parser, rows) in cases {
-        let outcome = parser.resize_terminal(20, rows);
-        assert_eq!(outcome.scrolled_rows, 0, "{label}");
-        assert_eq!(parser.grid().scrollback_len(), 0, "{label}");
+    let mut unmarked = Parser::new(Grid::new(20, 10));
+    unmarked.advance(b"o0\r\no1\r\no2\r\no3\r\no4\r\n$ ln0\r\nln1\r\nln2\r\nln3");
+    for (label, mut parser) in [("output", output), ("no marks", unmarked)] {
+        parser.resize(20, 5);
+        let rows = all_rows(&parser);
+        assert_eq!(rows[..4], ["o0", "o1", "o2", "o3"], "{label}");
+        assert_eq!(rows[4..], ["o4", "$ ln0", "ln1", "ln2", "ln3"], "{label}");
+        assert_eq!(cursor(&parser), (4, 3), "{label}");
     }
-    let mut alt = Parser::new(Grid::new(20, 10));
-    alt.advance(format!("\x1b[?1049h\x1b[9;1H{}$ ", mark("A")).as_bytes());
-    assert_eq!(alt.resize_terminal(20, 5).scrolled_rows, 0, "alternate screen");
-    assert_eq!(cursor(&alt), (4, 2));
-    let mut one_row = Parser::new(Grid::new(20, 1));
-    one_row.advance(format!("{}$ ", mark("A")).as_bytes());
-    assert_eq!(one_row.resize_terminal(20, 0).scrolled_rows, 0, "a request clamped to 1 row");
-    assert_eq!(cursor(&one_row), (0, 2));
 }
 
 #[test]
-fn general_grid_resize_unchanged() {
-    // `Parser::resize` keeps today's clip-and-clamp under a live prompt: the bottom rows are cut
-    // and the cursor clamps onto old output.
-    let mut parser = prompt_with_input("");
-    parser.resize(20, 5);
-    assert_eq!(parser.grid().scrollback_len(), 0);
-    assert_eq!(cursor(&parser), (4, 3));
-    assert_eq!(crate::vt::vt_test_support::row_text(&parser, 4).trim_end(), "o4");
+fn a_resize_that_cuts_no_text_moves_nothing() {
+    // An unchanged or higher screen, a request the bounds raise to the current height, and the
+    // alternate screen, whose program draws again, scroll nothing.
+    for rows in [10, 12] {
+        let mut parser = prompt_with_input("");
+        parser.resize(20, rows);
+        assert_eq!(parser.grid().scrollback_len(), 0, "{rows}");
+    }
+    let mut alt = Parser::new(Grid::new(20, 10));
+    alt.advance(format!("\x1b[?1049h\x1b[9;1H{}$ ", mark("A")).as_bytes());
+    alt.resize(20, 5);
+    assert_eq!((alt.grid().scrollback_len(), cursor(&alt)), (0, (4, 2)));
+    let mut one_row = Parser::new(Grid::new(20, 1));
+    one_row.advance(format!("{}$ ", mark("A")).as_bytes());
+    one_row.resize(20, 0);
+    assert_eq!((one_row.grid().scrollback_len(), cursor(&one_row)), (0, (0, 2)));
+}
+
+#[test]
+fn a_saved_cursor_moves_with_its_row() {
+    // DECSC on the primary screen and the save `?1049h` makes name a row of text. When rows scroll
+    // into history, the restore still finds that row; a row that left the screen gives the top one.
+    let mut parser = Parser::new(Grid::new(20, 6));
+    parser.advance(b"o0\r\no1\r\no2\r\no3\r\no4\r\n$ \x1b[?1049hfull screen");
+    parser.resize(20, 3);
+    parser.advance(b"\x1b[?1049l");
+    assert_eq!(cursor(&parser), (2, 2));
+    parser.advance(b"\x1b[2;2H\x1b7\x1b[3;3H");
+    parser.resize(20, 2);
+    parser.advance(b"\x1b8");
+    assert_eq!(crate::vt::vt_test_support::row_text(&parser, 0).trim_end(), "o4");
+    assert_eq!(cursor(&parser), (0, 1));
+    parser.advance(b"\x1b[2;1H");
+    parser.resize(20, 1);
+    parser.advance(b"\x1b8");
+    assert_eq!(cursor(&parser), (0, 1));
 }

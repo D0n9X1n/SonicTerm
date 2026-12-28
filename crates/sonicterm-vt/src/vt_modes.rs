@@ -312,6 +312,15 @@ impl Performer {
         }
     }
 
+    /// Keep the primary screen's saved cursor on its row after `rows` rows scrolled away above it; one
+    /// whose row left the screen goes to the top.
+    pub(super) fn move_saved_cursor_up(&mut self, rows: u64) {
+        if let Some(saved) = &mut self.saved_cursors[0] {
+            let row = u64::from(saved.position.row).saturating_sub(rows);
+            saved.position.row = u16::try_from(row).unwrap_or(u16::MAX);
+        }
+    }
+
     /// Set or reset DECSET ?5522, counting a set-to-reset transition so the host's snapshot moves.
     pub(super) fn set_paste_events(&mut self, set: bool) {
         if self.paste_events && !set {

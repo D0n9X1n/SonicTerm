@@ -189,8 +189,8 @@ requested columns and rows, and the error, and further failures stay silent
 until a resize succeeds and clears the latch. Warning suppression never
 suppresses a resize attempt: an invalid size and a successful duplicate are the
 only requests that do not reach the native call, and the IO boundary decides
-both, not the warning latch. A prompt row kept by `Parser::resize_terminal` (below)
-stays kept when the native call then fails; nothing is undone.
+both, not the warning latch. Rows that `Parser::resize` (below) moved into history
+stay there when the native call then fails; nothing is undone.
 
 If `[terminal].shell` is absent:
 
@@ -1066,20 +1066,17 @@ still adds history, while proper subregions and the alternate screen do not.
 A change of height alone keeps every automatic-wrap mark and does not resize the
 history rows, which are visited only when the memory budget calls for compaction; a change of width clears the marks, because rows are not reflowed.
 
-Window and pane size changes go through `Parser::resize_terminal`. It differs from
-`Parser::resize` only when the bounded row count shrinks under a live prompt on the
-primary screen: the semantic mode is a prompt or input with an anchor (OSC 133, above),
-`redraw` is not `0`, and the cursor would fall at or past the new height. The rows above
-the cursor then scroll through the ordinary scroll path, into history, or discarded when
-scrollback is off, so the cursor's row keeps its cells and column on the new bottom row.
-Prompt regions and the semantic anchor move up with their rows on either path, so
-`run_command` reads the prompt's `B` where its row now is.
-Only that row is promised: input rows below the cursor are cut as before, and the shell
-redraws its own buffer on SIGWINCH. Nothing is blanked, so a shell that does not redraw
-loses nothing `resize` would keep. `redraw=1` and `redraw=last` act alike, since
-SonicTerm never reflows; `redraw=0` keeps the plain clip, as kitty does. Windows keeps the
-plain clip until a ConPTY check shows its repaint after a resize does not duplicate the
-scrolled rows.
+A lower screen keeps the newest output. The cut first takes the blank rows below the last
+row with text. If that is not enough, rows from the top scroll through the ordinary scroll
+path, into history, or are discarded when scrollback is off, until the text fits or the
+cursor's row is the top one. Only then are rows below it cut. The shell's prompt marks play no
+part in this. Prompt regions, the semantic anchor and the primary screen's saved cursor
+(DECSC and `?1049`) move up with their rows, so `run_command` reads the prompt's `B` where
+its row now is. The primary screen saved below a full-screen program is treated the same way.
+The alternate screen is cut at the bottom, because its program draws it again.
+
+Every system uses this rule. On Windows the bundled pseudoconsole keeps its own copy of the
+screen, moves that copy's rows by the same rule and sends nothing for them, so no row appears twice.
 
 OSC handling has a bounded shell-integration scope, not full WezTerm parity.
 OSC 0/1/2/7/8 use a raw collector capped at 16 KiB for the whole payload, avoiding
@@ -1224,7 +1221,7 @@ URI to 8 KiB and client id to 1 KiB.
     changes nothing, not even the cursor.
   - Options are read from their first occurrence; a malformed value is unset. `k` takes `i`,
     `r`, `c` or `s`; `redraw` takes `0`, `1` or `last`; `click_events` `1` or `2`; `cl`
-    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` decides the resize below; the
+    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` is stored and changes no resize; the
     click options drive prompt click-to-move ([Usage](Usage)). `aid` and
     `err` are ignored, and WezTerm's `D;<code>;aid=…` keeps its positional exit code.
   - Command text is taken only from an authenticated `C`. `cmdline=` (bash `printf %q`
@@ -1250,7 +1247,7 @@ URI to 8 KiB and client id to 1 KiB.
     | `I` input to end of line | yes | no | yes | yes |
     | options when absent on `A` | kept | reset | not read | reset |
     | `click_events`, `cl`, `special_key` | read | read | `cl` parsed | read; see below |
-    | `redraw` on a rows shrink | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | keeps the cursor row, blanks nothing; `0` turns it off; not on Windows |
+    | `redraw` on a rows shrink | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | no: every value keeps the newest rows and blanks nothing |
     | `C` `cmdline`, `cmdline_url` | parsed | shown | no | authenticated `C` only, shown when opted in |
     | `9;12` | as `A` | no | no | as `A` without options, no region |
   - Prompt click-to-move, set by `[terminal] click_to_move` ([Configuration](Configuration)):

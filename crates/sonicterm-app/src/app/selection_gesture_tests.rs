@@ -595,7 +595,8 @@ fn resize_before_the_first_move_cancels_even_when_the_pressed_address_resolves()
                 pane,
                 20,
                 5,
-                "row 0\r\nrow 1\r\nrow 2\r\nrow 3\r\nrow 4",
+                // The cursor is at the top, so a lower screen cuts the rows below it.
+                "row 0\r\nrow 1\r\nrow 2\r\nrow 3\r\nrow 4\x1b[H",
             );
             let identity = |grid: &Grid| (grid.scrollback_evicted(), grid.screen_epoch());
             let before = identity(parser.lock().grid());
@@ -610,7 +611,7 @@ fn resize_before_the_first_move_cancels_even_when_the_pressed_address_resolves()
                     parser.resize(20, 5);
                 } else {
                     // When: `grow_back` is false, output scrolls fresh rows under the address.
-                    parser.advance(b"\r\nfresh 5\r\nfresh 6");
+                    parser.advance(b"\x1b[3;1H\r\nfresh 5\r\nfresh 6");
                 }
                 assert!(parser.grid().row_at_abs(4).is_some(), "the address resolves again");
                 assert_eq!(identity(parser.grid()), before, "history and screen are unchanged");

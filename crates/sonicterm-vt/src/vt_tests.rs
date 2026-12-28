@@ -81,12 +81,13 @@ fn parser_resize_keeps_primary_history_and_alternate_scroll_semantics() {
     parser.advance(b"\x1b[4;1Halt\r\n");
     assert_eq!(row_text(&parser, 2).trim_end(), "alt");
     assert_eq!(parser.grid().scrollback_len(), 0);
+    // The lower screen gave two primary rows to history, and the line feed one more.
     parser.advance(b"\x1b[?1049l\x1b[4;1Hprimary\r\n");
-    assert_eq!(parser.grid().scrollback_len(), 2);
+    assert_eq!(parser.grid().scrollback_len(), 4);
     parser.advance(b"\x1b[r");
     parser.resize(12, 3);
     parser.advance(b"\x1b[3;1H123456789012Z");
-    assert_eq!(parser.grid().scrollback_len(), 3);
+    assert_eq!(parser.grid().scrollback_len(), 5);
     assert_eq!(row_text(&parser, 1), "123456789012");
     assert!(row_text(&parser, 2).starts_with('Z'));
 }

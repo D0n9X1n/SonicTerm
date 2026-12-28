@@ -260,17 +260,18 @@ fn parsed_sized(cols: u16, rows: u16, scrollback: usize, bytes: &[u8]) -> Parser
 fn a_no_history_prompt_shrink_keeps_the_draft_refused() {
     let mut parser = parsed_sized(40, 4, 0, b"o0\r\no1\r\n\x1b]133;A\x07$ \x1b]133;B\x07ls\r\n");
     assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::DraftPresent));
-    assert_eq!(parser.resize_terminal(40, 3).scrolled_rows, 1);
+    parser.resize(40, 3);
+    assert_eq!(parser.grid().lines_scrolled(), 1);
     assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::DraftPresent));
 }
 
-/// Readiness fails closed when the marks can no longer locate the input: a plain clip (Windows'
-/// resize) cut B's row or a narrower grid cut B's column, so no cell is left to read as blank.
+/// Readiness fails closed when the marks can no longer locate the input: a lower screen cut B's row
+/// below a cursor at the top, or a narrower grid cut B's column, so no cell is left to read as blank.
 /// A newest prompt whose A row was discarded refuses rather than handing readiness to an older
 /// prompt below it (a cleared screen), whose rows would then be read in its place.
 #[test]
 fn readiness_fails_closed_when_the_marks_no_longer_locate_the_input() {
-    let mut cut_row = parsed(b"\r\n\r\n\r\n\r\n\r\n\x1b]133;A\x07$ \x1b]133;B\x07ls");
+    let mut cut_row = parsed(b"\x1b[6;1H\x1b]133;A\x07$ \x1b]133;B\x07ls\x1b[H");
     cut_row.resize(40, 3);
     assert_eq!(check_prompt(cut_row.grid(), None), Err(Refusal::NoShellIntegration));
     let mut cut_col = parsed(b"\x1b]133;A\x07prompt> \x1b]133;B\x07ls");
@@ -321,7 +322,8 @@ fn readiness_clip_loses_trailing_draft_below_retained_b() {
     let mut parser =
         parsed_sized(20, 5, 0, b"\x1b]133;A\x07$ \x1b]133;B\x07\x1b[5;1Hdraft\x1b[1;3H");
     assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::DraftPresent));
-    assert_eq!(parser.resize_terminal(20, 3).scrolled_rows, 0);
+    parser.resize(20, 3);
+    assert_eq!(parser.grid().lines_scrolled(), 0);
     assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::NoShellIntegration));
     parser.advance(b"\x1b]133;B\x07");
     assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::NoShellIntegration));
@@ -330,12 +332,23 @@ fn readiness_clip_loses_trailing_draft_below_retained_b() {
     assert!(check_prompt(parser.grid(), None).is_ok());
 }
 
+/// A lower screen keeps the prompt's row, so the prompt stays ready at its new position.
+#[test]
+fn a_lower_screen_keeps_the_prompt_ready() {
+    let mut parser = parsed_sized(20, 5, 0, b"\x1b[4;1H\x1b]133;A\x07$ \x1b]133;B\x07");
+    let ready = check_prompt(parser.grid(), None);
+    parser.resize(20, 2);
+    assert_eq!(parser.grid().newest_prompt().unwrap().input_start, Some((1, 2)));
+    assert_eq!(check_prompt(parser.grid(), None), ready);
+}
+
 /// Padding on growth is not fresh prompt evidence, even if B's former row or column exists again.
 #[test]
 fn readiness_clip_growth_cannot_resurrect_b() {
-    for (cols, rows) in [(20, 2), (1, 5)] {
+    for (cols, rows, back) in [(20, 2, "\x1b[H"), (1, 5, "")] {
         let mut parser = parsed_sized(20, 5, 0, b"\x1b[4;1H\x1b]133;A\x07$ \x1b]133;B\x07");
-        assert!(check_prompt(parser.grid(), None).is_ok());
+        parser.advance(back.as_bytes());
+        assert!(check_prompt(parser.grid(), None).is_ok(), "{cols}x{rows}");
         parser.resize(cols, rows);
         assert_eq!(check_prompt(parser.grid(), None), Err(Refusal::NoShellIntegration));
         parser.resize(20, 5);

@@ -418,7 +418,7 @@ fn widening_during_a_flood_leaves_the_same_history_however_output_is_cut() {
         let mut fed = Fed::new(80, 24, 8_000);
         fed.chunk(b"\x1b[4:2m");
         lines[..3_607].concat().chunks(chunk_bytes).for_each(|chunk| fed.chunk(chunk));
-        fed.parser.resize_terminal(120, 24);
+        fed.parser.resize(120, 24);
         // The rest arrives the same way every time, so only the first cut can make a difference.
         lines[3_607..].concat().chunks(1_024).for_each(|chunk| fed.chunk(chunk));
         while fed.parser.grid_mut().compact_cold_history() {}

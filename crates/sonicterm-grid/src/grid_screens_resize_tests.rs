@@ -6,6 +6,93 @@
 use super::*;
 use crate::hyperlink::{HyperlinkId, HyperlinkRegistry};
 
+/// Print `text`, a line feed at each newline.
+fn print(grid: &mut Grid, text: &str) {
+    for character in text.chars() {
+        if character == '\n' {
+            grid.carriage_return();
+            grid.linefeed();
+        } else {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+    }
+}
+
+/// The text of history, then of the screen, without trailing blanks.
+fn texts(grid: &Grid) -> (Vec<String>, Vec<String>) {
+    let text = |row: &Line| {
+        row.iter().map(|cell| cell.ch).collect::<String>().trim_end_matches([' ', '\0']).to_owned()
+    };
+    (grid.scrollback_iter().map(text).collect(), grid.rows_iter().map(text).collect())
+}
+
+/// A lower screen gives its top rows to history, with no prompt mark needed, so the newest output and
+/// the cursor's row stay on it.
+#[test]
+fn a_lower_screen_keeps_the_newest_output() {
+    let mut grid = Grid::new(8, 6);
+    print(&mut grid, "0\n1\n2\n3\n4\n5\n6\n7");
+    let scrolled = grid.lines_scrolled();
+    grid.resize(8, 3);
+    let (history, screen) = texts(&grid);
+    assert_eq!(history, ["0", "1", "2", "3", "4"]);
+    assert_eq!(screen, ["5", "6", "7"]);
+    assert_eq!(grid.cursor, Pos { row: 2, col: 1 });
+    assert_eq!(grid.lines_scrolled() - scrolled, 3, "images and row tokens move with the rows");
+}
+
+/// Blank rows below the cursor go first: a screen that is lower but still holds the text moves nothing.
+#[test]
+fn blank_rows_below_the_cursor_are_cut_before_anything_scrolls() {
+    let mut grid = Grid::new(8, 6);
+    print(&mut grid, "0\n1\n2");
+    grid.resize(8, 3);
+    assert_eq!(texts(&grid), (vec![], vec!["0".to_owned(), "1".into(), "2".into()]));
+    grid.resize(8, 2);
+    assert_eq!(texts(&grid), (vec!["0".to_owned()], vec!["1".into(), "2".into()]));
+    assert_eq!(grid.cursor, Pos { row: 1, col: 1 });
+}
+
+/// Text below the cursor stays too, until keeping more of it would push the cursor's row off the top.
+#[test]
+fn text_below_the_cursor_is_kept_while_the_cursor_fits() {
+    let mut grid = Grid::new(8, 6);
+    print(&mut grid, "0\n1\n2\n3\n4\n5");
+    grid.goto(2, 0);
+    grid.resize(8, 4);
+    assert_eq!(texts(&grid).1, ["2", "3", "4", "5"]);
+    assert_eq!(grid.cursor, Pos { row: 0, col: 0 });
+    grid.resize(8, 2);
+    assert_eq!(texts(&grid), (vec!["0".to_owned(), "1".into()], vec!["2".into(), "3".into()]));
+    assert_eq!(grid.cursor, Pos { row: 0, col: 0 });
+}
+
+/// The primary screen below a full-screen program keeps its newest rows as well, while the alternate
+/// screen, which the program draws again, is cut at the bottom.
+#[test]
+fn the_saved_primary_keeps_its_newest_output() {
+    let mut grid = Grid::new(8, 5);
+    print(&mut grid, "0\n1\n2\n3\n4");
+    grid.enter_alt_screen();
+    print(&mut grid, "a\nb\nc\nd\ne");
+    grid.resize(8, 2);
+    assert_eq!(texts(&grid), (vec![], vec!["a".to_owned(), "b".into()]));
+    grid.leave_alt_screen();
+    let (history, screen) = texts(&grid);
+    assert_eq!((history.concat(), screen), ("012".to_owned(), vec!["3".to_owned(), "4".into()]));
+    assert_eq!(grid.cursor, Pos { row: 1, col: 1 });
+}
+
+/// Without history the rows above are given up, never the newest ones.
+#[test]
+fn a_lower_screen_without_history_drops_its_oldest_rows() {
+    let mut grid = Grid::new(8, 4);
+    grid.set_scrollback_limit(0);
+    print(&mut grid, "0\n1\n2\n3");
+    grid.resize(8, 2);
+    assert_eq!(texts(&grid), (vec![], vec!["2".to_owned(), "3".into()]));
+}
+
 #[test]
 fn height_only_resize_keeps_pinned_rows_that_need_no_line_edit() {
     // Only live slot stamps change for an unwrapped survivor; width changes still detach it.
@@ -264,9 +351,10 @@ fn a_height_only_resize_keeps_wraps_and_never_walks_history() {
     let before = passes();
     grid.resize(4, 5);
     assert_eq!(marks(&grid), [false, true, true, true, true, false, false]);
-    grid.resize(4, 2);
-    assert_eq!(marks(&grid), [false, true, true, true]);
     assert_eq!(stamps(&grid), history);
+    grid.resize(4, 2);
+    assert_eq!(marks(&grid), [false, true, true, true, true]);
+    assert_eq!(stamps(&grid)[..2], history);
     assert_eq!(passes(), before);
     grid.resize(5, 2);
     assert!(marks(&grid).iter().all(|wrapped| !wrapped), "a new width still clears every mark");

@@ -79,6 +79,7 @@ impl Grid {
             // When: dimensions are unchanged, preserve storage and revision without reflowing rows.
             return;
         }
+        self.scroll_for_height(rows);
         if cols != self.cols {
             self.reference_clear_all_soft_wraps();
         }

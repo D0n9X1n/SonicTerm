@@ -156,8 +156,10 @@ impl Grid {
         self.bump();
     }
 
-    /// Resize the grid to `cols × rows`. Existing rows are clipped or
-    /// padded with default cells.
+    /// Resize the grid to `cols × rows`. Rows are clipped or padded to `cols` with default cells. On
+    /// the primary screen, shown or saved, a lower height moves rows from the top into history until
+    /// the last row with text fits, but never the cursor's row. The alternate screen is cut at the
+    /// bottom, since its program draws it again.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
         if cols == self.cols && rows == self.rows {
@@ -166,6 +168,7 @@ impl Grid {
             return;
         }
         self.clear_pending_wrap();
+        self.scroll_for_height(rows);
         self.invalidate_input_on_clip(cols, rows);
         self.scrollback_limit = if self.is_alt() {
             0
@@ -222,6 +225,27 @@ impl Grid {
         self.enforce_alt_memory_budget();
         self.enforce_retained_capacity_budget();
         self.bump();
+    }
+
+    /// Scroll a primary screen that is about to be cut to `rows` rows, so that the cut takes blank rows
+    /// below the text and not the newest output.
+    pub(super) fn scroll_for_height(&mut self, rows: u16) {
+        if self.is_alt() || rows >= self.rows {
+            // When: is_alt holds or `rows` cuts nothing, no row of text is about to be lost.
+            return;
+        }
+        let leaving = self.used_rows().saturating_sub(rows).min(self.cursor.row);
+        if leaving > 0 {
+            self.scroll_up(leaving);
+            self.cursor.row -= leaving;
+        }
+    }
+
+    /// Rows from the top of the screen through the last one with a character on it, or the cursor's.
+    fn used_rows(&self) -> u16 {
+        let blank = |cell: &Cell| matches!(cell.ch, ' ' | '\0') && cell.extras().is_none();
+        let last = self.visible.iter().rposition(|row| !row.read().iter().all(blank));
+        last.map_or(0, |row| row as u16 + 1).max(self.cursor.row + 1)
     }
 }
 
