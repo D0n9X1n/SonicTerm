@@ -144,3 +144,16 @@ fn slices_reserve_and_refuse_like_single_bytes() {
         }
     }
 }
+
+/// The rest of a refused payload is taken in one call. Taking it byte by byte would search all of
+/// the input for the string's end again at each byte.
+#[test]
+fn a_refused_payload_is_taken_at_once() {
+    let pool = CaptureStagingPool::new();
+    let mut capture = MediaCapture::new(&pool, MediaProtocol::Iterm2File, String::new());
+    let bytes = vec![b'x'; MAX_MEDIA_PAYLOAD_BYTES + 4096];
+    let mut taken = capture.append_slice(&bytes);
+    assert!(capture.truncated && taken < bytes.len(), "the owner reacts to the first refused byte");
+    taken += capture.append_slice(&bytes[taken..]);
+    assert_eq!((taken, capture.seen), (bytes.len(), bytes.len()));
+}

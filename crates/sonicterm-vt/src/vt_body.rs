@@ -120,7 +120,7 @@ impl Parser {
                 return 0;
             }
             ScratchPhase::Continue => {
-                // When: phase is Continue, the slice belongs to the open transfer.
+                // The slice belongs to the open transfer.
                 if let Some(KittyTransfer::Loading { capture, .. }) =
                     self.performer.kitty_transfer.as_mut()
                 {
@@ -131,7 +131,7 @@ impl Parser {
                 }
             }
             ScratchPhase::New => {
-                // When: phase is New, the slice is the new command's payload, kept only for an image.
+                // The slice is the new command's payload, kept only for an image.
                 if let Some(capture) = scratch.payload.as_mut() {
                     taken = capture.append_slice(payload);
                     if taken > 0 && (capture.truncated || !capture.admitted()) {

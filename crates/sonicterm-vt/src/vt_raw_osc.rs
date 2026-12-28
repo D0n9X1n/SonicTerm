@@ -1,5 +1,49 @@
 use super::*;
 
+/// Whether `code` is a program-state OSC (`9` or `777`) the raw capture owns.
+pub(super) fn is_program_osc(code: u16) -> bool {
+    matches!(code, 9 | 99 | 777)
+}
+
+/// The program-state OSC number `prefix` names: digits then `;`, valued 9 or 777, leading zeros
+/// included. The probe holds at most its own few bytes, so this costs nothing per output byte.
+fn program_osc_number(prefix: &[u8]) -> Option<u16> {
+    let (digits, b";") = prefix.split_at(prefix.len().checked_sub(1)?) else {
+        // When: prefix does not end in `;`, the OSC number is not complete yet.
+        return None;
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        // When: digits is empty or holds a non-digit, this is no OSC number.
+        return None;
+    }
+    let value = digits.iter().fold(0u32, |value, digit| {
+        value.saturating_mul(10).saturating_add(u32::from(digit - b'0'))
+    });
+    is_program_osc(u16::try_from(value).ok()?).then_some(value as u16)
+}
+
+/// The raw capture's whole-payload bound for `code`; a longer payload is refused whole.
+pub(super) fn raw_osc_cap(code: u16) -> usize {
+    if is_program_osc(code) {
+        MAX_NOTIFY_BYTES
+    } else if vt_color::is_color_osc(code) {
+        // When: code is a color request, its own bound applies.
+        vt_color::color_osc_cap(code)
+    } else if code == 22 {
+        // When: code is a pointer-shape request, its own bound applies.
+        vt_pointer_shape::MAX_POINTER_SHAPE_OSC_BYTES
+    } else if code == 1337 {
+        // When: code is an OSC 1337 `SetUserVar` payload, its own bound applies.
+        vt_user_vars::MAX_USER_VAR_OSC_BYTES
+    } else if code == 7501 {
+        // When: code is an OSC 7501 program-status report, kitty's wire bound applies.
+        vt_program_status::MAX_STATUS_BODY_BYTES
+    } else {
+        // When: code is a title, CWD, hyperlink or OSC 133 marker, the semantic bound applies.
+        MAX_SEMANTIC_OSC_BYTES
+    }
+}
+
 impl Parser {
     fn append_iterm2_metadata_byte(&mut self, capture: &mut MediaCapture, byte: u8) {
         capture.seen = capture.seen.saturating_add(1);
