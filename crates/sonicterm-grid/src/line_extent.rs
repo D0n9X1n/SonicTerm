@@ -34,6 +34,16 @@ impl Line {
         self.len().saturating_sub(usize::from(below.is_some_and(Line::wrap_padded)))
     }
 
+    /// The first column whose character is gone once this row is clipped to `cols` columns: a wide one goes
+    /// when either of its halves does.
+    #[must_use]
+    pub fn cut_from(&self, cols: u16) -> u16 {
+        let last = usize::from(cols.saturating_sub(1));
+        let halved = usize::from(cols) < self.len()
+            && self.get(last).is_some_and(|cell| cell.flags.contains(CellFlags::WIDE));
+        cols - u16::from(halved)
+    }
+
     /// Whether the last column holds nothing that a line would lose with it.
     pub(crate) fn ends_blank(&self) -> bool {
         self.len().checked_sub(1).and_then(|last| self.get(last)).is_none_or(droppable)

@@ -98,18 +98,18 @@ impl Anchors {
         anchor.col = u16::try_from(col).map_or(last, |col| col.min(last));
     }
 
-    /// Move the anchors `here` to new row `row` without changing their columns. A cell that is cut off a
-    /// `clipped` row takes its anchor along.
-    fn place_unmoved(&mut self, here: std::ops::Range<usize>, row: u64, clipped: bool) {
+    /// Move the anchors `here` to new row `row` without changing their columns. On a row that is clipped,
+    /// the cells from `cut_from` on take their anchors along.
+    fn place_unmoved(&mut self, here: std::ops::Range<usize>, row: u64, cut_from: Option<u16>) {
         for place in here {
             let index = self.order[place];
             let CellAnchor { col, past_end, .. } = self.old[index];
-            if clipped && !past_end && col >= self.cols && index != CURSOR {
+            if !past_end && cut_from.is_some_and(|cut| col >= cut) && index != CURSOR {
                 // When: `col` is cut off, no cell has that text; only the cursor needs a place still.
                 continue;
             }
-            if clipped && index != CURSOR {
-                // When: the row is `clipped`, its columns stay, and one past the last tells that text was cut.
+            if cut_from.is_some() && index != CURSOR {
+                // When: `cut_from` is known, columns stay, and one past the last tells that text was cut.
                 self.new[index] = CellAnchor { row: Some(row), col, past_end };
                 continue;
             }
@@ -593,7 +593,7 @@ impl Grid {
                 && slot.read().get(0).is_some_and(|cell| cell.flags.contains(CellFlags::NARROWED));
             if clipped || (open.is_none() && next.is_none() && used <= width && !narrowed) {
                 // When: the row is `clipped`, or its line fits both widths, the row itself moves.
-                anchors.place_unmoved(here, out.rows, clipped);
+                anchors.place_unmoved(here, out.rows, clipped.then(|| slot.read().cut_from(cols)));
                 slot.resize_to_cols(cols);
                 if clipped {
                     slot.set_soft_wrapped_from_previous(false);

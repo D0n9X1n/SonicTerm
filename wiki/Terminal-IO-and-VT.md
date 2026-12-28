@@ -1195,7 +1195,8 @@ What names a row that was cut goes with it, on either screen: a selection, an im
 quick-select label. A kitty image keeps its data, so a program can place it again. The copy-mode
 cursor moves to the last row, and quick select ends when no label is left. A quick-select label also goes
 when a part of its text is cut, and so does a selection or a range in copy mode, for example over a shell's
-prompt that is clipped.
+prompt that is clipped. A wide character is cut when either of its columns is. An image shown through
+placeholder cells has no cell of its own, so a resize leaves it alone.
 A `size_generation` that advanced tells any other holder of a row and column that they may name
 different text.
 

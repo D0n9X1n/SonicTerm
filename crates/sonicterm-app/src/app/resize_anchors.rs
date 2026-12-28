@@ -72,8 +72,8 @@ struct Range {
 
 /// The holders and their cells on one screen, in the same order.
 struct Held {
-    /// The screen gets another width.
-    rewraps: bool,
+    /// The columns the screen gets, if it gets another number of them.
+    new_cols: Option<u16>,
     holders: Vec<Holder>,
     cells: Vec<CellAnchor>,
     /// Columns from each cell's anchor to the cell.
@@ -90,8 +90,8 @@ struct Screen {
 }
 
 impl Held {
-    fn new(rewraps: bool) -> Self {
-        Self { rewraps, holders: Vec::new(), cells: Vec::new(), offsets: Vec::new() }
+    fn new(new_cols: Option<u16>) -> Self {
+        Self { new_cols, holders: Vec::new(), cells: Vec::new(), offsets: Vec::new() }
     }
 
     fn hold(&mut self, holder: Holder, anchor: CellAnchor, offset: u16) {
@@ -112,9 +112,24 @@ impl Held {
         }
     }
 
-    /// Hold the first cell of a range of text on `grid`. On the padding before a wide character, the range
-    /// starts with that character.
-    fn hold_first(&mut self, holder: Holder, grid: &Grid, cell: (u64, u16)) {
+    /// Hold the first cell of a range of text on `grid`. On the second half of a wide character, the range
+    /// starts after that character. A screen of one column has no such half, so there it is held by the cell
+    /// after it.
+    fn hold_first(&mut self, holder: Holder, grid: &Grid, (row, col): (u64, u16)) {
+        if self.new_cols != Some(1) || !has_flag(grid, (row, col), CellFlags::WIDE_CONT) {
+            self.hold_start(holder, grid, (row, col));
+        } else if row_continues(grid, row) && Some(col + 1) == text_end(grid, row) {
+            // When: row_continues holds and the text of the row ends here, it goes on in the next one.
+            self.hold_cell(holder, grid, (row + 1, 0));
+        } else {
+            // When: the character is not the last one of a row that goes on, the next column is after it.
+            self.hold_cell(holder, grid, (row, col + 1));
+        }
+    }
+
+    /// Hold the cell a part of a row starts with. On the padding before a wide character, that character
+    /// is the first one.
+    fn hold_start(&mut self, holder: Holder, grid: &Grid, cell: (u64, u16)) {
         if padding_start(grid, cell).is_some() {
             self.hold(holder, CellAnchor::cell(cell.0, cell.1), 0);
         } else {
@@ -126,7 +141,7 @@ impl Held {
     /// Hold the last cell of a range of text on `grid`. On the padding before a wide character, the range
     /// ends with the text before it, for at a new width that character can follow at once.
     fn hold_last(&mut self, holder: Holder, grid: &Grid, cell: (u64, u16)) {
-        let before = padding_start(grid, cell).filter(|_| self.rewraps);
+        let before = padding_start(grid, cell).filter(|_| self.new_cols.is_some());
         self.hold_cell(
             holder,
             grid,
@@ -263,8 +278,9 @@ impl CellHolders<'_> {
         }
         let evicted = grid.scrollback_evicted();
         // The primary screen's cells move with their text. The alternate screen is only clipped.
-        let rewraps = bounded_grid_size(cols.into(), rows.into()).0 != grid.cols;
-        let (mut primary, mut alternate) = (Held::new(rewraps), Held::new(rewraps));
+        let (new_cols, _) = bounded_grid_size(cols.into(), rows.into());
+        let changed = (new_cols != grid.cols).then_some(new_cols);
+        let (mut primary, mut alternate) = (Held::new(changed), Held::new(changed));
         let (viewport, view_field) = self.viewport;
         viewport.reconcile(view_field, super::viewport_anchor::ViewportBaseline::of(grid));
         if let Some(row) = viewport.primary_row(evicted) {
@@ -287,7 +303,7 @@ impl CellHolders<'_> {
                 let ((top, left), (bottom, right)) = ends;
                 let first = primary.cells.len();
                 for row in top..=bottom {
-                    primary.hold_first(Holder::BlockEdge, grid, (row, left));
+                    primary.hold_start(Holder::BlockEdge, grid, (row, left));
                     primary.hold_last(Holder::BlockEdge, grid, (row, right));
                 }
                 block = Some((first..primary.cells.len(), right - left + 1));
@@ -305,6 +321,9 @@ impl CellHolders<'_> {
                 if anchor == ends.1 {
                     // A drag that went up or left started from the last cell.
                     primary.hold_last(Holder::DragStart, grid, anchor);
+                } else if range.block {
+                    // When: `range` is a block, it has all of a character that it starts in the middle of.
+                    primary.hold_start(Holder::DragStart, grid, anchor);
                 } else {
                     // When: `anchor` is not the last cell, the text it starts goes on after it.
                     primary.hold_first(Holder::DragStart, grid, anchor);
@@ -368,14 +387,20 @@ impl CellHolders<'_> {
             hold_line(Holder::Flight(index), cell.2.saturating_add(u64::from(cell.0)), cell.1);
         }
 
+        for cell in &mut alternate.cells {
+            // All of its rows are clipped.
+            let cut =
+                |row| grid.row_at_abs(row).is_none_or(|line| cell.col >= line.cut_from(new_cols));
+            cell.row = cell.row.filter(|row| cell.past_end || !cut(*row));
+        }
+
         parser.resize_for(host, cols, rows, &mut primary.cells);
 
         let grid = parser.grid();
         primary.add_offsets();
         alternate.add_offsets();
         for cell in &mut alternate.cells {
-            let shown = cell.past_end || cell.col < grid.cols;
-            cell.row = cell.row.filter(|row| shown && *row < u64::from(grid.rows));
+            cell.row = cell.row.filter(|row| *row < u64::from(grid.rows));
         }
         let evicted_now = grid.scrollback_evicted();
         let gone = evicted_now - evicted;

@@ -493,6 +493,11 @@ impl Held {
         parser.grid().row_at_abs(row).unwrap()[usize::from(col)].flags.contains(flag)
     }
 
+    fn is_behind_text(&self, (row, col): (u64, u16)) -> bool {
+        let parser = self.pane.parser.lock();
+        usize::from(col) >= parser.grid().row_at_abs(row).unwrap().text_columns()
+    }
+
     /// Whether the cell is the blank before a wide character that did not fit.
     fn is_padding(&self, (row, col): (u64, u16)) -> bool {
         let parser = self.pane.parser.lock();
@@ -522,10 +527,6 @@ fn a_selection_copies_the_same_text_from_any_place_to_any_other() {
         {
             let mut held = Held::new(4, PLACES);
             held.select(start, end, block);
-            if cols == 1 && held.has(start.min(end), CellFlags::WIDE_CONT) {
-                // The half that a selection starts with is the whole character in one column.
-                continue;
-            }
             let wide = [start, end].iter().any(|&cell| {
                 held.has(cell, CellFlags::WIDE) || held.has(cell, CellFlags::WIDE_CONT)
             });
@@ -563,28 +564,47 @@ fn a_selection_copies_the_same_text_from_any_place_to_any_other() {
     }
 }
 
-/// A selection of any part of a prompt that is clipped for its shell copies the same or goes, also when only
-/// the text between its two ends was cut.
+/// A selection of any part of a prompt that is clipped for its shell copies the same or goes, at every width
+/// the prompt can be cut at. It goes when a character of it was cut, a wide one also when only its second
+/// half was, whether at an end of the selection or between them. It stays when all its cells do.
 #[test]
 fn a_selection_of_a_clipped_prompt_copies_the_same_or_goes() {
-    let text = "out\n\x1b]133;A\x07$ \x1b]133;B\x07echo one";
-    for (start, end) in (0..16).flat_map(|start| (start..16).map(move |end| (start, end))) {
-        for (block, top) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
-            let mut held = Held::new(16, text);
-            held.select((top, start), (1, end), block);
-            let (selected, copied) = (held.selected().unwrap(), held.copied().unwrap());
-            let context = format!("{start}..{end} from row {top}, block {block}");
-            held.resize(ResizeHost::Pty, 6);
-            // The prompt has ten columns of text, of which six are left.
-            let cut = end >= 6 && (start < 10 || (!block && top == 0));
-            assert_eq!(held.selection.is_none(), cut, "{context}");
-            for cols in [6, 16] {
-                held.resize(ResizeHost::Pty, cols);
-                assert!(held.selected().is_none_or(|text| text == selected), "{context}");
-                assert!(held.copied().is_none_or(|text| text == copied), "{context}");
-            }
-            if let Some(selection) = held.selection {
-                assert_eq!((selection.start, selection.end), ((top, start), (1, end)));
+    for input in ["echo one", "echo中文", "中x文中"] {
+        let text = format!("out\n\x1b]133;A\x07$ \x1b]133;B\x07{input}");
+        let whole = Held::new(16, &text);
+        for cols in 1..16_u16 {
+            // The first column whose character is not there any more.
+            let cut_from = cols - u16::from(whole.has((1, cols - 1), CellFlags::WIDE));
+            for (start, end) in (0..16).flat_map(|start| (start..16).map(move |end| (start, end))) {
+                for (block, top) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
+                    let mut held = Held::new(16, &text);
+                    held.select((top, start), (1, end), block);
+                    let (selected, copied) = (held.selected().unwrap(), held.copied().unwrap());
+                    let context =
+                        format!("{input}: {start}..{end} from row {top}, {block}, {cols}");
+                    held.resize(ResizeHost::Pty, cols);
+                    let first = if block || top == 1 { start } else { 0 };
+                    let cut = (first.max(cut_from)..=end).any(|col| {
+                        whole.has((1, col), CellFlags::WIDE_CONT)
+                            || text_at(whole.pane.parser.lock().grid(), (1, col), 1) != " "
+                    });
+                    // The line above the prompt takes more rows on a very narrow pane, and a block goes.
+                    if top == 1 || (cols >= 3 && !block) {
+                        assert!(!cut || held.selection.is_none(), "{context}");
+                        let stays = end < cut_from || (!cut && whole.is_behind_text((1, end)));
+                        assert!(!stays || held.selection.is_some(), "{context}");
+                        let shown = !cut && end < cols;
+                        assert!(!shown || held.copied().is_some(), "{context}");
+                    }
+                    for width in [cols, 16] {
+                        held.resize(ResizeHost::Pty, width);
+                        assert!(held.selected().is_none_or(|text| text == selected), "{context}");
+                        assert!(held.copied().is_none_or(|text| text == copied), "{context}");
+                    }
+                    if let Some(selection) = held.selection.filter(|_| cols >= 3) {
+                        assert_eq!((selection.start, selection.end), ((top, start), (1, end)));
+                    }
+                }
             }
         }
     }
@@ -634,16 +654,17 @@ fn a_copy_range_keeps_a_wide_character_in_one_column() {
 /// other at a new width. A range that takes such a row to its end copies the same or goes.
 #[test]
 fn a_range_over_rows_that_are_clipped_copies_the_same_or_goes() {
-    let prompt = "\x1b]133;A\x07$ \x1b]133;B\x07echo one two";
-    let covering = "\x1b[?1049h$ echo one two";
-    for (text, cols) in
-        [prompt, covering].iter().flat_map(|text| [3, 5, 12, 20].map(|cols| (*text, cols)))
-    {
+    let texts = ["$ \x1b]133;B\x07echo one two", "$ \x1b]133;B\x07ec中文 t中"]
+        .iter()
+        .flat_map(|line| ["\x1b]133;A\x07", "\x1b[?1049h"].map(|start| start.to_owned() + line));
+    for (text, cols) in texts.flat_map(|text| (1..13).map(move |cols| (text.clone(), cols))) {
+        let covering = text.starts_with("\x1b[?1049h");
+        let first = Held::new(8, &text);
         for (start, end) in (0..24_u16).flat_map(|start| (start..24).map(move |end| (start, end))) {
-            let mut held = Held::new(8, text);
+            let mut held = Held::new(8, &text);
             let cell = |place: u16| (u64::from(place / 8), place % 8);
             held.select(cell(start), cell(end), false);
-            if text == covering {
+            if covering {
                 // A selection there is checked against the screen by its content, not moved.
                 held.selection = None;
             }
@@ -655,7 +676,8 @@ fn a_range_over_rows_that_are_clipped_copies_the_same_or_goes() {
                 assert!(now.is_none() || now == selected, "{context}: {now:?}");
                 let now = held.copied();
                 assert!(now.as_ref().is_none_or(|text| *text == copied), "{context}: {now:?}");
-                let whole = start / 8 == end / 8 && end % 8 < cols;
+                let halved = end % 8 + 1 == cols && first.has(cell(end), CellFlags::WIDE);
+                let whole = start / 8 == end / 8 && end % 8 < cols && !halved;
                 assert!(now.is_some() || !whole || copied.is_empty(), "{context} is still there");
             }
         }

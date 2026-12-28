@@ -302,6 +302,7 @@ where
                     command.image_id = tag.image_id;
                 }
             }
+            // A command that draws at a cell and is not refused appends the image it drew.
             let stored = images.last().filter(|_| message == Some("OK")).map(key_of);
             if let (Some(stored), Some(named)) = (stored, named) {
                 images.flight().note_stored(stored, named);

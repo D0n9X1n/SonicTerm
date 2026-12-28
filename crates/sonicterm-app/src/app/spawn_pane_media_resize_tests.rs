@@ -4,6 +4,7 @@
 use base64::Engine;
 
 use sonicterm_grid::grid::ResizeHost;
+use sonicterm_render_model::KittyTag;
 
 use super::super::super::resize_anchors::{CellHolders, HOST};
 use super::super::spawn_pane_tests::pane_and_worker_handles;
@@ -218,17 +219,18 @@ fn an_image_right_of_the_text_returns_to_its_column() {
     assert_eq!(drawn(&pane), [(0, 70), (2, 60)]);
 }
 
-/// Every image `pane` holds, by its kitty id, and the cell it is drawn at or `None` for data alone.
-fn stored(pane: &super::super::PaneState) -> Vec<(u32, Option<(u64, u16)>)> {
+/// Every image `pane` holds, with all that a kitty command names it by, how it is shown, and the cell it is
+/// drawn at if it has one.
+fn stored(pane: &super::super::PaneState) -> Vec<(Option<KittyTag>, Option<(u64, u16)>)> {
     let images = pane.inline_images.lock();
     let mut stored: Vec<_> = images
         .iter()
         .map(|image| {
             let cell = (image.scroll_mark.wrapping_add(image.row.into()), image.col);
-            (image.kitty.unwrap().image_id, image.draws_at_anchor().then_some(cell))
+            (image.kitty, image.draws_at_anchor().then_some(cell))
         })
         .collect();
-    stored.sort_unstable();
+    stored.sort_by_cached_key(|entry| format!("{entry:?}"));
     stored
 }
 
@@ -317,5 +319,60 @@ fn an_erase_takes_an_image_that_moved_to_the_next_row() {
     run(&handles, (kitty_at(1, 6, "i=1") + "\x1b[2;1Habcdefgh").as_bytes());
     let erase = "\x1b_Ga=d,d=A\x1b\\".to_owned() + &kitty_at(0, 0, "i=2") + "\x1b[H";
     run_resized(&pane, &handles, &erase, 0, (4, 4));
-    assert_eq!(stored(&pane), [(2, Some((0, 0)))]);
+    assert_eq!(drawn(&pane), [(0, 0)]);
+}
+
+/// Whatever a program asks of a kitty image, it gets the same when the pane is resized meanwhile: one it only
+/// stores, shows at the cursor or shows through placeholders, with an id, a number or no name at all, one
+/// that is refused, and a placement or delete of one that is there. An erase around it takes the same images.
+/// None of these moves the cursor, as output after one that does is only read once its image is stored.
+#[test]
+fn every_kitty_command_does_the_same_during_a_resize() {
+    let payload = base64::engine::general_purpose::STANDARD.encode(png());
+    let kitty = |keys: &str| format!("\x1b_Gq=2,{keys}\x1b\\");
+    let sent = |keys: &str| kitty(&format!("f=100,c=1,r=1,C=1,{keys};{payload}"));
+    // One drawn, one stored, one behind placeholders, one without a name, one numbered.
+    let before = kitty_at(0, 2, "i=1")
+        + &sent("a=t,i=2")
+        + &sent("a=T,U=1,i=3,p=5")
+        + &kitty_at(2, 1, "p=0")
+        + &kitty_at(3, 0, "I=8");
+    let commands = [
+        sent("a=t,i=9"),
+        sent("a=t"),
+        sent("a=t,I=8"),
+        sent("a=t,i=1"),
+        sent("a=t,U=1,i=9"),
+        sent("a=T,i=9,p=3"),
+        sent("a=T"),
+        sent("a=T,I=8"),
+        sent("a=T,i=1"),
+        sent("a=T,U=1,i=9,p=3"),
+        sent("a=T,U=1"),
+        sent("a=T,U=1,i=1"),
+        sent("a=q,i=9"),
+        kitty("a=T,f=100,C=1,i=9;AAAA"),
+        kitty("a=t,f=100;AAAA"),
+        kitty("a=p,i=1,p=4,C=1"),
+        kitty("a=p,i=2,C=1"),
+        kitty("a=p,U=1,i=1,p=4"),
+        kitty("a=p,U=1,i=2,p=4"),
+        kitty("a=p,I=8,p=4,C=1"),
+        kitty("a=p,i=77,C=1"),
+        kitty("a=d,d=i,i=1"),
+        kitty("a=d,d=I,i=1"),
+        kitty("a=d,d=I,i=3"),
+    ];
+    let other = kitty_at(1, 0, "i=50");
+    for command in &commands {
+        for (row, col) in [(1, 1), (2, 6), (4, 2)] {
+            let command = format!("\x1b[{row};{col}H{command}");
+            for erase in ["", "\x1b[2;1H\x1b[J", "\x1b_Ga=d,d=A\x1b\\"] {
+                let first = format!("{command}{erase}{other}");
+                assert_decode_time_does_not_matter(&before, &first, 0);
+                let second = format!("{other}{command}{erase}");
+                assert_decode_time_does_not_matter(&before, &second, 0);
+            }
+        }
+    }
 }

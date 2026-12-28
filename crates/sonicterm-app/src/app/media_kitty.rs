@@ -163,6 +163,24 @@ fn show_for(command: &KittyCommand) -> KittyShow {
     }
 }
 
+impl KittyOp {
+    /// The cell this draws its image at: the row, the column and the scroll count. `None` if it only stores
+    /// or deletes one, or shows it through placeholder cells, which have places of their own.
+    pub(in crate::app) fn drawn_at(&mut self) -> Option<(&mut u16, &mut u16, &mut u64)> {
+        let (command, cell) = match self {
+            KittyOp::Transmit(command, image, _) => {
+                (command, (&mut image.row, &mut image.col, &mut image.scroll_mark))
+            }
+            KittyOp::Place(command, row, col, mark) => (command, (row, col, mark)),
+            KittyOp::Delete(_) => {
+                // When: the operation is a Delete, it names an image and no cell.
+                return None;
+            }
+        };
+        matches!(show_for(command), KittyShow::Anchored { .. }).then_some(cell)
+    }
+}
+
 /// Whether `entry` is a kitty placement: a tagged entry that is not a plain upload.
 fn is_placement(entry: &InlineImage) -> bool {
     matches!(entry.kitty, Some(tag) if tag.show != KittyShow::Upload)
@@ -421,9 +439,9 @@ pub(in crate::app) fn erase_images(
 }
 
 /// Remove the images whose cell a resize cut, which it moved to [`NOWHERE`]. A kitty image keeps its data,
-/// since its program was told that the terminal has it.
+/// since its program was told that the terminal has it. One without a cell of its own has none to lose.
 pub(in crate::app) fn take_unplaced(images: &mut impl ImageList) -> Vec<InlineImage> {
-    take_placements(images, true, |entry| entry.scroll_mark == NOWHERE)
+    take_placements(images, true, |entry| entry.draws_at_anchor() && entry.scroll_mark == NOWHERE)
 }
 
 /// Move the entries matching `gone` out of `images`. With `keeps_data`, an image that a kitty command can

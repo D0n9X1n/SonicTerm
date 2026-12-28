@@ -119,18 +119,10 @@ impl FlightCells {
         self.note_stored(key_of(image), named);
     }
 
-    /// Move the cell a kitty command draws at, returning where the section named it. A delete names none.
+    /// Move the cell a kitty command draws at, returning where the section named it. `None` if it draws at no
+    /// cell, and then it may store no image either.
     pub(in crate::app) fn move_kitty(&self, operation: &mut KittyOp) -> Option<ImageAnchor> {
-        let (row, col, mark) = match operation {
-            KittyOp::Transmit(_, image, _) => {
-                (&mut image.row, &mut image.col, &mut image.scroll_mark)
-            }
-            KittyOp::Place(_, row, col, mark) => (row, col, mark),
-            KittyOp::Delete(_) => {
-                // When: operation is Delete, it names an image and no cell.
-                return None;
-            }
-        };
+        let (row, col, mark) = operation.drawn_at()?;
         let named = (*row, *col, *mark);
         (*row, *col, *mark) = self.now(named);
         Some(named)
