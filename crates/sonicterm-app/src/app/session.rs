@@ -8,9 +8,6 @@ pub(crate) fn identity_config_normalizer() -> ConfigNormalizer {
     Box::new(|config| (config, Vec::new()))
 }
 
-/// Compatibility no-op; FontStack owns fallback discovery and this helper sends no events.
-pub fn build_async_fallback_loader_for_proxy(_proxy: EventLoopProxy<UserEvent>) {}
-
 fn init_tracing() {
     use tracing_subscriber::{fmt, EnvFilter};
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("sonic=info"));
@@ -367,22 +364,6 @@ impl App {
         recorder: sonicterm_logging::breadcrumbs::BreadcrumbRecorder,
     ) {
         self.diagnostics.breadcrumb_recorder = Some(recorder);
-    }
-
-    /// Reports [`Config::quit_on_last_window_close`] on macOS and `true`
-    /// elsewhere. No exit path consults it: SonicTerm exits when its last
-    /// window closes on every platform. It remains for source compatibility.
-    #[doc(hidden)]
-    pub fn should_exit_on_last_window_close(config: &Config) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            config.quit_on_last_window_close
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = config;
-            true
-        }
     }
 
     /// Install a one-shot callback fired at the top of the first

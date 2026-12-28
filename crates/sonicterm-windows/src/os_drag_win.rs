@@ -347,7 +347,6 @@ fn begin_tab_drag_outcome(payload_json: &str) -> DragDropOutcome {
 ///
 /// The caller must have successfully called [`init_ole`] on this thread and
 /// must keep that initialization alive for the duration of the modal drag.
-#[allow(dead_code)]
 // SAFETY: callers must uphold the OLE apartment contract required by
 // `begin_tab_drag_outcome` and `DoDragDrop`.
 pub(crate) unsafe fn begin_tab_drag(payload_json: &str) -> DragDropOutcome {

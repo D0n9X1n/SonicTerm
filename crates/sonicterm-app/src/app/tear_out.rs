@@ -1,38 +1,23 @@
 //! `App`'s referenced fields are `pub(super)`; this submodule lives in
 //! the same `app` module tree, so direct field access works.
 
-#![allow(unused_imports)]
-
 use sonicterm_ui::ime::ImeState;
-use std::collections::HashMap;
-use std::sync::{atomic::Ordering, Arc};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Instant;
 
-use anyhow::Context;
-use parking_lot::Mutex;
 use sonicterm_cfg::config::Config;
-use sonicterm_cfg::keymap::{Action, Direction, Keymap, ScrollAction};
 use sonicterm_cfg::theme::Theme;
 use sonicterm_gpu::core::GpuRenderer;
-use sonicterm_grid::grid::Grid;
-use sonicterm_io::pty::PtyHandle;
-use sonicterm_ui::pane::PaneTree;
-use sonicterm_ui::selection::{SelectMode, Selection};
-use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
+use sonicterm_ui::selection::SelectMode;
+use sonicterm_ui::tabbar_view::TabBarLayout;
 use sonicterm_ui::tabs::{Tab, TabBar};
-use sonicterm_vt::vt::{Parser, VtEvent};
 use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
+    event_loop::ActiveEventLoop,
+    keyboard::ModifiersState,
+    window::{Window, WindowId},
 };
 
-use super::{
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    window_dpi, with_integrated_titlebar, App, PaneState, TabState, UserEvent, WindowState,
-};
+use super::{window_dpi, with_integrated_titlebar, App, TabState, WindowState};
 use crate::app::window_geom;
 
 mod drag_target;
@@ -557,15 +542,6 @@ impl App {
 }
 
 impl App {
-    /// Report whether a tear-out would leave the window layout unchanged; it never does.
-    pub fn tear_out_would_be_noop(&self) -> bool {
-        // Tear-out is always productive — a single-tab tear creates a new
-        // window with that tab and hides the now-empty main. Nothing in the
-        // workspace calls this, so it stands as a `pub` `false` constant and
-        // no gesture consults it before tearing out.
-        false
-    }
-
     /// Tear a child-window tab into a new native window.
     pub(super) fn tear_out_from_child(
         &mut self,

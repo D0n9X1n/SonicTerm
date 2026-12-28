@@ -47,12 +47,10 @@ use sonicterm_app::app::os_drag::{
 /// Production `OsTabDragBackend` impl for macOS. Holds the most
 /// recently stashed [`AppHandle`] so AppKit callback hooks (future
 /// NSDraggingSource subclass) can post back to the winit main loop.
-#[allow(dead_code)] // wired in production via `sonicterm-mac::main` (MacShell::with_os_drag_backend slot)
 pub struct MacOsTabDragBackend {
     handle_slot: std::sync::Mutex<Option<AppHandle>>,
 }
 
-#[allow(dead_code)]
 impl MacOsTabDragBackend {
     /// Construct a backend with an empty handle slot.
     pub fn new() -> Self {
@@ -75,7 +73,6 @@ impl Default for MacOsTabDragBackend {
 /// `com.sonic-terminal.tab.v1` pasteboard type. Peer
 /// NSDraggingDestination instances on other SonicTerm windows read this
 /// to confirm the payload is one of ours.
-#[allow(dead_code)]
 fn build_payload_json(source_window: WindowId, source_tab_idx: usize) -> String {
     // WindowId Debug is stable per winit version and unique per
     // window — adequate as an opaque tag for peer recognition.

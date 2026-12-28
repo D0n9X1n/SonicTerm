@@ -336,7 +336,6 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // Posting, draining, and the look at what waits before the first window exists.
     ("launch_queue.rs", "queue()", 3),
     ("os_drag_bridge.rs", "proxy_slot()", 2),
-    ("os_drag_bridge.rs", "tab_queue()", 2),
     ("os_drag_bridge.rs", "file_queue()", 2),
     ("taskbar_progress.rs", "slot", 2),
     ("taskbar_progress.rs", "thread_slot", 1),
@@ -425,8 +424,6 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     // SearchJobs.state and its upgraded weak owner protect cancellation, handoff and wake state.
     ("app/history_search.rs", "state", 15),
     ("app/history_search.rs", "owner", 6),
-    ("bin/pty_multi_round_helper.rs", "stdin", 1),
-    ("bin/pty_multi_round_helper.rs", "stdout", 1),
 ];
 
 /// Every pane-parser lock the event-loop thread takes, by file; each goes through lock_parser or
@@ -435,7 +432,6 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // The About pane's column count, read for its layout and for the resize check, and its text feed.
     ("app/about_window.rs", 3),
     ("app/child_tabs.rs", 1),
-    ("app/child_window.rs", 1),
     ("app/config_apply.rs", 1),
     ("app/keymap_dispatch/explicit_source.rs", 1),
     // The report pane's theme seed at creation, and the report feed that replaces its text.

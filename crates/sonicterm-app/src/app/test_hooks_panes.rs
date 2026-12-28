@@ -479,7 +479,6 @@ impl App {
     /// tests can exercise the production close path — including the
     /// post-close `resize_visible_panes` call that re-fits the surviving
     /// sibling's Grid + PtyHandle — without a live wgpu renderer.
-    /// See `crates/sonicterm-app/tests/per_pane_resize.rs`.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_invoke_close_active_pane(&mut self) {

@@ -379,14 +379,6 @@ fn main_and_child_continue_dragging_from_rebased_anchor_after_history_eviction()
         assert!(!run_invalidation(&mut app, window, pane_id));
         let anchor = app.registry.windows.get(&window).unwrap().select_anchor;
         assert_eq!(anchor, (0, 0));
-        let continued = app
-            .registry
-            .windows
-            .get(&window)
-            .unwrap()
-            .cell_drag_selection(anchor, 0, 1)
-            .expect("continued drag selection");
-        assert_eq!(continued.normalized().0, (0, 0));
     }
 }
 

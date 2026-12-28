@@ -491,57 +491,6 @@ impl WindowState {
         self.click_count = count;
         count
     }
-
-    /// Resolve a viewport row and its selection identity under one nonblocking parser guard.
-    /// A missing or busy pane cannot supply an absolute row.
-    pub fn viewport_row_selection_state(
-        &self,
-        viewport_row: u16,
-    ) -> Option<(u64, u64, u64, bool, u64)> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let state = (
-            view_top + viewport_row as u64,
-            pane_id,
-            grid.content_seq(),
-            grid.is_alt(),
-            grid.scrollback_evicted(),
-        );
-        drop(guard);
-        Some(state)
-    }
-
-    /// Cell-mode drag for this window's active pane with an exact content fingerprint.
-    pub fn cell_drag_selection(
-        &self,
-        anchor: (u64, u16),
-        cursor_viewport_row: u16,
-        col: u16,
-    ) -> Option<Selection> {
-        let pane_id =
-            self.tab_states.get(self.tabs.active_index()).map(|tab_state| tab_state.active_pane)?;
-        let pane = self.panes.get(&pane_id)?;
-        let guard = pane.parser.try_lock()?;
-        let grid = guard.grid();
-        let view_top = pane.resolved_view_top(grid);
-        let cursor_abs = view_top + u64::from(cursor_viewport_row);
-        let mut selection = Selection::new(anchor.0, anchor.1);
-        selection.extend(cursor_abs, col);
-        let selection = selection
-            .with_content_state(
-                pane_id,
-                grid.content_seq(),
-                grid.is_alt(),
-                grid.scrollback_evicted(),
-            )
-            .with_content_fingerprint(grid);
-        drop(guard);
-        Some(selection)
-    }
 }
 
 #[cfg(test)]

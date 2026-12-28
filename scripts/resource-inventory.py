@@ -106,7 +106,7 @@ ROWS: Final[tuple[tuple[str, ...], ...]] = (
     ),
     (
         "RI-REGISTRY-CLEANUP",
-        "sonicterm-app:src/app/scrollbar_visibility.rs/update_and_collect",
+        "sonicterm-app:src/app/scrollbar_visibility.rs/update_and_collect_iter",
         "per-window scrollbar_vis map",
         "WP-WINDOW lifecycle owner",
         "window tab and pane registries",

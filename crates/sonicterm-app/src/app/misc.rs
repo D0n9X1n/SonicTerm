@@ -284,10 +284,6 @@ impl App {
     }
 
     pub(super) fn drain_os_drag(&mut self) {
-        for payload in crate::os_drag_bridge::drain_tab_payloads() {
-            let idx = self.new_tab_from_payload(&payload);
-            tracing::info!(idx, "spawned tab from OS-drag payload");
-        }
         self.drain_pending_os_drag_payloads();
         let drops = crate::os_drag_bridge::drain_file_drops();
         if drops.is_empty() {

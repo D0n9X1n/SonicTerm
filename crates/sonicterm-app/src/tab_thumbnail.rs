@@ -142,13 +142,3 @@ pub fn render_tab_thumbnail_png(input: &TabThumbnailInputs) -> Vec<u8> {
         }
     }
 }
-
-/// PNG magic-number signature. Exposed for tests and for backends
-/// that want a cheap sanity-check before handing the bytes to NSImage
-/// / `CreateStreamOnHGlobal`.
-pub const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
-
-/// `true` if `bytes` starts with the standard PNG signature.
-pub fn is_png(bytes: &[u8]) -> bool {
-    bytes.len() >= PNG_SIGNATURE.len() && bytes[..PNG_SIGNATURE.len()] == PNG_SIGNATURE
-}

@@ -159,10 +159,6 @@ pub use config_apply::StartupLoads;
 mod broadcast;
 mod child_tabs;
 mod child_window;
-pub use child_window::{
-    apply_dpi_to_renderer_if_present, child_window_dpi_changed_handles_no_renderer,
-    child_window_resized_handles_no_renderer, resize_renderer_and_panes_if_present,
-};
 mod child_window_pointer;
 mod child_window_redraw;
 mod command_events;
@@ -359,7 +355,7 @@ pub use window_registry_panes::{DetachedPane, DetachedPanes, PaneMap};
 mod status_line;
 mod titlebar_band;
 pub(crate) use session::identity_config_normalizer;
-pub use session::{build_async_fallback_loader_for_proxy, init_tracing_public};
+pub use session::init_tracing_public;
 mod shared_gpu;
 pub(crate) use shared_gpu::{font_fallback_waker, gpu_device_state_waker};
 mod clipboard_worker;

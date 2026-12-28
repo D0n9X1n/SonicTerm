@@ -155,7 +155,6 @@ impl App {
             UserEvent::LocalViewReleased { pane_id, ticket } => {
                 self.handle_local_view_released(pane_id, ticket);
             }
-            UserEvent::ClearShapeCache => self.handle_clear_shape_cache(),
             UserEvent::FontFallbackReady { window_id, notice_id } => {
                 self.handle_font_fallback_ready(window_id, notice_id);
             }
@@ -339,13 +338,6 @@ impl App {
         );
     }
 
-    /// Drain a `UserEvent::ClearShapeCache`:
-    /// an async font fallback family just landed in
-    /// [`sonicterm_text::async_fallback::AsyncFallbackLoader`]. Clear every
-    /// live renderer's shape / row / line caches (bumping `style_rev`)
-    /// and request a redraw on every live window. The next frame
-    /// re-walks the fallback chain and the user's tofu cells flip to
-    /// real glyphs.
     /// Handle a fallback wake: the window's renderer acknowledges its own current notice and
     /// says whether that generation still needs applying. A closed window, a replaced notice or an
     /// applied generation does nothing.
@@ -369,17 +361,6 @@ impl App {
         if due {
             // The window's renderer has not applied this generation, so one frame must.
             self.request_owner_redraw(window_id, super::redraw::RedrawCause::Chrome);
-        }
-    }
-
-    pub(super) fn handle_clear_shape_cache(&mut self) {
-        // main window lives in `self.registry.windows` with `renderer=Some`,
-        // so a single iteration covers main + all torn-out children.
-        for child in self.registry.windows.values_mut() {
-            if let Some(renderer) = child.renderer.as_mut() {
-                renderer.clear_shape_cache();
-                child.request_window_redraw();
-            }
         }
     }
 

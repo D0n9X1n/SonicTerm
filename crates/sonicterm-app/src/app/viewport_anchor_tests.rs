@@ -291,7 +291,7 @@ fn inactive_tab_output_keeps_the_pinned_row() {
     app.__test_invoke_activate_main_tab(0);
     assert_eq!(app.main().unwrap().tabs.active_index(), 0);
     let window = app.main().expect("main window");
-    let (view_top, ..) = window.viewport_row_selection_state(0).expect("active pane");
+    let view_top = window.panes[&pane_id].resolved_view_top(parser.lock().grid());
     assert_eq!(view_top, 1);
     assert_eq!(pane_text_at(&app, pane_id, view_top), pinned_text);
 }
@@ -324,7 +324,7 @@ fn transferred_tab_keeps_its_pinned_row_after_activation() {
     let evicted = parser.lock().grid().scrollback_evicted();
     assert_eq!(evicted, 8, "the pin was measured at 6 evictions and output evicted two more");
     let destination = &app.registry.windows[&child];
-    let (view_top, ..) = destination.viewport_row_selection_state(0).expect("active pane");
+    let view_top = destination.panes[&pane_id].resolved_view_top(parser.lock().grid());
     assert_eq!(view_top, 2);
     assert_eq!(pane_text_at(&app, pane_id, view_top), pinned_text);
 }
@@ -522,7 +522,7 @@ fn one_reconcile_pass_feeds_frame_selection_search_and_scrollbar_one_top() {
         assert_eq!(frame.active, Some(1), "window frame projection");
         assert_eq!(app.registry.windows[&window].panes[&pane_id].viewport_top_abs, Some(1));
         let state = &app.registry.windows[&window];
-        let (view_top, ..) = state.viewport_row_selection_state(0).expect("active pane");
+        let view_top = state.panes[&pane_id].resolved_view_top(parser.lock().grid());
         assert_eq!(Some(view_top), frame.active, "hit-testing reads the frame's top");
         if child {
             assert!(app.open_search_in_child(window));

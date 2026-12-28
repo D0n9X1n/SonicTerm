@@ -228,8 +228,8 @@ VT 工作线程或子进程。
 | `None` | 保留窗格和回滚历史 |
 
 等待退出状态的是工作线程，不是事件循环。PTY EOF 与子进程状态可见之间没有固定顺序。
-`observe_child_exit_cleanliness` 最多等待 250 ms，每 10 ms 探测一次。超时或探测失败时返回
-`None`。
+`observe_child_exit_status` 最多等待 250 ms，每 10 ms 探测一次。超时或探测失败时返回
+`PaneExitStatus::Unknown`，并以 `None` 发送。
 
 Unix 与 Windows 的退出发现路径不同。
 

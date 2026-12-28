@@ -3,6 +3,7 @@
 use super::*;
 use crate::app::spawn_pane::spawn_pane_tests::pane_and_worker_handles;
 use sonicterm_ui::search::{find_in_grid, SearchState};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 
 #[cfg(all(test, any(windows, unix)))]
 #[path = "spawn_pane_snapshot_search_tests_revision_tests.rs"]

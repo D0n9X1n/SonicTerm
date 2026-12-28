@@ -985,8 +985,8 @@ fn scrolled_view_keeps_its_text_when_full_history_evicts_a_row() {
     app.scroll_pane(pane_id, -6);
     let top_text = |app: &App| {
         let window = app.main().expect("main window");
-        let (view_top, ..) = window.viewport_row_selection_state(0).expect("active pane");
         let guard = parser.lock();
+        let view_top = window.panes[&pane_id].resolved_view_top(guard.grid());
         let row = guard.grid().row_at_abs(view_top).expect("top row");
         let text: String = row.iter().map(|cell| cell.ch).collect();
         (view_top, text.trim_end_matches([' ', '\0']).to_owned())

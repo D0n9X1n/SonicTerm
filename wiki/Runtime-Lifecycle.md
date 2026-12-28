@@ -285,9 +285,9 @@ zero and no terminating signal. The VT worker classifies the exit and sends
 | `None` | keep the pane and its scrollback visible |
 
 The worker, not the event loop, waits for exit status. PTY EOF and child status
-becoming observable are unordered. `observe_child_exit_cleanliness` polls for
-at most 250 ms with a 10 ms interval. It reports `None` on timeout or probe
-failure.
+becoming observable are unordered. `observe_child_exit_status` polls for
+at most 250 ms with a 10 ms interval. It reports `PaneExitStatus::Unknown`, sent
+as `None`, on timeout or probe failure.
 
 Unix and Windows discover exit differently.
 

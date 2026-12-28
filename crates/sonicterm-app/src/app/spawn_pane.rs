@@ -1,9 +1,6 @@
 //! Pane launch and VT worker publication.
 
-#![allow(unused_imports)]
-
 use std::{
-    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
@@ -11,37 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::Context;
-use base64::Engine;
 use parking_lot::{Mutex, MutexGuard};
-use sonicterm_cfg::{
-    config::Config,
-    keymap::{Action, Direction, Keymap, ScrollAction},
-    theme::Theme,
-};
-use sonicterm_gpu::core::GpuRenderer;
+use sonicterm_cfg::keymap::Direction;
 use sonicterm_grid::grid::Grid;
 use sonicterm_io::pty::{PtyChildExitProbe, PtyHandle};
 use sonicterm_render_model::InlineImage;
-use sonicterm_ui::{
-    pane::PaneTree,
-    selection::Selection,
-    tabbar_view::{TabBarLayout, TabHit},
-    tabs::{Tab, TabBar},
-};
+use sonicterm_ui::pane::PaneTree;
 use sonicterm_vt::vt::{CommandEvent, MediaEvent, Parser, SyncState, VtEvent};
-use winit::{
-    event::{ElementState, Ime, KeyEvent, MouseButton, WindowEvent},
-    event_loop::{ActiveEventLoop, EventLoopProxy},
-    keyboard::{Key, ModifiersState, NamedKey},
-    window::{CursorIcon, Window, WindowAttributes, WindowId},
-};
+use winit::{event_loop::EventLoopProxy, window::WindowId};
 
 use super::{
-    history_backlog::HistoryBacklog,
-    key_encoding::{encode_key, encode_logical, key_event_to_string, key_name},
-    mark_all_panes_dirty, next_pane_id, pick_prompt_target, resize_all_panes, shell_quote_posix,
-    with_integrated_titlebar, App, FrontmostKind, PaneState, TabState, UserEvent, WindowState,
+    history_backlog::HistoryBacklog, next_pane_id, App, FrontmostKind, PaneState, UserEvent,
 };
 
 /// Why an OSC 52 request did not write the clipboard.

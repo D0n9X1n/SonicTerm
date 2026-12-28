@@ -75,13 +75,6 @@ pub enum UserEvent {
         /// The unique outstanding release notice, not an output generation.
         ticket: u64,
     },
-    /// A previously-deferred font fallback family finished loading in the
-    /// `sonicterm_text::async_fallback` background thread. The handler walks
-    /// every live window's `GpuRenderer`, calls `clear_shape_cache()` (which
-    /// bumps `style_rev` and drops the shape / row / line caches), and issues
-    /// `window.request_redraw()` so the next frame re-shapes through the newly
-    /// available face and the user's tofu cells get replaced by real glyphs.
-    ClearShapeCache,
     /// Wake an idle loop for warm-pool maintenance. Pressure data stays in the session mailbox.
     WarmPressure,
     /// The foreground-probe worker stored results, or stopped; drain its result map.
