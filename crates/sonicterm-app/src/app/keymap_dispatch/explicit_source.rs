@@ -38,6 +38,10 @@ impl App {
             // When: source_window_id is a report window and the gate closed, consumed or redirected the action.
             return handled;
         }
+        if self.ask_before_close_action(action, Some(source_window_id)) {
+            // When: `ask_before_close_action` opened its page, only the answer there closes anything.
+            return true;
+        }
         match action {
             Action::CopyToClipboard => self.copy_selection_for_kind(source_kind),
             Action::EnterCopyMode => self.enter_copy_mode_for_kind(source_kind),

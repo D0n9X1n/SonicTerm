@@ -115,6 +115,21 @@ Each pane owns a separate child PTY. A tab can contain a split-pane tree. You ca
 reorder tabs, drag them between SonicTerm windows, or drag a tab away to create
 a window. The live pane and PTY move with the tab; the shell does not restart.
 Closing a split closes its PTY. Closing the final pane closes the tab.
+
+SonicTerm asks once before you close a pane, a tab or a window, or quit, when a
+program would end with it. The page is part of the command palette, opens in the window
+that closes, and names up to five programs. **Cancel** is highlighted; `Escape` cancels
+too, and only the button above it closes. A shell waiting at its prompt asks nothing,
+nor does a job in its background. An editor, a build, `ssh`, a script or a second
+shell counts as a program. SonicTerm only looks at which process holds the terminal
+and never waits for it, so a program that does not respond can still be closed; one
+that cannot be read counts as running. Windows has no foreground process to read, so
+there anything the shell started counts, and a WSL pane is known to be busy only when
+its shell marks commands with OSC 133. Set `[terminal] confirm_close` to `"never"` or
+`"always"` to change this. A pane whose program ended by itself, and one an agent
+closes, close without the page. So does an app that the system ends, for example
+**Quit** in the macOS Dock menu or logging out.
+
 Splitting a zoomed pane exits zoom, restores the split layout, and focuses the
 new pane in both main and torn-out windows. A refused split leaves zoom and
 focus unchanged; refusal in a live child window never redirects the split to

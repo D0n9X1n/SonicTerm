@@ -18,6 +18,8 @@ pub(in crate::app) struct InteractionState {
     pub(in crate::app) window_rename_target: Option<sonicterm_types::WindowKey>,
     /// The disconnect the Agents confirm page shows, until Apply or Cancel closes it.
     pub(in crate::app) agent_disconnect: Option<overlays::AgentDisconnect>,
+    /// The close the open confirm page asks about, until its answer; any other page voids it.
+    pub(in crate::app) pending_close: Option<super::close_confirm::PendingClose>,
     /// Tab captured when a rename or color editor opened; submit edits only that live tab.
     pub(in crate::app) tab_edit_target: Option<overlays::TabEditTarget>,
     /// The client window the pointer is over (its last enter or move, until it leaves that window);

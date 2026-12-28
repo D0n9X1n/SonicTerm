@@ -175,6 +175,9 @@ click_to_move = "any-prompt"
 # Copy a selection when the mouse button is released: to the primary selection on
 # Linux (middle-click pastes it), to the clipboard on macOS and Windows.
 copy_on_select = {copy_on_select}
+# Ask before closing a pane, tab or window, or quitting: "running" (only when a
+# program would end with it), "never" or "always".
+confirm_close = "running"
 
 [logging]
 # Logs are written to {config_dir}/logs/sonicterm.log.

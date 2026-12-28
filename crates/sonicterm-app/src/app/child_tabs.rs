@@ -319,6 +319,38 @@ impl App {
         true
     }
 
+    /// Close `pane_id` at `location` now: one of several leaves closes alone, a sole one closes its
+    /// tab.
+    pub(super) fn close_located_pane(
+        &mut self,
+        location: super::pane_target::PaneLocation,
+        pane_id: u64,
+    ) {
+        let leaves = self
+            .registry
+            .windows
+            .get(&location.window_id)
+            .and_then(|window| window.tab_states.get(location.tab_index))
+            .map_or(0, |tab| tab.tree.leaf_count());
+        if leaves > 1 {
+            self.close_pty_pane(pane_id);
+        } else {
+            // When: `leaves` is one, the pane is all its tab shows, so the tab closes.
+            self.close_tab_in_window(location.window_id, location.tab_index);
+        }
+    }
+
+    /// Close the tab at `index` of `window`, main or torn out, and reap the window it empties.
+    pub(super) fn close_tab_in_window(&mut self, window: WindowId, index: usize) {
+        if Some(window) == self.registry.main_window_id {
+            self.close_tab_at(index);
+            self.reap_empty_main_window_after_close();
+        } else {
+            // When: `window` is torn out, an emptied one reaps itself.
+            self.close_tab_at_in_child(window, index);
+        }
+    }
+
     /// Close-active-pane-or-tab inside a child window. Mirrors the
     /// iTerm2/wezterm rule: > 1 pane → close the focused pane only,
     /// else → close the whole tab.

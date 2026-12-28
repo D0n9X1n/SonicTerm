@@ -68,7 +68,9 @@ The listed `Alt` chords can therefore replace shell Meta bindings.
 
 On macOS, the first `Cmd+Q` displays **Press ⌘Q one more time to quit**. Auto-repeat
 does not confirm the quit. The prompt expires after 5 seconds. The native
-**Quit SonicTerm** menu item quits immediately.
+**Quit SonicTerm** menu item needs no second press. While a program is still running,
+both ask about it instead, on one page that replaces the second press; see
+[Usage](Usage).
 
 A keymap file you already have keeps its own bindings, so a new default shortcut
 such as clear scrollback reaches it only when you add the binding. The command

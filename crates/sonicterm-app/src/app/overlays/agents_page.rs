@@ -215,8 +215,8 @@ impl App {
     }
 
     /// Close an open confirm page; `apply` is true only for Apply on it. The page belongs to the
-    /// Agents disconnect or a clipboard read's consent page when one opened it on this session,
-    /// otherwise to the default-handler command.
+    /// Agents disconnect, the question before a close or a clipboard read's consent page when one
+    /// opened it on this session, otherwise to the default-handler command.
     pub(in crate::app) fn close_confirm_page(&mut self, apply: bool) {
         self.close_confirm_page_choosing(apply, None);
     }
@@ -232,6 +232,9 @@ impl App {
         let pending = self.interaction.agent_disconnect.take();
         match pending.filter(|pending| pending.palette_session == session) {
             Some(pending) => self.confirm_agent_disconnect(pending.target, apply),
+            None if self.answer_close_page(apply) => {
+                // When: answer_close_page owned this session, it already closed or kept its target.
+            }
             None if self.close_consent_page(apply, choice) => {
                 // When: close_consent_page owned this session, it already answered the read.
             }

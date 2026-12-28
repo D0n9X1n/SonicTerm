@@ -561,7 +561,7 @@ impl App {
     /// since macOS and Windows focus no minimized window, then focus it, and ask for attention, which
     /// is all a Wayland client may do (the compositor alone moves focus there). Unit tests without a
     /// native window record the request instead.
-    fn focus_native_window(&self, window_id: WindowId) {
+    pub(super) fn focus_native_window(&self, window_id: WindowId) {
         #[cfg(test)]
         self.testing.test_focus_requests.borrow_mut().push(window_id);
         let Some(window) =

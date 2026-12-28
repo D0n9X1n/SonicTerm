@@ -614,6 +614,26 @@ fn click_to_move_defaults_to_any_prompt_and_parses_each_mode() {
     assert!(crate::config::default_config_template().contains("click_to_move = \"any-prompt\""));
 }
 
+/// `[terminal] confirm_close` asks about running programs by default, loads each policy, refuses
+/// any other value, and the template names the default.
+#[test]
+fn confirm_close_defaults_to_running_and_parses_each_policy() {
+    use crate::config::ConfirmClose;
+    assert_eq!(Config::default().terminal.confirm_close, ConfirmClose::Running);
+    for (text, policy) in [
+        ("running", ConfirmClose::Running),
+        ("never", ConfirmClose::Never),
+        ("always", ConfirmClose::Always),
+    ] {
+        let parsed: Config =
+            toml::from_str(&format!("[terminal]\nconfirm_close = \"{text}\"\n")).unwrap();
+        assert_eq!(parsed.terminal.confirm_close, policy, "{text}");
+    }
+    assert!(toml::from_str::<Config>("[terminal]\nconfirm_close = \"ask\"\n").is_err());
+    let template = crate::config::default_config_template();
+    assert!(template.contains("\nconfirm_close = \"running\"\n"));
+}
+
 /// `[terminal] copy_on_select` is on only where it writes a primary selection, both values load,
 /// and the template names this platform's default.
 #[test]

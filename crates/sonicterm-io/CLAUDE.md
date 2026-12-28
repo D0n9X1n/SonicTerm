@@ -12,6 +12,7 @@ process information.
 - `pty_direct.rs` - Unix direct launches: own PTY pair, `execve`-only child, descriptor sweep.
 - `command_resolve.rs` - program resolution for direct command launches.
 - `foreground_proc.rs` - foreground command detection.
+- `terminal_holder.rs` - whether a pane's own shell or a program it runs has the terminal, read once without waiting.
 - `proc_info.rs` - process metadata helpers and the shared name-normalizer re-export.
 - `proc_info_macos.rs`, `fg_select.rs` - exact-size macOS metadata/descriptor reads and pure foreground selection.
 - `lib.rs` - public exports.

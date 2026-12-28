@@ -23,6 +23,7 @@ use winit::window::{Window, WindowId};
 
 use super::{
     child_window,
+    close_confirm::CloseTarget,
     config_apply::{WEIGHT_SCALE_MAX, WEIGHT_SCALE_MIN},
     redraw, App, FrontmostKind, UserEvent,
 };
@@ -59,6 +60,10 @@ impl App {
         if !self.registry.windows.contains_key(&win_id) {
             // When: win_id is stale, it cannot arm a quit prompt on another window.
             return false;
+        }
+        if !is_repeat && self.ask_before_close(CloseTarget::App, Some(win_id)) {
+            // When: `ask_before_close` opened its page, that one question replaces the second press.
+            return true;
         }
         let now = Instant::now();
         match self.quit_hold.on_press(now, is_repeat) {
@@ -224,6 +229,10 @@ impl App {
         if let Some(handled) = self.gate_report_action(action, report_source, true) {
             // When: the frontmost window is a report window and the gate closed, consumed or redirected the action.
             return handled;
+        }
+        if self.ask_before_close_action(action, field_window) {
+            // When: `ask_before_close_action` opened its page, only the answer there closes anything.
+            return true;
         }
         match action {
             Action::CopyToClipboard => self.copy_selection_for_kind(self.frontmost_kind()),

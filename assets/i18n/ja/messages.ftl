@@ -407,3 +407,15 @@ clipboard-read-expiry = 2 分以内に応答がない場合は空の応答が返
 clipboard-write-title = タブ { $tab } のペイン { $pane } にクリップボードへの書き込みを許可しますか?
 clipboard-write-replaces = プログラムのテキストがクリップボードの内容を置き換えます。
 clipboard-write-expiry = 2 分以内に応答がない場合、書き込みは破棄されます。
+
+# 実行中のプログラムが終了する操作の前の確認
+close-confirm-title-pane = このペインを閉じますか?
+close-confirm-title-tab = このタブを閉じますか?
+close-confirm-title-window = このウィンドウを閉じますか?
+close-confirm-title-quit = SonicTerm を終了しますか?
+close-confirm-apply = 閉じる
+close-confirm-quit = 終了
+close-confirm-cancel = キャンセル
+close-confirm-running = { $name } が実行中です。
+close-confirm-running-unnamed = プログラムが実行中です。
+close-confirm-more = ほか { $count } 件。

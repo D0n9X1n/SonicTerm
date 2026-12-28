@@ -407,3 +407,15 @@ clipboard-read-expiry = 2 分钟内未作答时,它会得到空应答。
 clipboard-write-title = 允许标签页 { $tab } 的窗格 { $pane } 写入剪贴板?
 clipboard-write-replaces = 程序的文本会替换剪贴板中的内容。
 clipboard-write-expiry = 2 分钟内未作答时,这次写入会被丢弃。
+
+# 关闭会结束正在运行的程序时先询问
+close-confirm-title-pane = 关闭此窗格?
+close-confirm-title-tab = 关闭此标签页?
+close-confirm-title-window = 关闭此窗口?
+close-confirm-title-quit = 退出 SonicTerm?
+close-confirm-apply = 关闭
+close-confirm-quit = 退出
+close-confirm-cancel = 取消
+close-confirm-running = { $name } 仍在运行。
+close-confirm-running-unnamed = 仍有程序在运行。
+close-confirm-more = 另有 { $count } 个程序。

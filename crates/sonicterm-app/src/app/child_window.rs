@@ -170,17 +170,7 @@ impl App {
             return;
         };
         match event {
-            WindowEvent::CloseRequested => {
-                // When: `event` is `CloseRequested`, release this child's complete native and PTY state.
-                let _ = child;
-                self.close_child_window(win_id);
-                // If this was the last child AND the main window had
-                // been previously drained/hidden, nothing is alive
-                // anymore — exit the loop.
-                if self.should_exit() {
-                    event_loop.expect("native child close").exit();
-                }
-            }
+            WindowEvent::CloseRequested => self.request_window_close(win_id),
             WindowEvent::Resized(size)
                 if resize_renderer_and_split_panes(child, size.width, size.height) =>
             {

@@ -375,6 +375,8 @@ pub struct TerminalConfig {
     /// Copy a selection as soon as the button is released: to the primary selection on Linux,
     /// where it is on by default, and to the clipboard on macOS and Windows, where it is off.
     pub copy_on_select: bool,
+    /// When closing or quitting asks first; see [`ConfirmClose`].
+    pub confirm_close: ConfirmClose,
 }
 
 /// Whether a plain left click inside an OSC 133 shell prompt moves the shell's cursor there.
@@ -708,6 +710,7 @@ impl Default for TerminalConfig {
             clipboard_write_limit_bytes: DEFAULT_CLIPBOARD_WRITE_LIMIT_BYTES,
             click_to_move: ClickToMove::default(),
             copy_on_select: cfg!(target_os = "linux"),
+            confirm_close: ConfirmClose::default(),
         }
     }
 }
@@ -933,6 +936,8 @@ fn write_template_if_absent(path: &Path) -> Result<()> {
 #[path = "config_tests.rs"]
 mod config_tests;
 
+#[path = "config_close.rs"]
+mod close;
 #[path = "config_persist.rs"]
 mod persist;
 #[path = "config_status_save.rs"]
@@ -947,6 +952,7 @@ pub use mcp::{
     MAX_MCP_CONNECTIONS,
 };
 
+pub use close::ConfirmClose;
 pub use persist::FamilySave;
 #[cfg(test)]
 use persist::LineEnding;

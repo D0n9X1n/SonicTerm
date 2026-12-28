@@ -163,6 +163,20 @@ impl App {
                 }
             }
             TabPress::Close(tab_index) => {
+                // When: `press` is `Close`, a tab that runs a program asks before it goes.
+                let tab = self
+                    .registry
+                    .windows
+                    .get(&window)
+                    .and_then(|state| state.tabs.tabs().get(tab_index).map(|tab| tab.id));
+                let asked = tab.is_some_and(|tab| {
+                    let target = super::close_confirm::CloseTarget::Tab { window, tab };
+                    self.ask_before_close(target, Some(window))
+                });
+                if asked {
+                    // When: `asked` opened the question, the tab stays until its answer.
+                    return;
+                }
                 if is_main {
                     self.close_tab_at(tab_index);
                 } else {

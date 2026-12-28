@@ -20,6 +20,7 @@ pub mod pty;
 pub mod pty_backend_feasibility;
 mod reply_spill_pool;
 mod reply_spool;
+pub mod terminal_holder;
 mod thread_priority;
 pub use input_observer::InputSubscription;
 pub use thread_priority::enter_interactive_thread;

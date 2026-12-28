@@ -66,7 +66,8 @@ macOS 的应用修饰键是 `Cmd`。Windows 和 Linux 使用 `Alt`，这样大�
 
 macOS 中，第一次按 `Cmd+Q` 会显示 **Press ⌘Q one more time to quit**。
 按键自动重复不会确认退出。提示会在 5 秒后失效。原生菜单中的
-**Quit SonicTerm** 会立即退出。
+**Quit SonicTerm** 不需要第二次按键。仍有程序在运行时，两者都会改为在一个页面上询问，
+该页面代替第二次按键；见[用法](Usage-zh-CN)。
 
 已有的 keymap 文件保留它自己的绑定，因此清除回滚历史等新的默认快捷键，只有在你添加绑定后才会生效。
 命令面板始终列出该操作。

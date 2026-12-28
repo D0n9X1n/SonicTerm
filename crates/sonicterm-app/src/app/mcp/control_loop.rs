@@ -206,17 +206,8 @@ impl App {
             // When: it is the main window's `last_tab`, closing it would quit SonicTerm.
             return Refusal::LastTab.reply();
         }
-        if leaves > 1 {
-            self.close_pty_pane(pane_id);
-        } else if location.is_main {
-            // When: the sole leaf `is_main`, its tab closes and an emptied main window is reaped.
-            self.close_tab_at(location.tab_index);
-            self.reap_empty_main_window_after_close();
-        } else {
-            // When: neither several `leaves` nor `is_main`, the child's tab closes and an emptied
-            // child window reaps itself.
-            self.close_tab_at_in_child(location.window_id, location.tab_index);
-        }
+        // An agent's close never opens the user's question: the tool's contract is to close now.
+        self.close_located_pane(location, pane_id);
         tracing::info!(target: "mcp", pane = pane_id, "agent closed pane");
         LoopReply::Closed
     }

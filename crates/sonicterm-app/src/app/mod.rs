@@ -161,6 +161,7 @@ mod child_tabs;
 mod child_window;
 mod child_window_pointer;
 mod child_window_redraw;
+mod close_confirm;
 mod command_events;
 use command_events::append_bounded_command_events;
 pub use command_events::{poll_command_events_for_child_window, poll_command_events_for_tab_state};

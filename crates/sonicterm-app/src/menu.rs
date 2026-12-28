@@ -140,7 +140,7 @@ pub fn blueprint() -> MenuBlueprint {
                     // confirmation handled on winit's keyboard path. Giving the
                     // NSMenu item a ⌘Q key equivalent would let AppKit consume
                     // the chord first and quit immediately, defeating the guard.
-                    // Clicking this item quits right away.
+                    // Clicking this item needs no second step, and asks only about running programs.
                     key: "",
                     mods: None,
                     binding: Action(sonicterm_cfg::keymap::Action::QuitApp),

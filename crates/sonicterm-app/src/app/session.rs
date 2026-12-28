@@ -150,6 +150,7 @@ impl App {
                 window_rename_target: None,
                 tab_edit_target: None,
                 agent_disconnect: None,
+                pending_close: None,
                 pointer_window: None,
                 wheel: Default::default(),
                 synthesizing_pointer: false,

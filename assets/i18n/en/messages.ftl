@@ -407,3 +407,15 @@ clipboard-read-expiry = Without an answer in 2 minutes it gets an empty reply.
 clipboard-write-title = Let tab { $tab }, pane { $pane } write to the clipboard?
 clipboard-write-replaces = The program's text replaces what the clipboard holds.
 clipboard-write-expiry = Without an answer in 2 minutes the write is dropped.
+
+# The question before closing something that would end a running program
+close-confirm-title-pane = Close this pane?
+close-confirm-title-tab = Close this tab?
+close-confirm-title-window = Close this window?
+close-confirm-title-quit = Quit SonicTerm?
+close-confirm-apply = Close
+close-confirm-quit = Quit
+close-confirm-cancel = Cancel
+close-confirm-running = { $name } is still running.
+close-confirm-running-unnamed = A program is still running.
+close-confirm-more = And { $count } more.
