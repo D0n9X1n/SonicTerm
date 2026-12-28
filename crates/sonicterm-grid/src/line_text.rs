@@ -34,10 +34,6 @@ pub(crate) struct RowBuffers {
 
 /// The most boxes kept: about one row of linked text.
 const MAX_MARKED_CELLS: usize = 128;
-/// The most combining marks on a line that is stored unseen. The whole screen is printed anew after such lines,
-/// and more marks than there are kept boxes would each cost an allocation.
-const MAX_UNSEEN_MARKS: usize = MAX_MARKED_CELLS / 32;
-
 impl RowBuffers {
     /// Drop the cells of an evicted row, whose buffer another row takes next, and keep their boxes.
     pub(crate) fn empty(&mut self, cells: &mut Vec<Cell>) {
@@ -205,7 +201,8 @@ impl Line {
     }
 
     /// A row of `columns` with `text`, which [`Self::pack_text_for_history`] can store as text. `None` when it
-    /// does not fit on one row, its cells would be smaller, or it has more than [`MAX_UNSEEN_MARKS`].
+    /// does not fit on one row, its cells would be smaller, or a letter has marks: how such a row is stored depends on how
+    /// it was written.
     pub(crate) fn text_of(text: &str, columns: usize, buffers: &mut RowBuffers) -> Option<Self> {
         let mut line = Self::from_flat(Vec::new());
         *line.row.storage_mut() = buffers.text(columns);
@@ -215,9 +212,8 @@ impl Line {
         };
         // Packing judges the row without its trailing blanks, so they must not count here either.
         row.drop_repeated_fill();
-        let few_boxes = row.fat_bytes() <= MAX_UNSEEN_MARKS * MARK_BOX_BYTES;
-        if run.bytes == text.len() && few_boxes && row.saves() && row.ends_plain() {
-            // When: the whole run fits with `few_boxes` and `row` saves memory, history can take it.
+        if run.bytes == text.len() && row.fat == 0 && row.saves() && row.ends_plain() {
+            // When: the whole run fits, needs no box and `row` saves memory, history can take it.
             return Some(line);
         }
         let mut row = std::mem::replace(row, Box::new(PackedRow::empty()));
@@ -225,6 +221,16 @@ impl Line {
         row.restart();
         buffers.codes = Some(row);
         None
+    }
+
+    /// Give the buffer of a text row that is not needed back to `buffers`.
+    pub(crate) fn discard_text(mut self, buffers: &mut RowBuffers) {
+        if let LineStorage::Packed { mut row, .. } =
+            std::mem::replace(self.row.storage_mut(), LineStorage::Flat(Vec::new()))
+        {
+            row.restart();
+            buffers.codes = Some(row);
+        }
     }
 
     /// Replace this history row of plain text with `text`, or return false when it holds anything else, or its

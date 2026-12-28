@@ -297,6 +297,15 @@ fn the_memory_budget_gives_up_the_same_rows() {
         ("only blanks", 4_000, 10_000, "      \r\n".to_owned(), 600),
         ("a full row of one letter", 4_000, 10_000, "x".repeat(4_000) + "\r\n", 600),
         ("plain rows past the budget", 160, 250_000, "ab".repeat(60) + "\r\n", 116_000),
+        (
+            "marks past the budget",
+            160,
+            250_000,
+            "ab".repeat(55) + &"e\u{301}".repeat(3) + "\r\n",
+            116_000,
+        ),
+        ("letters past the budget", 160, 250_000, "ab \u{e9}\u{4e2d}".repeat(18) + "\r\n", 90_000),
+        ("tabs past the budget", 160, 250_000, "ab\tcd ef ".repeat(9) + "\r\n", 116_000),
         ("wrapped rows past the budget", 160, 250_000, "ab".repeat(130) + "\r\n", 60_000),
     ];
     for (context, columns, history, line, count) in cases {
@@ -310,7 +319,7 @@ fn the_memory_budget_gives_up_the_same_rows() {
         // One line at a time never holds a screen of lines.
         (0..count).for_each(|_| drop(cut.advance(line.as_bytes())));
         // One letter of its own costs more as text than as cells, so the writer stores that line.
-        let stores = context != "blanks behind the text";
+        let stores = !["blanks behind the text", "marks past the budget"].contains(&context);
         assert_eq!(whole.performer.unseen_bytes > text.len() / 2, stores, "{context}");
         assert_eq!(cut.performer.unseen_bytes, 0, "{context}");
         let counts = |parser: &Parser| {

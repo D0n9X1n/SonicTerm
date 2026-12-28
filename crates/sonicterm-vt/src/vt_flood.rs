@@ -18,6 +18,9 @@ pub(super) struct TextAhead {
 /// With this many lines in a row that have to be written, looking ahead in the rest is not worth it.
 const MAX_REFUSED_LINES: usize = 2;
 
+/// Behind a line that has to be written, this much text is written before the next look ahead.
+const UNSTORED_BYTES: usize = 4096;
+
 impl Performer {
     /// With `offset` just behind a line feed in `bytes`, take the lines from there on that scroll off the
     /// screen within `bytes`, and return their length. `ahead` belongs to `bytes` and the scroll region.
@@ -42,14 +45,20 @@ impl Performer {
             // When: the lines are `kept`, only plain ones from the first column on are stored at once.
             return 0;
         }
+        // With mode 2027 on, only the writer knows which characters share a cell.
+        let valid = [valid_text, |_: &[u8]| ""][usize::from(self.grapheme_clusters)];
         // Each byte is looked at once, however often the text is interrupted.
         let fresh = offset >= ahead.end;
+        if fresh && kept && !self.grid.stores_first_line(&bytes[offset..], valid) {
+            // When: the lines are `kept` and stores_first_line is false, those behind it are likely the same.
+            let end = bytes.len().min(offset + UNSTORED_BYTES);
+            *ahead = TextAhead { end, last_screen: offset, refused: 0 };
+            return 0;
+        }
         if fresh {
             let length = flowing_text_len(&bytes[offset..]);
             *ahead = TextAhead { end: offset + length, last_screen: offset, refused: 0 };
         }
-        // With mode 2027 on, only the writer knows which characters share a cell.
-        let valid = [valid_text, |_: &[u8]| ""][usize::from(self.grapheme_clusters)];
         let text = &bytes[offset..ahead.end];
         if !kept {
             // When: the lines are not `kept`, one look skips all there is to skip.

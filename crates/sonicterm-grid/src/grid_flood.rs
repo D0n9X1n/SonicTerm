@@ -200,6 +200,16 @@ impl Grid {
         length
     }
 
+    /// Whether [`Self::store_unseen_lines`] can take the first line of `text`, so far as its characters tell.
+    pub fn stores_first_line(&mut self, text: &[u8], valid_text: impl Fn(&[u8]) -> &str) -> bool {
+        if matches!(text.get(printable_ascii_len(text)), Some(b'\r' | b'\t')) {
+            // When: matches! finds a line end or a tab behind the ASCII, the rest of the line is not looked at.
+            return true;
+        }
+        let line = Line::text_of(valid_text(text), usize::from(self.cols), &mut self.row_buffers);
+        line.map(|line| line.discard_text(&mut self.row_buffers)).is_some()
+    }
+
     /// Store the lines at the start of `text` in history, as if each had been printed in the default style on the
     /// bottom row. The caller makes sure that a screen of further lines follows `text`, which are then printed
     /// from the top row. `valid_text` is that of [`Self::skip_unseen_text`]. Returns the length taken: whole
