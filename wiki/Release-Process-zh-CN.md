@@ -191,8 +191,9 @@ manifest/download 集成检查。
   [仓库与工具链](Repository-and-Toolchain-zh-CN) 中的原生依赖流程审查每个 `update` 行；
 - 对照当前 config、logging、input、palette、rendering、window、platform 和 package 行为，
   检查 README 与所有受影响 Wiki 页面；
+- 根据即将打 tag 的代码最近一次托管对比的结果，把 README 与[性能](Performance-History-zh-CN)页面中的数字更新到该版本，中英文都要更新；
 - 启动 package，测试备用屏幕进入/退出、滚动、繁忙窗格、标签页拖出与子进程清理，
   并在相关场景检查 adapter 日志。
 
 推送后，验证每个 release job，以及实际上传的精确资产和 checksum。本地生成 package 不等于发布。
-然后用该次 release 运行的对比表格更新 README 与[性能](Performance-History-zh-CN)页面，中英文都要更新。
+然后用该次 release 运行的数字替换 README 与[性能](Performance-History-zh-CN)页面中的数字，中英文都要替换。

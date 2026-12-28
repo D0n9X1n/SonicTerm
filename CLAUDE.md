@@ -585,7 +585,9 @@ release runs in the same rounds, and no row may be clearly worse than there. If 
 is published. Rerun a failed comparison job once
 (`gh run rerun <run-id> --failed`), because hosted machines vary. If it fails again, fix the cause
 and release under a new version. The job summary shows the numbers and the lost rows either way.
-After publishing, update README and `wiki/Performance-History.md` in both languages from that run, and
+Every release plan includes the performance numbers. Before tagging, update README and
+`wiki/Performance-History.md` in both languages to the new version from the latest hosted comparison of
+its code. After publishing, replace those numbers with the ones of the release's own run, and
 in the same pull request pin the new release as `SonicTerm previous` in `scripts/terminal-compare.json`
 and `scripts/terminal_compare_windows.json`. Pin full releases only, never a prerelease: the next tag is
 refused unless GitHub's latest full release is pinned.

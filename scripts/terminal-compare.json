@@ -1,8 +1,8 @@
 {
   "SonicTerm previous": {
-    "version": "v1.6.5",
-    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.5/SonicTerm-v1.6.5-mac-aarch64.dmg",
-    "sha256": "1808abe61572ff659d089b3df616b1018e674c2772a671246893541bf23ddabd",
+    "version": "v1.6.6",
+    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.6/SonicTerm-v1.6.6-mac-aarch64.dmg",
+    "sha256": "b93f0543eb074b31e3b56f661b9daac6e4b708182c02e30c7bf0d8f41b4b80fb",
     "app": "SonicTerm.app"
   },
   "Ghostty": {

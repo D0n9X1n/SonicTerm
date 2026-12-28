@@ -233,10 +233,11 @@ Before pushing a tag:
   [Repository and Toolchain](Repository-and-Toolchain);
 - compare README and every affected wiki page with current config, logging,
   input, palette, rendering, window, platform, and package behavior;
+- update the numbers in README and on the [Performance](Performance-History) page, in both languages, to the
+  version about to be tagged, from the latest hosted comparison of its code;
 - launch the package, exercise alternate-screen entry/exit, scrolling, busy
   panes, tab tear-out and child cleanup, and inspect adapter logs where relevant.
 
 After pushing, verify every release job and the exact uploaded assets and
-checksums. A local package build is not publication. Then update README and the
-[Performance](Performance-History) page, in both languages, from the comparison tables of that release
-run.
+checksums. A local package build is not publication. Then replace the numbers in README and on the
+[Performance](Performance-History) page, in both languages, with those of that release run.
