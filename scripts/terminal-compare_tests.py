@@ -390,6 +390,36 @@ class RecordTests(unittest.TestCase):
                 with self.assertRaises(compare.Failed):
                     compare.run(args)
 
+    def measured(self, slower, blocks=5, terminals=("SonicTerm", compare.PREVIOUS, "kitty")):
+        """The file of a run in which SonicTerm's output takes twice as long in the blocks `slower`."""
+        def run_one(name, _app, block, _args):
+            return record(name, block, 50 if name == "SonicTerm" and block in slower else 100)
+
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder, "out.json")
+            args = argparse.Namespace(app=[f"{name}=/one" for name in terminals], blocks=blocks, samples=100, mib=1, out=out,
+                                      pause_s=0, wezterm_front_end=None, left_out=[])
+            with mock.patch.object(compare, "run_one", side_effect=run_one), \
+                    mock.patch.object(compare, "machine", return_value="chip"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                compare.run(args)
+            return json.loads(out.read_text())
+
+    def test_only_a_suspected_loss_adds_five_rounds_of_both_builds(self):
+        """An ordinary comparison stays at five, and the other terminals have no part in this question."""
+        data = self.measured(slower=range(5))
+        added = [(entry["terminal"], entry["block"]) for entry in data["records"][15:]]
+        self.assertEqual(sorted(added), sorted((name, block) for name in ("SonicTerm", compare.PREVIOUS) for block in range(5, 10)))
+        self.assertEqual(data["added_blocks"], 5)
+        self.assertIn("Output speed, plain (MiB/s)", data["suspected"])
+        compare.table().check_document(data)
+        with self.assertRaises(compare.Failed):
+            compare.table().check_document({**data, "records": data["records"][:-1]})
+        for ordinary in (self.measured(slower=range(3)), self.measured(slower=range(4), blocks=4),
+                         self.measured(slower=range(10), blocks=10), self.measured(range(5), terminals=("SonicTerm", "kitty"))):
+            self.assertEqual((ordinary["added_blocks"], ordinary["suspected"]), (0, []))
+            self.assertEqual(len(ordinary["records"]), len(ordinary["terminals"]) * ordinary["blocks"])
+
     def test_empty_or_endless_settings_are_refused(self):
         for text in ("0", "-1", "nan", "inf"):
             with self.subTest(text), self.assertRaises(argparse.ArgumentTypeError):
@@ -494,16 +524,21 @@ class ReportTests(unittest.TestCase):
         with mock.patch.multiple(rules, **small):
             return self.report(data, require_lead="v1.6.4")
 
-    def against_previous(self, worse_blocks=5, **changes):
-        """A comparison SonicTerm leads, in whose first `worse_blocks` rounds its record gets `changes`."""
-        records = [record(name, block, speed) for block in range(5)
-                   for name, speed in (("SonicTerm", 100), (compare.PREVIOUS, 100), ("kitty", 10))]
+    def against_previous(self, worse_blocks=5, worse_later=5, **changes):
+        """A comparison SonicTerm leads, in whose first `worse_blocks` rounds its record gets `changes`. Five more
+        rounds of both builds follow, `worse_later` of them with the changes too, or none if that is None."""
+        speeds = {"SonicTerm": 100, compare.PREVIOUS: 100, "kitty": 10}
+        later = 0 if worse_later is None else 5
+        records = [record(name, block, speed) for block in range(5 + later)
+                   for name, speed in speeds.items() if block < 5 or name != "kitty"]
         for entry in records:
             entry["startup_ms"] = 900.0 if entry["terminal"] == "kitty" else entry["startup_ms"]
-            if entry["terminal"] == "SonicTerm" and entry["block"] < worse_blocks:
+            if entry["terminal"] == "SonicTerm" and (
+                    entry["block"] < worse_blocks if entry["block"] < 5 else entry["block"] < 5 + worse_later):
                 entry |= {key: change(entry[key]) for key, change in changes.items()}
         names = ("SonicTerm", compare.PREVIOUS, "kitty")
-        return self.small_lead(document(records, terminals=names, blocks=5))
+        return self.small_lead({**document(records, terminals=names, blocks=5), "added_blocks": later,
+                                "suspected": ["a row"] if later else []})
 
     def test_a_row_that_got_clearly_worse_stops_a_release_that_still_leads(self):
         """Each change costs at most the row it is in, so counting best rows alone would publish all of them."""
@@ -518,34 +553,53 @@ class ReportTests(unittest.TestCase):
         ):
             with self.subTest(row):
                 table, error = self.against_previous(**changes)
-                self.assertIn("**which stops the release**", table)
+                self.assertIn("which **stops the release**", table)
                 self.assertRegex(error, r"^clearly worse than the previous release: .*" + re.escape(row))
                 # A slow machine can explain some rounds, so they are reported and decide nothing.
-                table, error = self.against_previous(worse_blocks=3, **changes)
-                self.assertIsNone(error)
-                self.assertIn(f"- {row}: ", table)
-                self.assertIn("so in 3 of 5 blocks, which can be chance", table)
-                self.assertIn(f"| {row} | ", table)
+                for later, counted in (None, "3 of 5"), (4, "7 of 10"):
+                    table, error = self.against_previous(3, later, **changes)
+                    self.assertIsNone(error)
+                    self.assertIn(f"- {row}: ", table)
+                    self.assertIn(f"so in {counted} blocks, which can be chance", table)
+                    self.assertIn(f"| {row} | ", table)
 
     def slower(self, factor):
         """A change that makes every output take `factor` times as long."""
         return {"cases": lambda cases: {case: {**entry, "elapsed_ns": int(entry["elapsed_ns"] * factor)}
                                         for case, entry in cases.items()}}
 
-    def test_only_a_loss_of_twice_the_limit_may_have_one_good_round(self):
-        """With five rounds a chance loss often fills four, but hardly ever one of twice the limit."""
-        for factor, worse_blocks, change, stopped in ((2, 5, "-50.0%", True), (2, 4, "-50.0%", True), (2, 3, "-50.0%", False),
-                                                      (1.15, 5, "-13.0%", True), (1.15, 4, "-13.0%", False)):
-            with self.subTest(factor=factor, worse_blocks=worse_blocks):
-                table, error = self.against_previous(worse_blocks, **self.slower(factor))
+    def test_ten_rounds_decide_and_spare_a_round_or_two(self):
+        """Five rounds alone would refuse builds that did not change: chance fills five rounds far more often than ten."""
+        for factor, worse_later, stopped in ((2, 5, True), (2, 3, True), (2, 2, False), (1.15, 4, True), (1.15, 3, False)):
+            with self.subTest(factor=factor, worse_later=worse_later):
+                table, error = self.against_previous(5, worse_later, **self.slower(factor))
                 self.assertEqual("clearly worse" in (error or ""), stopped, table)
-                self.assertIn(f"| Output speed, color (MiB/s) | {change} | {worse_blocks} of 5 blocks |", table)
+                self.assertIn(f"| {5 + worse_later} of 10 blocks |", table)
+
+    def test_a_loss_that_five_rounds_suspect_stays_open_until_five_more_ran(self):
+        """A file without them must neither pass nor be called a loss."""
+        for factor, worse_blocks, suspected in ((2, 5, True), (2, 4, True), (2, 3, False), (1.15, 5, True), (1.15, 4, False)):
+            with self.subTest(factor=factor, worse_blocks=worse_blocks):
+                table, error = self.against_previous(worse_blocks, None, **self.slower(factor))
+                self.assertEqual("needs 5 more rounds of both builds" in (error or ""), suspected, table)
+                self.assertNotIn("clearly worse", error or "")
+                self.assertEqual("which five more rounds must decide" in table, suspected, table)
+
+    def test_the_added_rounds_are_reported_and_change_nothing_else(self):
+        """The other terminals did not run in them, so the table and the lead rest on the first five alone."""
+        table, error = self.against_previous(5, 0, **self.slower(2))
+        self.assertIsNone(error)
+        self.assertIn("\nFive rounds suspected a loss since the previous release in a row, so 5 more rounds of only SonicTerm "
+                      "and SonicTerm previous followed. All 10 decide about losses; the table above has the first 5.\n", table)
+        self.assertIn("| **50** (50–50) | 100 (100–100) | 10 (10–10) |", self.plain_row(table))
+        self.assertIn("Valid runs out of 5: SonicTerm 5, SonicTerm previous 5, kitty 5. Failed runs: 0.", table)
+        self.assertNotIn("more rounds", self.against_previous(0, None)[0])
 
     def test_a_small_loss_or_any_gain_does_not_stop_a_release(self):
         """Two builds of the same code differ by a few percent, and an idle one by a share of nearly nothing."""
         for changes in ({}, {"startup_ms": lambda value: value * 1.2}, {"startup_ms": lambda value: value / 9},
                         {"idle_cpu_percent": lambda value: value + 0.2}):
-            table, error = self.against_previous(**changes)
+            table, error = self.against_previous(worse_later=None, **changes)
             self.assertIsNone(error)
             self.assertIn("by more than the limit: no row.", table)
 
@@ -591,15 +645,13 @@ class ReportTests(unittest.TestCase):
 
         with mock.patch.object(self, "small_lead", side_effect=lambda data: data):
             worse = self.against_previous(peak_footprint_bytes=lambda value: value * 2)
-            mostly = self.against_previous(4, peak_footprint_bytes=lambda value: value * 2)
-            same = self.against_previous()
+            same = self.against_previous(worse_later=None)
         self.assertIn("clearly worse", self.small_lead(changed(worse, {0, 3}, "kitty"))[1])
         self.assertIsNone(self.small_lead(changed(same, {0, 3}, "kitty"))[1])
         self.assertIsNone(self.small_lead(changed(same, {0}, compare.PREVIOUS))[1])
         self.assertIn("too few blocks have both builds", self.small_lead(changed(same, {0, 1}, compare.PREVIOUS))[1])
-        # A lost round is not a good one, but it leaves no room for a good one either.
-        self.assertIn("clearly worse", self.small_lead(changed(worse, {0}, compare.PREVIOUS))[1])
-        self.assertIsNone(self.small_lead(changed(mostly, {0}, compare.PREVIOUS))[1])
+        self.assertIn("clearly worse", self.small_lead(changed(worse, {7}, compare.PREVIOUS))[1])
+        self.assertIn("too few blocks have both builds", self.small_lead(changed(worse, {7, 8}, compare.PREVIOUS))[1])
 
     def test_a_row_may_be_worse_by_exactly_its_limit(self):
         """Rounding must not turn the largest loss that is allowed into a refusal, in either direction."""

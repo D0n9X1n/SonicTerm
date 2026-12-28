@@ -92,10 +92,20 @@ rounds or fewer count.
 
 Leading is not enough, because a row that SonicTerm already loses could get worse without changing the
 count. A row is clearly worse when its median is worse than the previous release's by more than its
-limit, and so is every one of the five rounds. A loss of more than twice the limit may have one good round.
-This uses every round both builds of SonicTerm finished,
-also when another terminal failed it. A round that one of the two missed is not a good one, and the release is
-refused when more than one is missing:
+limit, and so are enough of the rounds:
+
+| Rounds | Worse than the limit | Worse than twice the limit | Then |
+| --- | --- | --- | --- |
+| five | in every round | in all but one | a loss is suspected |
+| ten | in all but one | in all but two | the release is refused |
+
+Five rounds alone cannot tell a loss from chance well enough. So when they suspect one in any row, five more
+rounds of only the two builds of SonicTerm follow, and all ten decide about every row. The summary says so and
+names the suspected rows. The table and the best rows still come from the first five. A comparison without
+suspicion ends after five.
+
+Every round both builds of SonicTerm finished counts here, also when another terminal failed it. The release is
+refused when one of them missed more than one round. The limits are:
 
 | Row | Limit |
 | --- | --- |

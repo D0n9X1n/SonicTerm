@@ -31,7 +31,7 @@ SPEC.loader.exec_module(core)
 SCHEMA = "upstream-bench-1"
 PINS = Path(__file__).with_suffix(".json")
 SYSTEMS = ("macos", "windows", "linux")
-LINUX = sys.platform.startswith("linux")
+LINUX, WINDOWS = sys.platform.startswith("linux"), sys.platform == "win32"
 LINUX_FONT = "DejaVu Sans Mono"
 DISTRIBUTION = "bench"
 # Each benchmark, what its table shows, and whether a smaller number is better.
@@ -48,6 +48,9 @@ PAUSE_S = 2.0
 # What the terminal runs. One TERM for all, so that `tput` gives every terminal the same output to read.
 INSIDE = r"""#!/bin/bash
 out="$1" tool="$2" tools="$3" repetitions="$4"
+# The runner finds its terminal from this process upwards. Windows does not list the processes of WSL, so there
+# the program that started WSL published its own number before.
+[ -e "$out/pid" ] || echo "$$" > "$out/pid"
 export TERM=xterm-256color
 if [ "$(uname)" = Darwin ]; then
   # vtebench's scripts append what `ps` answers to /dev/. macOS ends it with a space, which names no device.
@@ -70,6 +73,15 @@ stty size > "$out/size-after"
 mv "$out/done.partial" "$out/done"
 # The runner ends the terminal, so that none closes by itself while it is still measured.
 sleep 60
+"""
+# On Windows the terminal runs this, which starts WSL in the same console and waits for it.
+ENTER = """import os
+import subprocess
+import sys
+
+with open(sys.argv[1], "w") as file:
+    file.write(str(os.getpid()))
+sys.exit(subprocess.run(sys.argv[2:]).returncode)
 """
 
 
@@ -201,29 +213,26 @@ def end_process(pid, started):
 
 def inside_path(path):
     """`path` as the shell inside the terminal sees it, which on Windows is one of WSL."""
-    if sys.platform != "win32":
+    if not WINDOWS:
         return str(path)
     return f"/mnt/{path.drive[0].lower()}{path.as_posix()[2:]}"
 
 
-def shell_command(arguments):
-    """The command a terminal runs: bash, which on Windows is the one of the WSL distribution."""
-    if sys.platform != "win32":
-        return ["/bin/bash", *arguments]
-    return [wsl(), "-d", DISTRIBUTION, "-u", "root", "--", "/bin/bash", *arguments]
+def shell_command(scratch, arguments):
+    """The command a terminal runs: bash with the script `INSIDE`, which on Windows is the bash of the WSL
+    distribution. Either way a process of this system that descends from the terminal leaves its number in the
+    file `pid`."""
+    script, starter = scratch / "inside.sh", scratch / "enter.py"
+    script.write_text(INSIDE, newline="\n")
+    shell = ["/bin/bash", inside_path(script), inside_path(scratch), *arguments]
+    if not WINDOWS:
+        return shell
+    starter.write_text(ENTER)
+    return [sys.executable, "-I", str(starter), str(scratch / "pid"), wsl(), "-d", DISTRIBUTION, "-u", "root", "--", *shell]
 
 
 def wsl():
     return str(Path(os.environ["SystemRoot"], "System32", "wsl.exe"))
-
-
-def terminal_pid(binary, before):
-    """The process of `binary` that this run opened, or None while there is none."""
-    wanted = os.path.normcase(os.path.realpath(binary))
-    for pid, (_, path) in host().processes().items():
-        if pid not in before and path and os.path.normcase(os.path.realpath(path)) == wanted:
-            return pid
-    return None
 
 
 def kitten_rates(text):
@@ -233,13 +242,23 @@ def kitten_rates(text):
 
 
 def vtebench_samples(text):
-    """Each case's samples in milliseconds from vtebench's own data file."""
+    """Each case's samples in milliseconds from vtebench's own data file. A case it names without measuring it, or
+    a row that does not fit the names, would lose a result without a word, so either is refused."""
     header, *lines = text.splitlines() or [""]
-    columns = {name: [] for name in header.split()}
-    for line in lines:
-        for name, value in zip(columns, line.split()):
+    names = header.split()
+    columns = {name: [] for name in names}
+    if len(columns) != len(names):
+        raise core.Failed("vtebench named a case twice")
+    for number, line in enumerate(lines, 1):
+        values = line.split()
+        if len(values) != len(names):
+            raise core.Failed(f"vtebench's row {number} has {len(values)} of {len(names)} columns")
+        for name, value in zip(names, values):
             if value != "_":
                 columns[name].append(int(value))
+    missing = [name for name, samples in columns.items() if not samples]
+    if missing:
+        raise core.Failed(f"vtebench has no sample of {', '.join(missing)}")
     return columns
 
 
@@ -262,9 +281,8 @@ def run_one(name, app, tool, args):
     """Open `name`, run `tool` in it, end it, and return what the tool and the system reported."""
     with tempfile.TemporaryDirectory(prefix="upstream-", ignore_cleanup_errors=True) as folder:
         scratch = Path(folder).resolve()
-        script, said = scratch / "inside.sh", scratch / "terminal.log"
-        script.write_text(INSIDE, newline="\n")
-        command = shell_command([inside_path(script), inside_path(scratch), tool, args.tools, str(args.repetitions)])
+        said = scratch / "terminal.log"
+        command = shell_command(scratch, [tool, args.tools, str(args.repetitions)])
         argv, extra, binary = host().launch_plan(name, app, scratch, command, args.wezterm_front_end)
         before = set(host().processes())
         with said.open("wb") as log:
@@ -277,9 +295,7 @@ def run_one(name, app, tool, args):
                 if time.monotonic() > deadline or process.poll() not in (None, 0):
                     raise core.Failed(f"{tool} never began{core.last_words(said)}")
                 time.sleep(0.01)
-            pid = terminal_pid(binary, before)
-            if pid is None:
-                raise core.Failed(f"no new process of {binary}")
+            pid = core.owner_of(int((scratch / "pid").read_text()), binary, host().processes(), before)
             first, began_s = host().usage(pid), time.monotonic()
             while not (scratch / "done").exists():
                 if time.monotonic() > deadline:
@@ -296,7 +312,7 @@ def run_one(name, app, tool, args):
             if process.poll() is None:
                 process.kill()
             process.wait(timeout=10)
-            if sys.platform == "win32":
+            if WINDOWS:
                 # A benchmark that lost its terminal would go on in WSL and slow the next run.
                 core.helper([wsl(), "--terminate", DISTRIBUTION])
 
@@ -345,7 +361,7 @@ def table_of(tool, rounds):
     for record in (record for data in rounds for record in data["records"] if record["tool"] == tool):
         # A round counts once, however many samples its machine took.
         values = record["rates"] if tool == "kitten" else {
-            case: statistics.median(samples) for case, samples in record["samples_ms"].items() if samples}
+            case: statistics.median(samples) for case, samples in record["samples_ms"].items()}
         for case, value in values.items():
             rows.setdefault(case, {}).setdefault(record["terminal"], []).append(value)
     print(f"\n### {title}\n\n| | " + " | ".join(f"{name} {versions[name]}" for name in names) + " |\n"

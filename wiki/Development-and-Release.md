@@ -160,7 +160,7 @@ from round to round: after as many rounds as terminals, each had every place onc
 to each other twice. The next rounds turn that back to front. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
 has more best rows than every other terminal and no row is clearly worse than in the previous release
-([Release Process](Release-Process#comparison-with-other-terminals)). That needs the five rounds and every terminal a release is
+([Release Process](Release-Process#comparison-with-other-terminals)). When five rounds suspect a loss, `run` adds five more of only the two SonicTerm builds. A lead needs the five rounds and every terminal a release is
 compared with, so a shorter comparison never shows a lead.
 
 ```bash
@@ -281,6 +281,8 @@ and requested history of the comparison. Three rounds run at the same time, each
 
 - The job summary shows one table for each benchmark: the median of the rounds with the range. kitty's counts MB/s, so
   more is better; `vtebench` counts milliseconds, so less is better.
+- The terminal is found from the program inside it upwards, so another window of the same terminal is neither
+  measured nor closed. On Windows that program is the one that starts WSL.
 - A benchmark that fails, skips a case, meets another grid or passes its time limit is listed with the reason
   and costs only its own result. The workflow fails when a terminal has no result of a benchmark in any round.
 - The raw results, with each terminal's CPU time and peak memory, stay with the run as

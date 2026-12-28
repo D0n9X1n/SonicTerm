@@ -12,8 +12,10 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -74,19 +76,35 @@ class ParsingTests(unittest.TestCase):
         """Its columns end at different rows, which it fills with an underscore."""
         self.assertEqual(bench.vtebench_samples("one two\n3 40\n4 _\n"), {"one": [3, 4], "two": [40]})
 
+    def test_a_data_file_without_every_sample_is_refused(self):
+        """A case that is named but was never measured would leave the table without a word."""
+        for text, reason in (("one two\n3 _\n4 _\n", "no sample of two"), ("one two\n", "no sample of one, two"),
+                             ("one two\n3 4\n5\n", "row 2 has 1 of 2 columns"), ("one two\n3 4 5\n", "row 1 has 3 of 2"),
+                             ("one one\n3 4\n", "a case twice")):
+            with self.subTest(text), self.assertRaisesRegex(core.Failed, reason):
+                bench.vtebench_samples(text)
+
 
 @posix_only
 class RunTests(unittest.TestCase):
     """The real runner around a stand-in terminal."""
 
-    def run_round(self, kitten, vtebench="", rows=32, limit_s=20.0, terminals=("SonicTerm", "Ghostty")):
-        """One round in which both tools are the given shell scripts; the file it leaves."""
-        def launch_plan(_name, app, _scratch, command, _front_end=None):
-            return [sys.executable, "-c", TERMINAL, str(rows), *command], {}, app
+    def run_round(self, kitten, vtebench="", rows=32, limit_s=20.0, terminals=("SonicTerm", "Ghostty"), binary=None,
+                  after_listing=()):
+        """One round in which both tools are the given shell scripts; the file it leaves. Each function in
+        `after_listing` runs once, right after the runner listed the processes."""
+        listed = bench.host().processes
+        # The stand-in terminal and this test are the same program, which some systems name by another path.
+        binary = Path(binary or listed()[os.getpid()][1])
 
-        def own_child(_binary, before):
-            return next((pid for pid, (parent, _) in bench.host().processes().items()
-                         if parent == os.getpid() and pid not in before), None)
+        def launch_plan(_name, _app, _scratch, command, _front_end=None):
+            return [sys.executable, "-c", TERMINAL, str(rows), *command], {}, binary
+
+        def processes():
+            table = listed()
+            if after_listing:
+                after_listing.pop()()
+            return table
 
         samples = "\n".join(" ".join(line) for line in (CASES, ["7"] * len(CASES), ["9"] * len(CASES)))
         with tempfile.TemporaryDirectory() as folder:
@@ -102,7 +120,7 @@ class RunTests(unittest.TestCase):
             with mock.patch.object(bench.host(), "launch_plan", side_effect=launch_plan), \
                     mock.patch.object(bench.host(), "app_version", return_value="1.0"), \
                     mock.patch.object(bench.host(), "machine", return_value="chip"), \
-                    mock.patch.object(bench, "terminal_pid", side_effect=own_child), \
+                    mock.patch.object(bench.host(), "processes", side_effect=processes), \
                     mock.patch.object(bench.host(), "end_process", side_effect=lambda pid, _started: os.kill(pid, 9)), \
                     mock.patch.object(bench, "INSIDE", bench.INSIDE.replace("sleep 2\n", "")), \
                     mock.patch.object(bench, "PAUSE_S", 0), contextlib.redirect_stdout(io.StringIO()):
@@ -135,6 +153,29 @@ class RunTests(unittest.TestCase):
         self.assertEqual(sorted(entry["error"] for entry in data["problems"]),
                          ["kitten ended with 3", "vtebench reported 2 of 12 cases"])
 
+    def test_another_window_of_the_same_program_is_neither_measured_nor_ended(self):
+        """A person may open the same terminal during a run. Taking it for the run's own would end their work."""
+        others = []
+
+        def open_another():
+            others.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+            # Until it runs its own program, the list would not show it as one of these.
+            time.sleep(0.5)
+
+        try:
+            data = self.run_round('cat "${0%/*}/../table"', terminals=("SonicTerm",), after_listing=[open_another])
+            self.assertEqual((len(others), others[0].poll()), (1, None))
+            self.assertEqual(data["problems"], [])
+        finally:
+            for other in others:
+                other.kill()
+                other.wait()
+
+    def test_a_shell_outside_the_expected_program_has_no_result(self):
+        """Without its terminal nothing can be measured, and a guess could end another program."""
+        data = self.run_round('cat "${0%/*}/../table"', terminals=("SonicTerm",), binary="/another/program")
+        self.assertEqual({entry["error"] for entry in data["problems"]}, {"the probe does not run inside /another/program"})
+
     def test_another_grid_is_no_result(self):
         """vtebench sizes its output by the window, so another grid is other work."""
         data = self.run_round('cat "${0%/*}/../table"', rows=24, terminals=("SonicTerm",))
@@ -145,6 +186,24 @@ class RunTests(unittest.TestCase):
         opens = 'tty="/dev/$(ps -o tty= -p $$)"; test -c "$tty" && [ "$TERM" = xterm-256color ] && cp "${0%/*}/../samples" "$4"'
         data = self.run_round('cat "${0%/*}/../table"', opens, terminals=("SonicTerm",))
         self.assertEqual(data["problems"], [])
+
+
+class WindowsTests(unittest.TestCase):
+    """The way into WSL, whose processes Windows does not list. The commands can be read anywhere."""
+
+    def test_the_program_that_starts_wsl_is_the_one_windows_knows(self):
+        """The shell's own process id is one of Linux and could name any process of Windows."""
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"SystemRoot": "C:/Windows"}), \
+                mock.patch.object(bench, "WINDOWS", True), \
+                mock.patch.object(bench, "inside_path", side_effect=lambda path: f"/mnt/{path.name}"):
+            command = bench.shell_command(Path(folder), ["kitten", "/opt/tools", "5"])
+            self.assertEqual(command[:4], [sys.executable, "-I", str(Path(folder, "enter.py")), str(Path(folder, "pid"))])
+            self.assertEqual(command[5:], ["-d", "bench", "-u", "root", "--", "/bin/bash", "/mnt/inside.sh",
+                                           f"/mnt/{Path(folder).name}", "kitten", "/opt/tools", "5"])
+            started = subprocess.Popen([*command[:4], sys.executable, "-c", "raise SystemExit(3)"])
+            self.assertEqual(started.wait(timeout=30), 3)
+            self.assertEqual(Path(folder, "pid").read_text(), str(started.pid))
+        self.assertIn('[ -e "$out/pid" ] ||', bench.INSIDE, "the shell must not replace that id by its own")
 
 
 class LinuxTests(unittest.TestCase):

@@ -17,7 +17,8 @@ def check_document(data):
             raise core.Failed("the file states another setup than this version measures")
         if len(data["terminals"]) != len(set(data["terminals"])):
             raise core.Failed("the file lists a terminal twice")
-        wanted = {(name, block) for name in data["terminals"] for block in range(data["blocks"])}
+        wanted = {(name, block) for name in data["terminals"] for block in range(data["blocks"])} | {
+            (name, data["blocks"] + block) for name in ("SonicTerm", core.PREVIOUS) for block in range(data.get("added_blocks", 0))}
         for record in data["records"]:
             core.check_record(record, samples, mib)
         listed = [(entry["terminal"], entry["block"]) for entry in data["records"] + data["problems"]]
@@ -50,11 +51,12 @@ def figures(record):
 
 
 def shared_blocks(data):
-    """The blocks in which every terminal has a valid run: only there did they meet the same conditions."""
+    """The blocks in which every terminal has a valid run: only there did they meet the same conditions. The
+    added ones of both builds of SonicTerm are no part of the comparison with the others."""
     finished = {}
     for record in data["records"]:
         finished.setdefault(record["block"], set()).add(record["terminal"])
-    return {block for block, names in finished.items() if names == set(data["terminals"])}
+    return {block for block, names in finished.items() if block < data["blocks"] and names == set(data["terminals"])}
 
 
 def report(args):
@@ -106,7 +108,8 @@ def report(args):
               "its start time includes that.")
     if data.get("wezterm_front_end") and any(core.kind_of(name) == "WezTerm" for name in names):
         print(f"\nWezTerm drew with its {data['wezterm_front_end']} front end, not its default one.")
-    counts = {name: sum(record["terminal"] == name for record in data["records"]) for name in data["terminals"]}
+    counts = {name: sum(record["terminal"] == name and record["block"] < data["blocks"] for record in data["records"])
+              for name in data["terminals"]}
     print(f"\nValid runs out of {data['blocks']}: "
           + ", ".join(f"{name} {count}" for name, count in counts.items())
           + f". Failed runs: {len(data['problems'])}.")

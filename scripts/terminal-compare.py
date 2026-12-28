@@ -6,7 +6,8 @@ is installed. `run` opens each terminal in turn with the same grid, font and req
 `probe` inside it, and records the terminal's own CPU time and memory from outside. `report` turns the
 records into a Markdown table, and with `--require-lead` applies the rules of
 `terminal_compare_release.py` for a release. A block is one run of every terminal; the order changes from block to
-block, so no terminal always goes first. The first word of an app's name says which terminal it is, so
+block, so no terminal always goes first. When the blocks suspect that SonicTerm got worse since its previous
+release, `run` adds blocks of only those two builds. The first word of an app's name says which terminal it is, so
 two builds of one can run together, as `SonicTerm` and `SonicTerm candidate`.
 
 What the numbers mean: a probe time ends when the terminal answers a cursor-position query sent after
@@ -724,11 +725,23 @@ def run(args):
             "system": host().system_version(), "terminals": names, "blocks": args.blocks,
             "setup": setup_of(args.samples, args.mib, host().SYSTEM), "wezterm_front_end": args.wezterm_front_end,
             "left_out": left_out(args.left_out, names),
-            "records": [], "problems": []}
+            "records": [], "problems": [], "added_blocks": 0, "suspected": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
     args.out.write_text(json.dumps(data, indent=1))
-    for block in range(args.blocks):
-        for name in order_of(names, block):
+    run_blocks(range(args.blocks), apps, args, data)
+    rules = release_rules()
+    data["suspected"] = rules.suspected(data)
+    if data["suspected"]:
+        print("A loss is suspected in", ", ".join(data["suspected"]), flush=True)
+        data["added_blocks"] = rules.ADDED_BLOCKS
+        run_blocks(range(args.blocks, args.blocks + rules.ADDED_BLOCKS),
+                   {name: apps[name] for name in ("SonicTerm", PREVIOUS)}, args, data)
+
+
+def run_blocks(blocks, apps, args, data):
+    """Run every app of `apps` once in each of `blocks`, and add what came of it to `data` and its file."""
+    for block in blocks:
+        for name in order_of(list(apps), block):
             try:
                 data["records"].append(run_one(name, apps[name], block, args))
                 print(block, name, "ok", flush=True)

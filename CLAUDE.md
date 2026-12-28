@@ -584,7 +584,8 @@ workspace package. The tag workflow builds:
 Before it publishes, the workflow compares those exact packages with other terminals: the Apple
 Silicon `.dmg` on a hosted Mac and the `.msi` on hosted Windows, five rounds each. SonicTerm must
 have more best rows than every other terminal on both systems; every row counts and a tie for first fails. The previous
-release runs in the same rounds, and no row may be clearly worse than there. If either fails, nothing
+release runs in the same rounds, and no row may be clearly worse than there. When five rounds suspect such a
+loss, five more of only the two SonicTerm builds follow, and all ten decide. If either fails, nothing
 is published. Rerun a failed comparison job once
 (`gh run rerun <run-id> --failed`), because hosted machines vary. If it fails again, fix the cause
 and release under a new version. The job summary shows the numbers and the lost rows either way.
