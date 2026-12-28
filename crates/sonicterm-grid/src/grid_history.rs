@@ -23,12 +23,21 @@ impl Grid {
         &mut self,
         count: usize,
     ) -> std::collections::vec_deque::Drain<'_, RowSlot> {
-        let removed = count as u64;
+        self.note_evicted(count as u64);
+        self.scrollback.drain_front(count)
+    }
+
+    /// Give up the oldest history row and return it, so that the arriving row can take its buffers.
+    pub(super) fn evict_oldest_row(&mut self) -> Option<RowSlot> {
+        self.note_evicted(1);
+        self.scrollback.pop_front()
+    }
+
+    /// Count `removed` rows as gone and move what names an absolute row up with the rows that stay.
+    fn note_evicted(&mut self, removed: u64) {
         self.scrollback_evicted = self.scrollback_evicted.saturating_add(removed);
         self.rebase_prompts_after_drain(removed);
         self.rebase_semantic(removed);
-        // Returning the drain lets the scroll path reuse an evicted row without allocating a replacement.
-        self.scrollback.drain_front(count)
     }
 
     /// Run one bounded cold-history pass outside scroll and redraw. Return whether rows are left.

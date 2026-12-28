@@ -44,6 +44,7 @@ impl Grid {
                 &mut self.row_content_seq,
                 vec![self.content_seq; rows as usize].into(),
             ),
+            visible_may_wrap: std::mem::take(&mut self.visible_may_wrap),
             scrollback_evicted: 0,
             lines_scrolled: self.lines_scrolled,
             alt_scroll_floor: 0,
@@ -109,6 +110,7 @@ impl Grid {
         self.alt_scroll_floor = self.lines_scrolled;
         self.lines_scrolled = saved.lines_scrolled;
         self.row_content_seq = saved.row_content_seq;
+        self.visible_may_wrap = saved.visible_may_wrap;
         self.content_seq = content_seq;
         self.scrollback_requested_limit = saved.scrollback_requested_limit;
         self.scrollback_limit =

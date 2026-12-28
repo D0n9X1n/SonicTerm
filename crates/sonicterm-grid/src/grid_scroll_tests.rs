@@ -670,3 +670,84 @@ fn a_tall_scroll_stores_what_history_holds_and_counts_the_rest() {
     assert_eq!(wide.lines_scrolled(), 10);
     assert_eq!(wide.scrollback_len(), 10, "every row enters history when it fits");
 }
+
+/// Every region, direction and count moves rows exactly as a list of rows would, whether the ring is
+/// split or not, and leaves the wrap marks, damage and stamps a scroll promises.
+#[test]
+fn region_scrolls_match_a_plain_list_of_rows() {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = move |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % limit
+    };
+    for round in 0..400 {
+        let rows = 2 + below(9);
+        let mut grid = Grid::new(4, rows as u16);
+        grid.set_scrollback_limit(if round % 2 == 0 { 0 } else { 5 });
+        let mut list: Vec<char> = Vec::new();
+        for row in 0..rows {
+            let name = char::from(b'a' + row as u8);
+            grid.goto(row as u16, 0);
+            grid.try_put_ascii_run(
+                &[name as u8; 4],
+                Color::Default,
+                Color::Default,
+                CellFlags::empty(),
+            );
+            list.push(name);
+        }
+        for step in 0..12 {
+            let top = below(rows);
+            let bottom = top + below(rows - top);
+            let count = 1 + below(rows + 1);
+            let down = below(2) == 1;
+            let wrapped = below(rows);
+            grid.set_soft_wrapped_from_previous(wrapped as u16, wrapped > 0);
+            grid.clear_dirty();
+            let before = grid.content_seq();
+            let moved = count.min(bottom - top + 1);
+            if down {
+                grid.scroll_region_down(top as u16, bottom as u16, count as u16);
+                list[top..=bottom].rotate_right(moved);
+                list[top..top + moved].fill(' ');
+            } else {
+                grid.scroll_region_up(top as u16, bottom as u16, count as u16);
+                list[top..=bottom].rotate_left(moved);
+                list[bottom + 1 - moved..=bottom].fill(' ');
+            }
+            let context = format!("round {round} step {step}: {top}..={bottom} by {count}");
+            let shown: Vec<char> = grid.rows_iter().map(|row| row[3].ch).collect();
+            assert_eq!(shown, list, "{context}");
+            for row in top..=bottom {
+                assert!(grid.is_row_dirty(row as u16), "{context}: row {row} moved");
+                let stamp = grid.row_content_seq_at_abs((grid.scrollback_len() + row) as u64);
+                // A scroll into history moves the stamps with the rows instead.
+                let follows = grid.scrollback_limit > 0 && top == 0 && bottom + 1 == rows && !down;
+                assert!(follows || stamp > Some(before), "{context}: row {row} kept its stamp");
+            }
+            let carries = grid.rows_iter().any(Line::soft_wrapped_from_previous);
+            assert!(grid.visible_may_wrap || !carries, "{context}: a wrap mark went unseen");
+        }
+    }
+}
+
+/// A row written to its last column is blanked in its own buffer, like one written halfway.
+#[test]
+fn a_full_row_is_recycled_without_a_new_buffer() {
+    let fill = Cell::plain(' ', Color::Default, Color::Indexed(4), CellFlags::empty());
+    for used in [1, 40, 119, 120] {
+        let mut grid = Grid::new(120, 3);
+        grid.set_scrollback_limit(0);
+        for row in 0..3 {
+            grid.goto(row, 0);
+            let text = vec![b'x'; used];
+            grid.try_put_ascii_run(&text, Color::Indexed(1), Color::Default, CellFlags::empty());
+        }
+        grid.scroll_up_with(1, fill.clone());
+        assert_eq!(grid.row_storage_allocs(), 0, "{used} columns");
+        assert!(grid.row(2).iter().all(|cell| *cell == fill), "{used} columns");
+        assert_eq!(grid.row(1)[used - 1].ch, 'x', "{used} columns");
+    }
+}

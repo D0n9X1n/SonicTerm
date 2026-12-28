@@ -504,7 +504,14 @@ impl Grid {
     /// left is kept while its command is running (C seen, no D), while it is the pinned run's, so a
     /// long command's completion is not lost, or while it is the newest and has no C, so readiness
     /// refuses its lost prompt instead of reading an older one; any other such region is dropped.
+    #[inline]
     pub(super) fn rebase_prompts_after_drain(&mut self, removed: u64) {
+        if !self.prompts.is_empty() {
+            self.rebase_open_prompts(removed);
+        }
+    }
+
+    fn rebase_open_prompts(&mut self, removed: u64) {
         let rebase = |row: Option<u64>| row.and_then(|row| row.checked_sub(removed));
         // The pinned run's region is kept until the run ends, so its C and D still reach the pin.
         let is_alt = self.is_alt();

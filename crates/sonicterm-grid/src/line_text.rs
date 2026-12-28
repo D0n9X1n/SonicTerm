@@ -7,13 +7,15 @@
 //! gets an exact copy, stored as packing the same cells would store it.
 
 use super::{
-    line_packed::{FIRST_PALETTE_CODE, MAX_PALETTE_CELLS},
-    Cell, CellFlags, Ejected, Line, LineStorage, PackedRow,
+    line_packed::{plain_ascii, FIRST_PALETTE_CODE, MAX_PALETTE_CELLS},
+    Cell, CellFlags, Line, LineStorage, PackedRow,
 };
 use crate::grid::MAX_GRID_AXIS;
 use sonicterm_types::cell::{Color, MARK_BOX_BYTES};
 
 const BLANK: u8 = b' ';
+/// The widths a text row can have.
+const TEXT_COLUMNS: std::ops::RangeInclusive<usize> = 3..=MAX_GRID_AXIS as usize;
 
 /// Emptied row buffers that wait for the next row, so a flood allocates nothing. At most one of
 /// each is kept.
@@ -115,7 +117,7 @@ impl Line {
         self.row.plain()
             && self.row.tail_start() == 0
             && matches!(self.row.storage(), LineStorage::Flat(cells)
-                if (3..=usize::from(MAX_GRID_AXIS)).contains(&cells.len()) && cells[0].ch == ' ')
+                if TEXT_COLUMNS.contains(&cells.len()) && cells[0].ch == ' ')
     }
 
     /// Turn a row that [`Self::starts_text`] into an empty text row, and keep its cells.
@@ -337,13 +339,14 @@ impl Line {
     }
 
     /// Make a text row that leaves the screen exactly what packing its cells would have made it, in
-    /// the evicted row's buffers when they fit, and keep the buffer it was written in. A row that
-    /// saves too little becomes cells instead, for the caller to pack or trim.
+    /// the evicted row's buffers when they fit, and keep the buffer it was written in. Returns whether
+    /// that allocated. A row that saves too little becomes cells instead, for the caller to pack or
+    /// trim.
     pub(crate) fn pack_text_for_history(
         &mut self,
         evicted: &mut Option<LineStorage>,
         buffers: &mut RowBuffers,
-    ) -> Option<Ejected> {
+    ) -> Option<bool> {
         if !matches!(self.row.storage(), LineStorage::Packed { row, .. }
             if row.palette_start == FIRST_PALETTE_CODE)
         {
@@ -370,7 +373,43 @@ impl Line {
             row.restart();
             buffers.codes = Some(row);
         }
-        Some(Ejected { cells: buffers.take_blank().unwrap_or_default(), allocated })
+        Some(allocated)
+    }
+
+    /// Make a text row that scrolled off a screen without history an empty one again. Returns false
+    /// for a row that holds cells, or when `fill` is no plain blank.
+    pub(crate) fn blank_text(&mut self, fill: &Cell) -> bool {
+        let reusable = fill.ch == ' '
+            && plain_ascii(fill)
+            && matches!(self.row.storage(), LineStorage::Packed { row, .. }
+                if row.palette_start == FIRST_PALETTE_CODE);
+        if reusable {
+            self.row.reset_stamp();
+            if let LineStorage::Packed { row, .. } = self.row.storage_mut() {
+                row.restart();
+                row.codes.push(BLANK);
+            }
+        }
+        reusable
+    }
+
+    /// An empty text row of `cols` columns, for the row below one that was text to its end: the next
+    /// line of a program that prints a lot is text as well. `None` when it must hold cells.
+    pub(crate) fn next_text(
+        cols: usize,
+        fill: &Cell,
+        content_seq: u64,
+        buffers: &mut RowBuffers,
+    ) -> Option<Self> {
+        let blank = fill.ch == ' ' && plain_ascii(fill) && buffers.codes.is_some();
+        if !blank || !TEXT_COLUMNS.contains(&cols) {
+            // When: the fill is no plain `blank`, or `cols` is no width text rows have, cells hold it.
+            return None;
+        }
+        let mut line = Self::from_flat(Vec::new());
+        *line.row.storage_mut() = buffers.text(cols);
+        line.set_content_seq(content_seq);
+        Some(line)
     }
 }
 

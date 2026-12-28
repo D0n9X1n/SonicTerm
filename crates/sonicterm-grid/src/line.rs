@@ -548,22 +548,27 @@ impl Line {
         self.row.tail_start()
     }
 
-    /// Blank an unpinned flat row in place when its known end already repeats `fill`, or return
-    /// false with nothing changed.
+    /// Overwrite an unpinned flat row with `fill` in its own buffer, or return false with nothing
+    /// changed. A row whose known end already repeats `fill` has only the columns before it written.
     pub(crate) fn blank_in_place(&mut self, cols: usize, fill: &Cell) -> bool {
         let tail = self.row.tail_start();
-        let reusable = self.row.unboxed()
-            && matches!(self.row.storage(), LineStorage::Flat(cells)
-                if cells.len() == cols && tail < cols && same_as_fill(&cells[cols - 1], fill));
-        if reusable {
-            // When: the row is reusable, only the columns before its blank end need the fill.
-            self.row.reset_stamp_keeping_unboxed();
-            let (cells, _) = self.row.run_cells_mut(0, cols);
-            // SAFETY: the row was unboxed, so no cell in it owns rare attributes.
-            unsafe { refill_prefix(cells, tail) };
-            self.row.set_uniform();
+        let flat = matches!(self.row.storage(), LineStorage::Flat(cells) if cells.len() == cols);
+        if !flat || cols == 0 || fill.has_fat() || !self.row.unboxed() {
+            // When: the row is not flat at `cols`, or either side owns attributes, cells need dropping.
+            return false;
         }
-        reusable
+        self.row.reset_stamp_keeping_unboxed();
+        let (cells, _) = self.row.run_cells_mut(0, cols);
+        let mut written = tail;
+        if tail == cols || !same_as_fill(&cells[cols - 1], fill) {
+            // The blank end is not known to hold `fill`, so the last column starts it.
+            stamp_cell(&mut cells[cols - 1], fill);
+            written = cols - 1;
+        }
+        // SAFETY: the row was unboxed, so no cell in it owns rare attributes, and neither does `fill`.
+        unsafe { refill_prefix(cells, written) };
+        self.row.set_uniform();
+        true
     }
 
     /// Force the storage to `Flat`. No-op if already flat. A trimmed row expands in its own

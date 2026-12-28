@@ -86,14 +86,6 @@ impl RowSlot {
         }
     }
 
-    /// Live stamps also reside in `row_content_seq`. Leave a pinned line untouched when only
-    /// its screen position changed; the eject path reconciles the stamp before entering history.
-    fn stamp_live_position(&mut self, seq: u64) {
-        if let Some(line) = self.unique() {
-            line.set_content_seq(seq);
-        }
-    }
-
     pub(crate) fn freeze(&mut self, retention: &ViewRetention) -> Arc<SharedLine> {
         if let Self::Owned(line) = self {
             // An empty Vec has no buffer; move the entire existing payload into the shared header.
@@ -502,8 +494,12 @@ pub struct Grid {
     /// Last content sequence for each visible row. This follows row identity
     /// during primary-screen scrolling, where `scrollback_len()` advances with
     /// the text, but screen-position scrolls (alternate screen and DECSTBM
-    /// regions) restamp the affected positions.
+    /// regions) restamp the affected positions. It is the stamp of a visible row: the line's own
+    /// may be older, and is brought up to it before a view pins the line or it enters history.
     row_content_seq: VecDeque<u64>,
+    /// A visible row may continue the row above it. False means that none does, so a scroll need
+    /// not ask every row; it becomes false only after a look at all of them.
+    visible_may_wrap: bool,
     /// Rows pushed into scrollback since the budget was last checked.
     ///
     /// The budget check walks every row, so running it per scroll would make
@@ -611,6 +607,7 @@ impl Grid {
             screen_epoch: 0,
             size_generation: 0,
             row_content_seq: vec![0; rows as usize].into(),
+            visible_may_wrap: false,
             scrollback_evicted: 0,
             lines_scrolled: 0,
             alt_scroll_floor: 0,
@@ -694,6 +691,8 @@ impl Grid {
         self.content_changed_row(row);
         self.revoke_successor_wrap(row);
         self.bump();
+        // The caller can put any row here, also one that was wrapped where it came from.
+        self.visible_may_wrap = true;
         let line = self.visible[row as usize].edit();
         line.set_soft_wrapped_from_previous(false);
         line

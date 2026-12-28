@@ -118,16 +118,16 @@ fn a_flood_reuses_its_row_buffers() {
         assert!(grid.scrollback_iter().all(packed), "{text}");
         assert_eq!(
             grid.rows_iter().filter(|row| packed(row)).count(),
-            7,
-            "{text}: all but the blank"
+            8,
+            "{text}: the blank at the bottom waits for text too"
         );
     }
 }
 
-/// Only the bottom row of a screen with history becomes text: a full-screen program keeps the
-/// cells it edits in place.
+/// Only the bottom row becomes text, with history or without: a full-screen program keeps the cells
+/// of the rows it edits in place.
 #[test]
-fn only_a_row_about_to_scroll_into_history_is_text() {
+fn only_a_row_about_to_scroll_away_is_text() {
     let is_text = |history: usize, row: u16, col: u16| {
         let mut grid = Grid::new(40, 4);
         grid.set_scrollback_limit(history);
@@ -138,7 +138,8 @@ fn only_a_row_about_to_scroll_into_history_is_text() {
     assert!(is_text(100, 3, 0));
     assert!(!is_text(100, 2, 0), "a row above the bottom");
     assert!(!is_text(100, 3, 5), "a run that starts inside the row");
-    assert!(!is_text(0, 3, 0), "a screen without history");
+    assert!(is_text(0, 3, 0), "a screen without history");
+    assert!(!is_text(0, 1, 0), "a row above the bottom of one");
 }
 
 /// Styled text, a link, an edit inside the row and a colored erase each turn the row into cells

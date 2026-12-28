@@ -485,7 +485,8 @@ fn dirty_writer_problems(source: &str) -> Vec<String> {
             || code.contains("dirty_rows.resize(")
             || code.contains("dirty_rows:vec![true")
             || code.contains("dirty_rows=vec![true")
-            || (code.contains("dirty_rows[") && code.contains("]=true"))
+            || (code.contains("dirty_rows[")
+                && (code.contains("]=true") || code.contains("].fill(true)")))
             || writes_through_alias("true");
         let stores_false = code.contains("dirty_rows.fill(false)") || writes_through_alias("false");
         let bumps = code.contains("self.dirty_generation=");
@@ -495,6 +496,7 @@ fn dirty_writer_problems(source: &str) -> Vec<String> {
             "dirty_stamps.get_mut(",
             "dirty_stamps.resize(",
             "dirty_stamps.iter_mut(",
+            "].fill(self.dirty_generation)",
             "&mutself.dirty_stamps",
         ]
         .iter()
@@ -564,8 +566,8 @@ fn check_dirty_writer_pin(checkout: &str) {
     };
     rejects(
         &source.replacen(
-            "            *slot = true;\n        }\n        self.dirty_generation = self.dirty_generation.wrapping_add(1);",
-            "            *slot = true;\n        }",
+            "[low..=high].fill(true);\n        self.dirty_generation = self.dirty_generation.wrapping_add(1);",
+            "[low..=high].fill(true);",
             1,
         ),
         "mark_range",
@@ -573,7 +575,7 @@ fn check_dirty_writer_pin(checkout: &str) {
     // A range mark that advances the generation but leaves its rows' stamps behind.
     rejects(
         &source.replacen(
-            "        for stamp in &mut self.dirty_stamps[low..=high] {\n            *stamp = self.dirty_generation;\n        }\n",
+            "        self.dirty_stamps[low..=high].fill(self.dirty_generation);\n",
             "",
             1,
         ),

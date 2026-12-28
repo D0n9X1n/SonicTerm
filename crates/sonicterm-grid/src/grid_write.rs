@@ -148,15 +148,14 @@ impl Grid {
         true
     }
 
-    /// Whether `row` is written as text codes. The bottom row of a screen with history becomes
-    /// one when it is blank and its first run has the default style: it is about to scroll away.
+    /// Whether `row` is written as text codes. The bottom row becomes one when it is blank and its
+    /// first run has the default style: it is about to scroll away.
     #[inline(always)]
     fn holds_text(&mut self, row: u16, default_style: bool) -> bool {
         self.visible[usize::from(row)].read().packed()
             || (default_style
                 && self.cursor.col == 0
                 && row + 1 == self.rows
-                && self.scrollback_limit > 0
                 && self.start_text_row(row))
     }
 

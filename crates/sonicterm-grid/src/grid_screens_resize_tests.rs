@@ -147,7 +147,8 @@ fn ranked(stamps: &[u64]) -> Vec<usize> {
 }
 
 /// Every row of one screen and its history as comparable values (cells, storage form and wrap
-/// bit), plus every row stamp, rows then the visible screen's metadata, [`ranked`].
+/// bit), plus every row's stamp, history then the visible screen, [`ranked`]. A visible row's own
+/// stamp may be older than the screen's, so only the screen's is compared.
 fn screen_rows(grid: &Grid) -> (Vec<(Vec<Cell>, bool, bool, bool)>, Vec<usize>) {
     let rows = grid
         .rows_iter()
@@ -162,8 +163,8 @@ fn screen_rows(grid: &Grid) -> (Vec<(Vec<Cell>, bool, bool, bool)>, Vec<usize>) 
         })
         .collect();
     let stamps: Vec<u64> = grid
-        .rows_iter()
-        .chain(grid.scrollback.iter())
+        .scrollback
+        .iter()
         .map(Line::content_seq)
         .chain(grid.row_content_seq.iter().copied())
         .collect();

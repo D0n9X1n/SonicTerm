@@ -223,6 +223,16 @@ impl History {
         true
     }
 
+    /// Remove and return the oldest row, as [`Self::drain_front`] would. A full history does this for
+    /// each new row.
+    pub(crate) fn pop_front(&mut self) -> Option<RowSlot> {
+        let row = self.rows.pop_front()?;
+        self.totals = self.totals.sub(RowCost::of(&row));
+        self.next_cold = self.next_cold.saturating_sub(1);
+        self.skipped = self.skipped.start.saturating_sub(1)..self.skipped.end.saturating_sub(1);
+        Some(row)
+    }
+
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop
     /// them, and either way they no longer count.
     pub(crate) fn drain_front(

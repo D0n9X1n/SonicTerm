@@ -157,13 +157,9 @@ impl Grid {
             // When: `low >= self.dirty_rows.len()`, no visible dirty bits exist to set.
             return;
         }
-        for slot in &mut self.dirty_rows[low..=high] {
-            *slot = true;
-        }
+        self.dirty_rows[low..=high].fill(true);
         self.dirty_generation = self.dirty_generation.wrapping_add(1);
-        for stamp in &mut self.dirty_stamps[low..=high] {
-            *stamp = self.dirty_generation;
-        }
+        self.dirty_stamps[low..=high].fill(self.dirty_generation);
     }
 
     /// Current cell-content sequence. Cursor movement and presentation-only
@@ -279,6 +275,7 @@ impl Grid {
 
     pub(super) fn set_soft_wrapped_from_previous(&mut self, row: u16, wrapped: bool) {
         let index = usize::from(row);
+        self.visible_may_wrap |= wrapped;
         if !self
             .visible
             .get_mut(index)
@@ -296,14 +293,14 @@ impl Grid {
 
     pub(super) fn clear_soft_wraps_in_visible_range(&mut self, start: usize, end: usize) {
         let end = end.min(self.visible.len());
-        if start >= end
-            || !self
-                .visible
-                .range(start..end)
-                .map(RowSlot::read)
-                .any(Line::soft_wrapped_from_previous)
-        {
-            // When: the clamped range is empty or carries no wrap bit, preserve its identities.
+        if start >= end || !self.visible_may_wrap {
+            // When: the clamped range is empty or visible_may_wrap is false, no identity changes.
+            return;
+        }
+        let wrapped = Line::soft_wrapped_from_previous;
+        if !self.visible.range(start..end).map(RowSlot::read).any(wrapped) {
+            // When: the range carries no wrap bit, preserve its identities.
+            self.visible_may_wrap = self.visible.iter().map(RowSlot::read).any(wrapped);
             return;
         }
         let seq = self.next_content_seq();
@@ -384,10 +381,8 @@ impl Grid {
             return;
         }
         let seq = self.next_content_seq();
-        for row in low..=high {
-            self.row_content_seq[row] = seq;
-            self.visible[row].stamp_live_position(seq);
-        }
+        // Only a scroll into history splits the ring, so this joins it at most once after one.
+        self.row_content_seq.make_contiguous()[low..=high].fill(seq);
     }
 
     #[inline]
@@ -397,10 +392,7 @@ impl Grid {
             return;
         }
         let seq = self.next_content_seq();
-        for (changed_at, row) in self.row_content_seq.iter_mut().zip(self.visible.iter_mut()) {
-            *changed_at = seq;
-            row.stamp_live_position(seq);
-        }
+        self.row_content_seq.make_contiguous().fill(seq);
     }
 
     /// This grid's wrapping revision for coarse rendered-state change detection.
