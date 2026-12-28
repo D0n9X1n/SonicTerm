@@ -30,7 +30,7 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
     length + rest.iter().position(|byte| stops(*byte)).unwrap_or(rest.len())
 }
 
-/// The length of the start of `text` in which every line feed is one: a [`STRING_START`] outside a character would
+/// The length of the start of `text` in which every line feed is one: a byte 0x9f outside a character would
 /// swallow those behind it.
 #[must_use]
 pub fn length_before_string(text: &[u8]) -> usize {
