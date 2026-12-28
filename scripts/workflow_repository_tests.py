@@ -463,7 +463,7 @@ jobs:
     def test_ci_verifies_every_declared_optional_feature(self):
         # Cargo metadata is the source of truth: a new feature-bearing package
         # fails this test until CI compiles, lints, documents, and tests it.
-        # `sonicterm-logging` dev-depends on `test-util`, so workspace Clippy and
+        # `sonicterm-app` dev-depends on `test-util`, so workspace Clippy and
         # tests already build it, but `cargo doc` builds no dev-dependencies, so
         # `linux-static` documents it. Each host lints the scenario harness
         # with each feature set, including both the App library and the example
@@ -506,13 +506,9 @@ jobs:
         perf_features = [feature for feature in workflow_test_fixture.optional_feature_packages()["sonicterm-app"]
                          if feature != "test-support"]
         self.assertEqual(sorted(covered), sorted(perf_features))
-        manifest = (workflow_test_fixture._HERE.parent / "crates" / "sonicterm-logging" / "Cargo.toml").read_text(
-            encoding="utf-8"
-        )
-        dev_dependencies = manifest.split("\n[dev-dependencies]\n", 1)[1].split("\n[", 1)[0]
         self.assertIn(
             'sonicterm-resource = { workspace = true, features = ["test-util"] }',
-            dev_dependencies,
+            app_dev_dependencies,
         )
         workflow = (workflow_test_fixture._HERE.parent / ".github" / "workflows" / "ci.yml").read_text(
             encoding="utf-8"

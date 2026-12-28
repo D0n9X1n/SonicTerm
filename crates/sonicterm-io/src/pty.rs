@@ -909,8 +909,7 @@ use pty_input::{pty_input_channel, try_queue_pty_input};
 use pty_native::{cancel_io_within, cancel_owned_target};
 use pty_output::pty_output_channel;
 pub use pty_output::{
-    max_queued_output_ring_bytes, queued_output_bytes, queued_output_payload_bytes, PtyOutputProbe,
-    PTY_READ_RING_BYTES,
+    max_queued_output_ring_bytes, queued_output_bytes, PtyOutputProbe, PTY_READ_RING_BYTES,
 };
 #[cfg(test)]
 use pty_reader::send_pty_output;

@@ -690,15 +690,6 @@ pub enum BudgetError {
         /// Available amount.
         available: ResourceAmount,
     },
-    /// A resize operation moved in the wrong component-wise direction.
-    InvalidResize {
-        /// Operation whose direction was rejected.
-        operation: ResizeOperation,
-        /// Current committed amount.
-        current: ResourceAmount,
-        /// Requested new total.
-        requested: ResourceAmount,
-    },
     /// An internal release would underflow recorded accounting.
     AccountingInvariant {
         /// Owner whose recorded accounting was inconsistent.
@@ -715,16 +706,6 @@ impl fmt::Display for BudgetError {
 }
 
 impl std::error::Error for BudgetError {}
-
-/// Direction required by an in-place committed resize.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum ResizeOperation {
-    /// New total must be component-wise no smaller.
-    Grow,
-    /// New total must be component-wise no larger.
-    Shrink,
-}
 
 /// Observational owner and process accounting snapshot.
 #[derive(Clone, Debug)]

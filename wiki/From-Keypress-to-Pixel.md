@@ -246,7 +246,7 @@ The channel can hold 64 chunks. The reader constructs one more chunk before a
 full-channel send blocks. If every chunk pins a distinct 64 KiB ring, the
 structural maximum is 65 rings, or 4.0625 MiB. Small shell output normally keeps
 many queued views in one ring. `queued_output_bytes` reports pinned ring
-allocation; `queued_output_payload_bytes` reports bytes waiting to be parsed.
+allocation.
 
 A pane created through the main path uses `sonicterm-vt-loop`. A pane created
 directly in a torn-out window uses `sonicterm-vt-loop-child`. A pane whose PTY

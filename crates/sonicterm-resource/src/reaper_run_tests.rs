@@ -174,22 +174,11 @@ fn close_admission_lowers_a_running_runs_deadline() {
         })
     };
     let started = started_rx.recv_timeout(Duration::from_secs(1));
-    let (wait_tx, wait_rx) = std::sync::mpsc::sync_channel(1);
-    let (waiting_tx, waiting_rx) = std::sync::mpsc::sync_channel(1);
-    let waiter = {
-        let supervisor = supervisor.clone();
-        std::thread::spawn(move || {
-            SLOT_WAIT_STARTED.with(|signal| *signal.borrow_mut() = Some(wait_tx));
-            let result = supervisor.reserve_slot_until(Instant::now() + Duration::from_secs(5));
-            let _ = waiting_tx.send(result.map(drop));
-        })
-    };
-    let entered_wait = wait_rx.recv_timeout(Duration::from_secs(1));
     let began_close = Instant::now();
     supervisor.shutdown_handle().close_admission(began_close + Duration::from_millis(100));
     let returned = run_rx.recv_timeout(Duration::from_secs(2));
     let elapsed = began_close.elapsed();
-    let waiting = waiting_rx.recv_timeout(Duration::from_millis(100));
+    let refusal = supervisor.try_reserve_slot().err();
     let live_tasks = supervisor.live_tasks();
     let retained = supervisor.retained_tasks();
     let result = *completion.lock();
@@ -198,18 +187,16 @@ fn close_admission_lowers_a_running_runs_deadline() {
     let _ = release_tx.try_send(());
     cancel.cancel(CancelReason::Shutdown);
     let joined = runner.join();
-    let waiter_joined = waiter.join();
     let helpers_until = Instant::now() + Duration::from_secs(1);
     while supervisor.live_helpers() > 0 && Instant::now() < helpers_until {
         std::thread::yield_now();
     }
     supervisor.release_retained();
     joined.expect("run thread stopped after fixture release");
-    waiter_joined.expect("capacity waiter stopped");
-    assert!(started.is_ok() && entered_wait.is_ok(), "controlled helper and waiter started");
+    assert!(started.is_ok(), "controlled helper started");
     assert!(returned.is_ok(), "closing admission did not shorten the running deadline");
     assert!(elapsed < Duration::from_secs(2), "the shared deadline was not observed promptly");
-    assert_eq!(waiting.expect("admission waiter woke"), Err(ReapAdmission::ShuttingDown));
+    assert_eq!(refusal, Some(ReapAdmission::ShuttingDown));
     assert_eq!((live_tasks, retained), (1, 1), "timed-out helper keeps task custody");
     assert_eq!(result, Some(ReapResult::TimedOut));
     assert!(!cancelled_during_close, "graceful admission close is not cancellation");

@@ -1,10 +1,6 @@
-pub(super) use super::test_support::slot_wait_started;
 use super::test_support::*;
 use super::*;
-use crate::{
-    cancel::CancelSource,
-    clock::{SystemClock, TestClock},
-};
+use crate::{cancel::CancelSource, clock::TestClock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -103,21 +99,6 @@ fn a_reserved_slot_transfers_ownership_only_on_enqueue() {
 }
 
 #[test]
-fn handles_are_bounded_and_released() {
-    let clock = TestClock::new();
-    let supervisor = supervisor(&clock);
-    supervisor.try_reserve_handle().unwrap();
-    supervisor.try_reserve_handle().unwrap();
-    assert_eq!(supervisor.try_reserve_handle().unwrap_err(), ReapAdmission::QueueFull);
-    assert_eq!(supervisor.live_handles(), 2);
-    supervisor.release_handle();
-    supervisor.try_reserve_handle().expect("handle freed");
-    supervisor.release_handle();
-    supervisor.release_handle();
-    assert_eq!(supervisor.live_handles(), 0);
-}
-
-#[test]
 fn shutdown_stops_admission_and_reports_a_clean_exit() {
     let clock = TestClock::new();
     let supervisor = supervisor(&clock);
@@ -134,40 +115,6 @@ fn shutdown_stops_admission_and_reports_a_clean_exit() {
     assert_eq!(report.settled, 1);
     assert!(!supervisor.is_admitting());
     assert_eq!(supervisor.try_reserve_slot().unwrap_err(), ReapAdmission::ShuttingDown);
-}
-
-/// Closing admission wakes an already waiting reserver without waiting for its held slot or deadline.
-#[test]
-fn shutdown_wakes_a_waiting_reserver() {
-    let supervisor =
-        Arc::new(ReaperSupervisor::new(ReaperLimits::new(1, 1, 1).unwrap(), Arc::new(SystemClock)));
-    let held = supervisor.try_reserve_slot().unwrap();
-    let (started_tx, started_rx) = std::sync::mpsc::sync_channel(1);
-    let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
-    let waiter = {
-        let supervisor = supervisor.clone();
-        std::thread::spawn(move || {
-            SLOT_WAIT_STARTED.with(|signal| *signal.borrow_mut() = Some(started_tx));
-            let result = supervisor.reserve_slot_until(Instant::now() + Duration::from_secs(5));
-            let _ = result_tx.send(result.map(drop));
-        })
-    };
-    // The hook executes with counters held, so shutdown can only cross it after Condvar has released that lock.
-    let entered_wait = started_rx.recv_timeout(Duration::from_secs(2));
-    let cancel = CancelSource::new();
-    let report = supervisor.shutdown(Instant::now() + Duration::from_millis(100), &cancel.token());
-    let observed = result_rx.recv_timeout(Duration::from_secs(2));
-    // Return the reservation and join before assertions, including when the missing notification leaves the wait blocked.
-    drop(held);
-    let joined = waiter.join();
-    assert!(entered_wait.is_ok(), "reserver did not enter its capacity wait");
-    joined.expect("capacity waiter exited normally");
-    assert_eq!(
-        observed.expect("shutdown wakes the capacity waiter"),
-        Err(ReapAdmission::ShuttingDown)
-    );
-    assert_eq!(report.live_tasks, 1, "shutdown must not discard a still-held reservation");
-    assert_eq!(supervisor.live_tasks(), 0);
 }
 
 #[test]
@@ -188,96 +135,6 @@ fn shutdown_reports_unresolved_owners_rather_than_dropping_them() {
     assert_eq!(report.unresolved_owners, vec![owner(7)]);
     assert_eq!(report.live_tasks, 1);
     assert_eq!(report.live_helpers, 0);
-}
-
-#[test]
-fn waiting_for_a_slot_times_out_without_admitting() {
-    let clock = TestClock::new();
-    let supervisor = supervisor(&clock);
-    let _first = supervisor.try_reserve_slot().unwrap();
-    let _second = supervisor.try_reserve_slot().unwrap();
-    let outcome = supervisor.reserve_slot_until(Instant::now() + Duration::from_millis(20));
-    assert_eq!(outcome.err(), Some(ReapAdmission::QueueFull));
-}
-
-/// Inject closed admission under the waiter guard; a real timeout must prefer shutdown without claiming a race reproduction.
-#[test]
-fn closed_admission_at_wait_timeout_reports_shutting_down() {
-    let supervisor =
-        ReaperSupervisor::new(ReaperLimits::new(1, 1, 1).unwrap(), Arc::new(SystemClock));
-    let held = supervisor.try_reserve_slot().unwrap();
-    CLOSE_AT_SLOT_WAIT.set(true);
-    // No notification is sent and capacity stays occupied until after the deadline branch returns.
-    let observed = supervisor.reserve_slot_until(Instant::now() + Duration::from_millis(20));
-    CLOSE_AT_SLOT_WAIT.set(false);
-    drop(held);
-    assert_eq!(observed.err(), Some(ReapAdmission::ShuttingDown));
-    assert_eq!(supervisor.live_tasks(), 0);
-}
-
-#[test]
-fn a_released_slot_wakes_a_waiting_reserver() {
-    let clock = TestClock::new();
-    let supervisor = Arc::new(supervisor(&clock));
-    let first = supervisor.try_reserve_slot().unwrap();
-    let _second = supervisor.try_reserve_slot().unwrap();
-    let waiter = {
-        let supervisor = supervisor.clone();
-        std::thread::spawn(move || {
-            supervisor
-                .reserve_slot_until(Instant::now() + Duration::from_secs(5))
-                .map(|slot| {
-                    drop(slot);
-                })
-                .is_ok()
-        })
-    };
-    std::thread::sleep(Duration::from_millis(30));
-    drop(first);
-    assert!(waiter.join().unwrap(), "a released slot must wake a waiter");
-}
-
-#[test]
-fn release_retained_wakes_a_waiting_reserver() {
-    // Retained custody blocks a waiter; terminal cleanup must wake it before its deadline.
-    let clock = TestClock::new();
-    let supervisor = Arc::new(ReaperSupervisor::new(
-        ReaperLimits::new(1, 1, 1).unwrap(),
-        Arc::new(clock.clone()),
-    ));
-    supervisor.try_reserve_slot().unwrap().enqueue(Box::new(StuckTask {
-        owner: owner(1),
-        forced: Arc::new(AtomicUsize::new(0)),
-        settles_on_force: false,
-    }));
-    let cancel = CancelSource::new();
-    supervisor.run_until(deadline_from(&clock, Duration::from_secs(1)), &cancel.token());
-
-    let (started_tx, started_rx) = std::sync::mpsc::channel();
-    let (result_tx, result_rx) = std::sync::mpsc::channel();
-    let waiter = {
-        let supervisor = supervisor.clone();
-        std::thread::spawn(move || {
-            started_tx.send(()).unwrap();
-            let result = supervisor.reserve_slot_until(Instant::now() + Duration::from_secs(5));
-            result_tx.send(result).unwrap();
-        })
-    };
-    started_rx.recv_timeout(Duration::from_secs(5)).expect("waiter started");
-    let while_retained = result_rx.recv_timeout(Duration::from_millis(30));
-    let released = supervisor.release_retained();
-    let after_release = result_rx.recv_timeout(Duration::from_secs(1));
-    // Join before assertions so the baseline failure cannot leave a waiting thread behind.
-    waiter.join().unwrap();
-
-    assert!(
-        matches!(while_retained, Err(std::sync::mpsc::RecvTimeoutError::Timeout)),
-        "retained custody must keep the reserver blocked: {while_retained:?}"
-    );
-    assert_eq!(released, 1);
-    let slot = after_release.expect("cleanup wakes the waiter promptly").expect("slot admitted");
-    drop(slot);
-    assert_eq!(supervisor.live_tasks(), 0);
 }
 
 /// The unresolved report names owners, so it is bounded by owner count.
@@ -314,45 +171,36 @@ fn the_unresolved_report_names_each_owner_once() {
     );
 }
 
-/// Releasing a handle that was never reserved is a bug, not a no-op.
-///
-/// The count exists to bound handles outstanding. Flooring an unpaired release
-/// at zero keeps the count looking healthy while it no longer describes
-/// reality, and admission then says yes past the ceiling: measured with a
-/// ceiling of four, two reserved and five released left six outstanding.
-#[test]
-#[should_panic(expected = "released a native handle that was never reserved")]
-fn releasing_an_unreserved_handle_is_caught() {
-    let clock = TestClock::new();
-    let supervisor = supervisor(&clock);
-
-    supervisor.try_reserve_handle().expect("the first handle is admitted");
-    supervisor.release_handle();
-    // Nothing is outstanding now, so this release is unpaired.
-    supervisor.release_handle();
-}
-
 /// Handle admission stays bounded across balanced reserve/release cycles.
 ///
-/// The property the count exists for: however many times handles are taken and
-/// given back, the ceiling still refuses the one that would exceed it.
+/// The property the count exists for: however many times a unit's handle permits are taken and
+/// dropped, the ceiling still refuses the one that would exceed it.
 #[test]
 fn handle_admission_respects_the_ceiling_after_balanced_cycles() {
     let clock = TestClock::new();
-    let supervisor = supervisor(&clock);
     let ceiling = 2;
+    // The task ceiling stays out of reach, so only handles can refuse a unit.
+    let supervisor = ReaperSupervisor::new(
+        ReaperLimits::new(ceiling + 1, 1, ceiling).unwrap(),
+        Arc::new(clock.clone()),
+    );
+    let one_handle = ReapUnitDemand { helpers: 1, handles: 1 };
 
     for _ in 0..10 {
-        supervisor.try_reserve_handle().expect("a handle is admitted");
-        supervisor.release_handle();
+        drop(supervisor.try_reserve_unit(one_handle).expect("a handle is admitted").into_parts());
+        assert_eq!(supervisor.live_handles(), 0);
     }
 
-    let mut admitted = 0;
-    while supervisor.try_reserve_handle().is_ok() {
-        admitted += 1;
-        assert!(admitted <= ceiling, "admitted {admitted} handles against a ceiling of {ceiling}");
-    }
-    assert_eq!(admitted, ceiling, "the ceiling must still admit exactly its limit");
+    let mut held = Vec::new();
+    let refusal = loop {
+        match supervisor.try_reserve_unit(one_handle) {
+            Ok(unit) => held.push(unit),
+            Err(refusal) => break refusal,
+        }
+        assert!(held.len() <= ceiling, "admitted {} handles against {ceiling}", held.len());
+    };
+    assert_eq!(refusal, ReapAdmission::QueueFull);
+    assert_eq!(held.len(), ceiling, "the ceiling must still admit exactly its limit");
     assert_eq!(supervisor.live_handles(), ceiling);
 }
 

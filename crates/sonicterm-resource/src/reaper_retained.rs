@@ -8,11 +8,10 @@ struct ReleaseTaskPermits<'a> {
     count: usize,
 }
 
-// Lifecycle: ReleaseTaskPermits decrements tasks and notifies slot_released after retained destruction, including unwind.
+// Lifecycle: ReleaseTaskPermits decrements tasks after retained destruction, including unwind.
 impl Drop for ReleaseTaskPermits<'_> {
     fn drop(&mut self) {
         self.state.counters.lock().tasks -= self.count;
-        self.state.slot_released.notify_all();
     }
 }
 
@@ -67,7 +66,7 @@ impl ReaperSupervisor {
 
     /// Surrender and destroy retained tasks, returning their admission permits.
     ///
-    /// Returns the number of tasks released and wakes waiting reservers.
+    /// Returns the number of tasks released.
     ///
     /// Retention keeps an unsettled charge visible, but it also keeps the
     /// owner from closing, and a closed owner's parent from closing after it.

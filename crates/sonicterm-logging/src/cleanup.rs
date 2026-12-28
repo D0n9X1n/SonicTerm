@@ -37,16 +37,6 @@ pub fn cleanup_artifacts(log_dir: &Path, cfg: &LoggingConfig) {
     enforce_breadcrumbs(log_dir, cfg);
 }
 
-/// Spawn `cleanup_old_files` on a background thread.
-pub fn cleanup_old_files_async(log_dir: PathBuf, cfg: &LoggingConfig) {
-    let cfg = cfg.clone();
-    std::thread::Builder::new()
-        .name("sonicterm-logging-cleanup".to_string())
-        .spawn(move || cleanup_old_files(&log_dir, &cfg))
-        .map(|_| ())
-        .unwrap_or_else(|error| tracing::warn!("failed to spawn cleanup thread: {error}"));
-}
-
 /// Aggressive cleanup invoked from the Help → Clear Old Logs menu
 /// item: removes **every** rotated log file (i.e., every file whose
 /// name starts with `sonicterm.log.` *except* the most recent one — the

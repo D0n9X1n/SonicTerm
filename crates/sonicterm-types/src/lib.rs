@@ -4,9 +4,6 @@
 //! glyph keys, hyperlink ids). It deliberately has **no** runtime dependencies
 //! on rendering, ptys, or windowing — any crate that just needs the value
 //! shapes can depend on `sonicterm-types` without pulling in the engine.
-//!
-//! All previous import paths in `sonicterm-core` etc. continue to work via
-//! `pub use` re-exports, so this is a zero-behavior-change move.
 
 #![deny(missing_docs)]
 #![warn(clippy::min_ident_chars)]
@@ -49,8 +46,7 @@ pub use process_name::normalize_proc_name;
 pub use resource::{
     retained_hash_table_bytes, AdmissionRejection, BudgetDimension, BudgetError, BudgetScope,
     ClassCoverage, GovernorLimits, OwnerKind, OwnerLimits, OwnerState, OwnerView, PaneSeamTerm,
-    ProcessKind, ProcessView, ResizeOperation, ResourceAmount, ResourceClass, ResourceOwnerId,
-    ResourceSnapshot,
+    ProcessKind, ProcessView, ResourceAmount, ResourceClass, ResourceOwnerId, ResourceSnapshot,
 };
 pub use script_draft::{
     classify_shell, format_script_draft, shell_quote_powershell, DraftRejection, ShellDialect,

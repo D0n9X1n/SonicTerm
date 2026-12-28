@@ -1,7 +1,7 @@
 //! Bounded reaper supervisor for resources that outlive their owner's close.
 
 use crate::{cancel::CancelToken, clock::Clock};
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use sonicterm_types::{CancelOutcome, ReapAdmission, ReapResult, ResourceOwnerId};
 use std::{
     collections::VecDeque,
@@ -179,7 +179,6 @@ struct TaskQueue {
 
 struct SupervisorState {
     counters: Mutex<Counters>,
-    slot_released: Condvar,
     queue: Mutex<TaskQueue>,
     /// Tasks that finished without settling.
     ///
@@ -224,7 +223,6 @@ struct HelperGrantState {
 impl Drop for HelperGrantState {
     fn drop(&mut self) {
         self.state.counters.lock().helpers -= self.occupied.len();
-        self.state.slot_released.notify_all();
     }
 }
 
@@ -265,14 +263,12 @@ impl core::fmt::Debug for ReapSlot {
     }
 }
 
-// Lifecycle: ReapSlot Drop decrements counters tasks and calls slot_released
-// notify_one unless enqueue marked consumed and transferred settlement ownership.
+// Lifecycle: ReapSlot Drop decrements counters tasks unless enqueue marked consumed and
+// transferred settlement ownership.
 impl Drop for ReapSlot {
     fn drop(&mut self) {
         if !self.consumed {
-            let mut counters = self.state.counters.lock();
-            counters.tasks -= 1;
-            self.state.slot_released.notify_one();
+            self.state.counters.lock().tasks -= 1;
         }
     }
 }
@@ -286,7 +282,6 @@ pub struct ReapHandlePermit {
 impl Drop for ReapHandlePermit {
     fn drop(&mut self) {
         self.state.counters.lock().handles -= 1;
-        self.state.slot_released.notify_all();
     }
 }
 
@@ -310,7 +305,7 @@ pub struct ReapShutdownHandle {
 }
 
 impl ReapShutdownHandle {
-    /// Stop reservations, lower the shared drain deadline, and wake capacity waiters.
+    /// Stop reservations and lower the shared drain deadline.
     ///
     /// Closing admission does not cancel running work. A later call may shorten,
     /// but never extend, the deadline already observed by the driver.
@@ -319,8 +314,6 @@ impl ReapShutdownHandle {
         counters.admitting = false;
         counters.drain_by =
             Some(counters.drain_by.map_or(drain_by, |current| current.min(drain_by)));
-        drop(counters);
-        self.state.slot_released.notify_all();
     }
 }
 
@@ -343,7 +336,6 @@ impl ReaperSupervisor {
                     drain_by: None,
                     unresolved: Vec::new(),
                 }),
-                slot_released: Condvar::new(),
                 queue: Mutex::new(TaskQueue::default()),
                 retained: Mutex::new(Vec::new()),
                 sink: UnresolvedSink::default(),
@@ -419,93 +411,15 @@ impl ReaperSupervisor {
         Ok(ReapUnit { slot: ReapSlot { state: self.state.clone(), consumed: false }, handles })
     }
 
-    /// Wait for a slot until the deadline.
-    pub fn reserve_slot_until(&self, deadline: Instant) -> Result<ReapSlot, ReapAdmission> {
-        let mut counters = self.state.counters.lock();
-        loop {
-            if !counters.admitting {
-                // When: counters admitting is false after an unlocked wait;
-                // shutdown cannot issue a new slot after closing the gate.
-                return Err(ReapAdmission::ShuttingDown);
-            }
-            if self.held_tasks(&counters) < self.state.limits.max_tasks {
-                // When: held_tasks is below max_tasks, claim under counters so another waiter cannot take the capacity.
-                counters.tasks += 1;
-                return Ok(ReapSlot { state: self.state.clone(), consumed: false });
-            }
-            #[cfg(test)]
-            reaper_tests::slot_wait_started(&mut counters);
-            if self.state.slot_released.wait_until(&mut counters, deadline).timed_out()
-                && counters.admitting
-                && self.held_tasks(&counters) >= self.state.limits.max_tasks
-            {
-                // When: timeout finds admitting still true and tasks full; a racing close instead loops to ShuttingDown.
-                return Err(ReapAdmission::QueueFull);
-            }
-        }
-    }
-
-    /// Reserve a native handle against the supervisor ceiling.
-    pub fn try_reserve_handle(&self) -> Result<(), ReapAdmission> {
-        let mut counters = self.state.counters.lock();
-        if !counters.admitting {
-            // When: counters admitting is false; only release_handle decrements
-            // handles, so a late reservation would remain visible in live_handles.
-            return Err(ReapAdmission::ShuttingDown);
-        }
-        if counters.handles >= self.state.limits.max_handles {
-            // When: counters handles reaches state limits max_handles; this API
-            // cannot wait because release_handle has no wake signal.
-            return Err(ReapAdmission::QueueFull);
-        }
-        counters.handles += 1;
-        Ok(())
-    }
-
-    /// Release a previously reserved native handle.
-    ///
-    /// Each release must pair with a `try_reserve_handle` that succeeded. An
-    /// unpaired release would drive the count below zero, and flooring it at
-    /// zero silently converts that into permanent extra headroom: the counter
-    /// no longer describes the handles outstanding, so admission keeps saying
-    /// yes past the ceiling. Measured with a ceiling of four handles, two
-    /// reserved and five released left six outstanding against a limit the
-    /// supervisor still reported itself as meeting.
-    ///
-    /// The debug assertion turns that into a test failure where tests run,
-    /// while release builds still floor rather than wrap — an over-count is
-    /// wrong, but a wrapped count would admit `usize::MAX` handles.
-    pub fn release_handle(&self) {
-        let mut counters = self.state.counters.lock();
-        debug_assert!(
-            counters.handles > 0,
-            "released a native handle that was never reserved; the handle count no longer \
-             describes what is outstanding"
-        );
-        counters.handles = counters.handles.saturating_sub(1);
-    }
-
     // Lock order: counters -> retained for unresolved tasks; release_retained
     // releases retained before its permit guard takes counters.
     fn settle(&self, task: Box<dyn ReapTask>, result: ReapResult, progress: &mut ReaperProgress) {
         let owner = task.owner();
         let mut counters = self.state.counters.lock();
         if result.releases_charge() {
-            struct NotifySlotRelease<'a> {
-                slot_released: &'a Condvar,
-            }
-
-            // Lifecycle: NotifySlotRelease calls slot_released notify_one even when task destruction unwinds.
-            impl Drop for NotifySlotRelease<'_> {
-                fn drop(&mut self) {
-                    self.slot_released.notify_one();
-                }
-            }
-
-            let _notify = NotifySlotRelease { slot_released: &self.state.slot_released };
             counters.tasks -= 1;
             progress.settled += 1;
-            // Native permit destructors may re-enter counters; release the guard before task destruction, but notify afterward.
+            // Native permit destructors may re-enter counters; release the guard before task destruction.
             drop(counters);
             drop(task);
         } else {
@@ -526,7 +440,7 @@ impl ReaperSupervisor {
         }
     }
 
-    /// Stop admitting, wake capacity waiters, drain work, and report the terminal disposition.
+    /// Stop admitting, drain work, and report the terminal disposition.
     // The counters snapshot ends before reading sink payloads; no sink lock overlaps counters or retained custody.
     pub fn shutdown(&self, deadline: Instant, cancel: &CancelToken) -> ShutdownReport {
         self.shutdown_handle().close_admission(deadline);

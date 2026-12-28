@@ -277,7 +277,7 @@ missing local test or gate fails parity.
 The separate `doc-resource-features` step is required because
 `test-util` is the workspace's only optional feature and `cargo doc` builds no
 dev-dependencies. Workspace Clippy and tests already compile `test-util`
-through `sonicterm-logging`'s dev-dependency on it. The font stack has no
+through `sonicterm-app`'s dev-dependency on it. The font stack has no
 optional vendor features: the bundled symbols font is a normal tracked asset,
 and text and other fallback faces come from native discovery.
 `check-workspace-crates.sh` first runs the native-source verifier unit tests,

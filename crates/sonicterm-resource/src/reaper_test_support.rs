@@ -143,24 +143,3 @@ impl ReapTask for CollectableTestTask {
         }
     }
 }
-
-std::thread_local! {
-    // Notify only this test's first actual condition-variable wait, while counters still excludes shutdown.
-    pub(super) static SLOT_WAIT_STARTED: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<()>>> = const {
-        std::cell::RefCell::new(None)
-    };
-    // Inject the closed-admission timeout branch once; this does not pretend to reproduce a scheduling race.
-    pub(super) static CLOSE_AT_SLOT_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Expose the actual wait boundary and optional branch-state injection while counters is held.
-pub(super) fn slot_wait_started(counters: &mut Counters) {
-    if CLOSE_AT_SLOT_WAIT.replace(false) {
-        counters.admitting = false;
-    }
-    SLOT_WAIT_STARTED.with(|signal| {
-        if let Some(signal) = signal.borrow_mut().take() {
-            let _ = signal.try_send(());
-        }
-    });
-}

@@ -3822,14 +3822,11 @@ dependencies = [
 name = "sonicterm-logging"
 version = "1.6.6"
 dependencies = [
- "enum-map",
  "jiff",
  "libc",
  "log",
  "parking_lot 0.13.0",
  "serde",
- "sonicterm-resource",
- "sonicterm-types",
  "tracing",
  "tracing-appender",
  "tracing-log",
@@ -3964,7 +3961,6 @@ version = "1.6.6"
 dependencies = [
  "base64",
  "crossbeam-channel",
- "memchr",
  "sonicterm-grid",
  "sonicterm-types",
  "tracing",

@@ -39,8 +39,8 @@ pub struct PaneState {
     /// Committed reservations rather than repeated reserve/release: a pane's
     /// retention rises and falls continuously, and a release/re-reserve pair
     /// on every sample opens a window where the ledger disagrees with reality.
-    /// `try_grow` and `shrink` move a live charge in place, so the figure is
-    /// never briefly wrong.
+    /// `try_resize` moves a live charge in place, so the figure is never
+    /// briefly wrong.
     ///
     /// Released by `Drop` when the pane is dropped, which is the same property
     /// that made the inline-media charge correct: there is no teardown site to

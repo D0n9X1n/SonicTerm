@@ -2,7 +2,7 @@
 //!
 //! These are the value shapes that flow from a parsed keymap into the app's
 //! dispatcher. The loader/parser (`Keymap`, `Binding`, `Meta`) lives in
-//! `sonicterm-core::keymap` because it pulls in `toml` + filesystem; the value
+//! `sonicterm-cfg::keymap` because it pulls in `toml` + filesystem; the value
 //! types live here so any crate can match on an `Action` without that
 //! dependency.
 

@@ -91,8 +91,8 @@ fn commit_split_resize_and_transfer_preserve_exact_accounting() {
     let mut committed = reservation.commit(ResourceAmount { bytes: 30, items: 3 }).unwrap();
     let split = committed.split(ResourceAmount { bytes: 10, items: 1 }).unwrap();
     assert_eq!(committed.committed_amount(), ResourceAmount { bytes: 20, items: 2 });
-    committed.try_grow(ResourceAmount { bytes: 25, items: 3 }).unwrap();
-    committed.shrink(ResourceAmount { bytes: 15, items: 1 }).unwrap();
+    committed.try_resize(ResourceAmount { bytes: 25, items: 3 }).unwrap();
+    committed.try_resize(ResourceAmount { bytes: 15, items: 1 }).unwrap();
     let moved = split.transfer(target, ResourceClass::GlyphAtlas).unwrap();
     assert_eq!(governor.snapshot(source).unwrap().owner_amount.bytes, 15);
     assert_eq!(governor.snapshot(target).unwrap().owner_amount.bytes, 10);
@@ -458,7 +458,7 @@ fn failed_grow_preserves_committed_charge() {
         .commit(ResourceAmount { bytes: 8, items: 1 })
         .unwrap();
     assert!(matches!(
-        committed.try_grow(ResourceAmount { bytes: 11, items: 1 }),
+        committed.try_resize(ResourceAmount { bytes: 11, items: 1 }),
         Err(BudgetError::LimitExceeded { .. })
     ));
     assert_eq!(committed.committed_amount(), ResourceAmount { bytes: 8, items: 1 });
