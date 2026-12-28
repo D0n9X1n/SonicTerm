@@ -203,3 +203,59 @@ fn a_resized_colored_row_reads_as_its_cells_would() {
         }
     }
 }
+
+/// `text` as a syntax highlighter prints it: each word in the next of five 24-bit colors, on a background
+/// that reaches the window's edge.
+fn highlighted(text: &str, blue: u8, width: usize) -> Vec<Cell> {
+    let background = Color::Rgb(30, 30, blue);
+    let mut row = Vec::new();
+    for (index, word) in text.split(' ').enumerate() {
+        let color = Color::Rgb(200, 40 * (index % 5) as u8, blue);
+        let cell = |character| Cell::plain(character, color, background, CellFlags::empty());
+        row.extend(word.chars().map(cell));
+        row.push(Cell::plain(' ', Color::Default, background, CellFlags::empty()));
+    }
+    row.resize(width, Cell::plain(' ', Color::Default, background, CellFlags::empty()));
+    row
+}
+
+/// Highlighted source is the output with the most colors, and a program prints it in the same few styles.
+/// Once they are known, a row takes two bytes for each character, reads back as it was, and grows and
+/// shrinks with the window.
+#[test]
+fn a_programs_own_styles_become_codes_once_they_keep_coming_back() {
+    let _learning = learned::allow_learning();
+    let row = highlighted("let total = items.iter().map(price).sum(); // cents", 77, 120);
+    let store = || {
+        let mut line = Line::from_flat(row.clone());
+        line.color_for_history(&mut false, &mut None).map(|_| line)
+    };
+    assert!(store().is_none(), "styles seen once stay in the row");
+    let mut line = (0..400).find_map(|_| store()).expect("styles that come back get codes");
+    assert_eq!(line.to_vec(), row);
+    assert!(line.approx_byte_size() * 8 < 120 * size_of::<Cell>());
+
+    let fill = row[119].clone();
+    line.resize(60, fill.clone());
+    assert_eq!(line.to_vec(), row[..60]);
+    line.resize(100, fill.clone());
+    let mut grown = row[..60].to_vec();
+    grown.resize(100, fill);
+    assert_eq!(line.to_vec(), grown);
+    assert!(matches!(line.storage(), LineStorage::Colored(_)));
+}
+
+/// A color gradient has a new color in every column. Its styles must stay with the row, or a few screens of
+/// it would take the room that a program's lasting styles need.
+#[test]
+fn a_gradient_takes_no_shared_room() {
+    let _learning = learned::allow_learning();
+    let row: Vec<Cell> = (0..120)
+        .map(|column| styled('#', Color::Rgb(column, 255 - column, 99), CellFlags::empty()))
+        .collect();
+    for _ in 0..100 {
+        let mut line = Line::from_flat(row.clone());
+        assert!(line.color_for_history(&mut false, &mut None).is_none());
+        assert_eq!(line.to_vec(), row);
+    }
+}

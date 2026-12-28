@@ -67,7 +67,7 @@ fn history_row_text(grid: &Grid, row: usize) -> String {
         .collect()
 }
 
-/// Every history row is stored compactly, the coloured prompts trimmed and the rest packed, and the
+/// Every history row is stored compactly, the coloured prompts trimmed or as codes and the rest packed, and the
 /// history retains at most half its flat figure, so every check below reads both forms.
 #[test]
 fn the_history_is_stored_packed_and_trimmed() {
@@ -75,7 +75,8 @@ fn the_history_is_stored_packed_and_trimmed() {
     assert_eq!(grid.scrollback_len(), HISTORY_ROWS);
     for (row, line) in grid.scrollback_iter().enumerate() {
         let coloured = line_at_history_row(row) % 5 == 4;
-        assert_eq!(line.is_trimmed(), coloured, "history row {row}");
+        let codes = matches!(line.storage(), LineStorage::Colored(_));
+        assert_eq!(line.is_trimmed() || codes, coloured, "history row {row}");
         assert_eq!(matches!(line.storage(), LineStorage::Packed { .. }), !coloured, "row {row}");
     }
     let flat_bytes = HISTORY_ROWS * usize::from(COLS) * std::mem::size_of::<Cell>();

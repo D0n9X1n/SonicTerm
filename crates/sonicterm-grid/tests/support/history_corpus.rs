@@ -1,8 +1,10 @@
 //! Deterministic screen cells from package builds, shell output and multilingual editing.
 
 use super::heap_counter::{live, PEAK};
-use super::history_rows::{write_row, BUILD, COLUMNS, DEPTH, EDITOR, ROWS, SHELL};
-use super::{check_view_heap, is_packed, CellFlags, Color, Grid};
+use super::history_rows::{
+    share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
+};
+use super::{check_view_heap, is_packed, Cell, CellFlags, Color, Grid};
 
 /// Fill a grid with text carrying grapheme extras, the way accented or ZWJ
 /// emoji output does.
@@ -82,6 +84,7 @@ fn measure(lines: &[&str], form: Form) -> (Grid, usize, usize) {
 /// Report both comparisons. A flat baseline alone does not establish an incremental
 /// improvement over the existing uniform and prefix encodings.
 pub(super) fn compare() {
+    share_style(&Cell::plain('x', BUILD_COLOR, Color::Default, CellFlags::empty()));
     let mixed = [BUILD, SHELL, EDITOR].concat();
     for (label, lines) in
         [("build", BUILD), ("shell", SHELL), ("editor", EDITOR), ("mixed", mixed.as_slice())]

@@ -7,14 +7,14 @@ use std::cell::Cell;
 
 const IDLE: Duration = Duration::from_secs(1);
 
-/// A parser whose history holds more styled rows than one packing block covers. Rows on a background
-/// leave the screen trimmed, and the batch that wrote them packs only a few. Their text repeats enough
+/// A parser whose history holds more styled rows than one packing block covers. Accented rows on a
+/// background leave the screen trimmed, and the batch that wrote them packs only a few. Their text repeats enough
 /// letters for packing to pay.
 fn flooded_parser() -> Mutex<Parser> {
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(120, 10), None, CaptureStagingPool::new());
     let flood: String =
-        (0..600).map(|line| format!("\x1b[41m{} {line}\x1b[0m\r\n", "word ".repeat(10))).collect();
+        (0..600).map(|line| format!("\x1b[41m{} {line}\x1b[0m\r\n", "wörd ".repeat(10))).collect();
     parser.advance(flood.as_bytes());
     Mutex::new(parser)
 }
@@ -79,13 +79,13 @@ fn packing_stops_for_output_and_clears_when_done() {
     assert_eq!(backlog.wait(paused, IDLE), IDLE);
 }
 
-// Small batches can leave as many rows behind as a large one: ten batches of short lines on a
+// Small batches can leave as many rows behind as a large one: ten batches of short accented lines on a
 // background, or a few bytes that repeat one character over thousands of cells. Both must be packed
 // after the pause, not at the next output.
 #[test]
 fn small_batches_are_packed_after_the_pause() {
     let start = Instant::now();
-    let colored_lines = format!("\x1b[41m{}", format!("{}\r\n", "abcd".repeat(5)).repeat(44));
+    let colored_lines = format!("\x1b[41m{}", format!("{}\r\n", "abcé".repeat(4)).repeat(44));
     for (batch, times) in [(colored_lines.as_str(), 10), ("\x1b[31m界\x1b[65534b", 6)] {
         assert!(batch.len() < 1024);
         let mut parser =

@@ -1,11 +1,15 @@
 //! History rows of colored ASCII text, stored as one two-byte code per character.
 //!
 //! In a colored log nearly every pair of character and color occurs once in its row, so a palette of
-//! the row's own cells would be as large as the cells. One fixed table holds every such pair instead.
-//! Readers borrow its cells, and a row holds nothing but codes.
+//! the row's own cells would be as large as the cells. Tables that all rows share hold those pairs
+//! instead: a fixed one for the palette colors, and one that takes in the other styles that programs
+//! keep using ([`learned`]). Readers borrow their cells, and a row holds nothing but codes.
 
 use super::{line_packed::plain_ascii, same_as_fill, Cell, CellFlags, Ejected, Line, LineStorage};
 use sonicterm_types::cell::Color;
+
+#[path = "line_colored_learned.rs"]
+mod learned;
 
 /// Codes below this are plain ASCII characters in the default colors.
 const FIRST_STYLED_CODE: u16 = 128;
@@ -54,13 +58,16 @@ const fn styled_cells() -> [Cell; STYLES * CHARACTERS] {
     table
 }
 
-/// The code of a blank in `cell`'s style, if the table has that style. The default style's codes are
+/// Codes from here on are cells of [`learned`] styles.
+const FIRST_LEARNED_CODE: u16 = FIRST_STYLED_CODE + (STYLES * CHARACTERS) as u16;
+
+/// The code of a blank in `cell`'s style, if a table has that style. The default style's codes are
 /// the characters themselves, so its blank is where its printable characters start.
 #[inline]
 fn style_of(cell: &Cell) -> Option<u16> {
     if cell.bg != Color::Default {
-        // When: `bg` is not Default, no style matches.
-        return None;
+        // When: `bg` is not Default, the fixed table lacks the style.
+        return learned::first_code_of(cell);
     }
     let style = match cell.fg {
         Color::Default if cell.flags.is_empty() => {
@@ -75,8 +82,8 @@ fn style_of(cell: &Cell) -> Option<u16> {
             BOLD_DEFAULT + 1 + usize::from(color)
         }
         _ => {
-            // When: cell.fg with these flags is no listed style, no code fits.
-            return None;
+            // When: cell.fg with these flags is no listed style, only a learned one can match.
+            return learned::first_code_of(cell);
         }
     };
     Some(FIRST_STYLED_CODE + (style * CHARACTERS) as u16)
@@ -124,6 +131,10 @@ impl ColoredRow {
     #[inline]
     pub(super) fn cell(&self, column: usize) -> &'static Cell {
         let code = self.width_and_codes[(column + 1).min(self.width_and_codes.len() - 1)];
+        if code >= FIRST_LEARNED_CODE {
+            // When: code is FIRST_LEARNED_CODE or more, a program's own style holds the cell.
+            return learned::cell(code);
+        }
         match code.checked_sub(FIRST_STYLED_CODE) {
             Some(index) => &STYLED_CELLS[usize::from(index)],
             None => super::line_packed::ascii_cell(code as u8),
@@ -166,8 +177,13 @@ impl ColoredRow {
         for (index, (cell, slot)) in cells.iter().zip(&mut codes[1..]).enumerate() {
             if index == 0 || cell.fg != style.fg || cell.bg != style.bg || cell.flags != style.flags
             {
-                // The style changed, so its place in the table is looked up, once for the run.
-                blank = style_of(cell)?;
+                // When: `cell` differs from `style`, its place in the tables is looked up, once for the run.
+                let Some(code) = style_of(cell) else {
+                    // When: style_of finds none, the row's styles may earn a place for the rows to come.
+                    learned::note(&cells[index..]);
+                    return None;
+                };
+                blank = code;
                 style = cell;
             }
             let code = blank + character_of(cell)?;
@@ -262,7 +278,12 @@ impl Line {
         };
         let fill = cells.last()?;
         // Most rows of another kind already differ in their first cell, which saves reading the rest.
-        code_of(&cells[0])?;
+        if style_of(&cells[0]).is_none() {
+            // When: style_of finds none, the row's styles may earn a place for the rows to come.
+            learned::note(cells);
+            return None;
+        }
+        character_of(&cells[0])?;
         let text = &cells[..self.row.tail_start()];
         if self.row.plain() || text.iter().chain([fill]).all(plain_ascii) {
             // When: the row is plain, bytes store it in less.

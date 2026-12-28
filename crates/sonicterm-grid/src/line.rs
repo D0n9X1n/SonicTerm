@@ -18,7 +18,7 @@
 //!   width. `Grid` stores other ejected rows this way when that saves at least
 //!   a quarter of the row and 256 bytes.
 //! * `Packed` — a cold row of byte indices into exact styled cells, with an implicit tail.
-//! * `Colored` — a cold row of colored ASCII text: two-byte indices into one fixed table of cells.
+//! * `Colored` — a cold row of colored ASCII text: two-byte indices into shared tables of cells.
 //!
 //! `Line` exposes a transparent `iter`/`get`/`len`/`set` API, and equality,
 //! hashing and debug output that ignore the form, so callers never see which

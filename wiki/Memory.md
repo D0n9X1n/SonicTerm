@@ -129,12 +129,18 @@ packed like the others first, so a view pins no spare room and the budget counts
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
 
-- **Colored text.** Every character is ASCII on the default background, in the default color, one of
-  the 256 palette colors, or bold in the default color or one of the 16 ANSI colors, and at least one is
-  not plain. Each stored column is a two-byte code into one fixed table that holds every such cell. The
-  table is part of the program file, so no pane reserves memory for it. In a colored log nearly every pair
-  of character and color is different, so a palette kept with the row would save nothing. The last code
-  repeats through the tail. A row of at most four long repeats becomes runs instead.
+- **Colored text.** Every character is ASCII in a style with codes, and at least one is not plain. Each
+  stored column is a two-byte code into tables of cells that all rows share. A fixed table holds the 256
+  palette colors on the default background, and bold in the default color and the 16 ANSI colors. It is
+  part of the program file, so no pane reserves memory for it. A second table takes in any other style
+  that a program keeps using: 24-bit colors, backgrounds and underlines, as syntax highlighters, diff
+  viewers and prompts print them. SonicTerm counts such styles in one of four rows. A style gets its 95 cells
+  when it comes up more than 32 times within a batch of 1,024 stretches of text in styles without cells, and
+  keeps them. The count is approximate, because styles can share a counter. A gradient has a new style at
+  every step, so its styles hardly ever get that far. The table has
+  room for 415 styles, less than 1 MiB for the whole process, and is charged to no pane. In a colored log
+  nearly every pair of character and color is different, so a palette kept with the row would save
+  nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
 - **Packed text.** The row starts and ends in the default colors without
   attributes, and is mostly plain. Each stored column is one byte. A code below
   128 is that ASCII character; a higher code selects one of at most 64 other cells

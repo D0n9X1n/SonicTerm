@@ -506,7 +506,7 @@ fn trimming_moves_hyperlinked_cells_without_cloning_them() {
     drop(released);
 }
 
-/// Compact history is charged what it holds: after short rows fill history, trimmed or as codes, its
+/// Compact history is charged what it holds: after short rows fill history, packed or as codes, its
 /// reported figure tracks the real heap, and history retains at most half its flat figure.
 #[test]
 fn trimmed_history_is_charged_what_it_holds() {
@@ -517,6 +517,9 @@ fn trimmed_history_is_charged_what_it_holds() {
 }
 
 fn check_short_history(color: Color) {
+    if matches!(color, Color::Rgb(..)) {
+        history_rows::share_style(&Cell::plain('x', color, Color::Default, CellFlags::empty()));
+    }
     let before = held();
     let exact = LOCAL_BYTES.with(CountCell::get);
     let mut grid = Grid::new(200, 24);
@@ -535,8 +538,7 @@ fn check_short_history(color: Color) {
     let history = grid.retained_amount_by_region().history;
     let compact = |row: &&Line| match color {
         Color::Default => is_packed(row),
-        Color::Indexed(_) => matches!(row.storage(), LineStorage::Colored(_)),
-        Color::Rgb(..) => row.is_trimmed(),
+        Color::Indexed(_) | Color::Rgb(..) => matches!(row.storage(), LineStorage::Colored(_)),
     };
     let stored = grid.scrollback_iter().filter(compact).count();
     assert!(stored >= 2_900, "precondition: history must be compact in {color:?}");

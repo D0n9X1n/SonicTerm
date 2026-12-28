@@ -86,8 +86,8 @@ five cases, uses the least CPU for it, and gives the quickest typical answer.
 - **A row knows itself.** It remembers where its text ends and whether it holds anything special,
   so scrolling a row away or erasing it does not read it again.
 - **History is packed.** Most rows that leave the screen shrink. Plain text takes one byte for each
-  character, and ASCII text in palette colors two. Rows with 24-bit colors, backgrounds or links take
-  more ([Memory](Memory)). A packed row reuses the buffers of the oldest row that history gives up.
+  character, and colored ASCII text two, in palette or 24-bit colors and on any background. Rows with
+  links, accents or color gradients take more ([Memory](Memory)). A packed row reuses the buffers of the oldest row that history gives up.
 - **Output arrives in batches.** The reader gathers what is ready and hands it over at once when
   the program pauses, so a flood is cheap and an echo is not held back.
 - **A question is answered where it is read.** The thread that reads a few bytes also parses them when

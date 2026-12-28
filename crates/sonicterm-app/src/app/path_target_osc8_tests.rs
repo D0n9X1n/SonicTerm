@@ -322,14 +322,14 @@ fn osc8_continuation_needs_blank_margins() {
     assert_eq!(hover_spans_after(30, 4, &before, 1, 3), [hover_span(1, 2, 6)]);
 }
 
-/// Path and URL detection on packed and on trimmed history rows resolve the generated targets with
+/// Path and URL detection on packed and on styled history rows, trimmed or as codes, resolve the generated targets with
 /// their exact cell spans, through the single-row lookups and the logical-line scan, as on flat rows.
 #[test]
 fn path_and_url_detection_read_packed_and_trimmed_history_rows() {
     let grid = grid_with_compact_history();
     assert_eq!(grid.scrollback_len(), 1_000);
     let first_history_line = COMPACT_HISTORY_LINES - 23 - 1_000;
-    // URL and path rows, each counted packed and trimmed.
+    // URL and path rows, each counted plain and styled.
     let mut checked = [[0usize; 2]; 2];
     for row in 0..1_000usize {
         let line = first_history_line + row;
@@ -337,7 +337,8 @@ fn path_and_url_detection_read_packed_and_trimmed_history_rows() {
         let styled = compact_history_line_is_styled(line);
         if matches!(line % 5, 2 | 3) {
             let storage = history_row.storage();
-            assert_eq!(storage.is_trimmed(), styled, "row {row}");
+            let codes = matches!(storage, sonicterm_grid::line::LineStorage::Colored(_));
+            assert_eq!(storage.is_trimmed() || codes, styled, "row {row}");
             assert!(!storage.is_flat() && !storage.is_cluster(), "row {row} is stored compactly");
         }
         match line % 5 {

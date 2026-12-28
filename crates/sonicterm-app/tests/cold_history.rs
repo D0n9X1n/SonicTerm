@@ -18,7 +18,9 @@ mod heap_counter;
 #[path = "../../sonicterm-grid/tests/support/history_rows.rs"]
 mod history_rows;
 use heap_counter::{alloc_events, live, PEAK};
-use history_rows::{write_row, BUILD, COLUMNS, DEPTH, EDITOR, ROWS, SHELL};
+use history_rows::{
+    share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
+};
 
 fn check_heap(grid: &Grid, before: isize) -> usize {
     let owned = grid.retained_amount();
@@ -52,9 +54,15 @@ fn store_without_codes(line: &mut Line) {
     }
 }
 
+/// Make the cells that every row in the color of a build line shares, before a test measures.
+fn share_build_style() {
+    share_style(&Cell::plain('x', BUILD_COLOR, Color::Default, CellFlags::empty()));
+}
+
 // SU on the full region calls the same scroll_up_with as the direct grid controls.
 // Drop the parsers before measuring so only the complete grid families count.
 fn corpus(lines: &[&str], path: Path) -> (Grid, usize) {
+    share_build_style();
     let before = live();
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(COLUMNS, ROWS), None, CaptureStagingPool::new());
@@ -92,6 +100,7 @@ fn corpus(lines: &[&str], path: Path) -> (Grid, usize) {
 #[test]
 fn cold_history_equal_content_saves_a_fifth_including_indexes() {
     let mixed = [BUILD, SHELL, EDITOR].concat();
+    share_build_style();
     for lines in [mixed.as_slice(), EDITOR, BUILD, SHELL] {
         let before = live();
         let (direct, original) = corpus(lines, Path::Runs);
@@ -136,6 +145,7 @@ fn cold_history_equal_content_saves_a_fifth_including_indexes() {
 /// and transient grid allocations, including a buffer freed before the operation returns.
 #[test]
 fn cold_history_search_and_resize_stay_within_one_block() {
+    share_build_style();
     let before = live();
     let (mut grid, retained) = corpus(EDITOR, Path::Parser);
     let limit = 64 * usize::from(COLUMNS) * size_of::<Cell>();
@@ -194,6 +204,7 @@ fn cold_history_search_and_resize_stay_within_one_block() {
 /// Equal glyphs with different prompt flags, links or styles must not alias in the dictionary.
 #[test]
 fn cold_history_frozen_rich_rows_survive_partial_eviction_and_grid_drop() {
+    share_style(&Cell::plain('x', Color::Default, Color::Default, CellFlags::PROMPT_INPUT));
     let before = live();
     let mut parser =
         Parser::new_with_staging_pool(Grid::new(120, 3), None, CaptureStagingPool::new());
@@ -250,11 +261,12 @@ fn packed(grid: &Grid, index: usize) -> bool {
     matches!(grid.scrollback_row(index).unwrap().storage(), LineStorage::Packed { .. })
 }
 
-/// Write shell text whose first cell has a color no code has. Such a row is trimmed as it leaves the screen, so
-/// it is packed only once a cold pass visits it.
+/// Write shell text whose first cell is a colored letter beyond ASCII, which no shared table has. Such a row
+/// is trimmed as it leaves the screen, so it is packed only once a cold pass visits it.
 fn write_colored_start(grid: &mut Grid, row: u16) {
     write_row(grid, row, SHELL[0]);
-    grid.row_mut(row)[0].fg = Color::Rgb(1, 2, 3);
+    let start = &mut grid.row_mut(row)[0];
+    (start.ch, start.fg) = ('é', Color::Indexed(1));
 }
 
 /// One SU creates three full cold blocks in one parser turn. A turn that floods history packs only
@@ -278,11 +290,11 @@ fn cold_history_batch_cap_limits_one_parser_turn() {
     }
 }
 
-/// All these rows are profitable and unpinned, and their colored start leaves them to the cold pass.
+/// All these rows are profitable and unpinned, and their colored accent leaves them to the cold pass.
 /// Check the entire hot suffix, not just its last row.
 #[test]
 fn cold_history_hot_window_keeps_exactly_the_newest_256_rows() {
-    let (grid, _) = corpus(&BUILD[..1], Path::Parser);
+    let (grid, _) = corpus(&["   Compiling café v1.0.105"], Path::Parser);
     for index in 0..DEPTH {
         assert_eq!(packed(&grid, index), index < DEPTH - 256, "row {index}");
     }
