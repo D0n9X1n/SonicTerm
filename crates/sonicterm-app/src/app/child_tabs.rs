@@ -131,8 +131,8 @@ impl App {
     pub(super) fn spawn_pane_state_for_child(
         &self,
         pane_id: u64,
-        cols: u16,
-        rows: u16,
+        (cols, rows): (u16, u16),
+        (cell_w, cell_h): (f32, f32),
         child_window: Arc<Window>,
         launch: &super::pane_launch::PaneLaunch,
     ) -> PaneState {
@@ -148,15 +148,19 @@ impl App {
             Arc::clone(&self.capture_staging_pool),
         )));
         // Seed theme defaults for OSC 10/11/12 + OSC 4 palette.
-        {
+        let cell_px = {
             let mut guard = crate::app::frame_counters::lock_parser(&parser);
             super::seed_parser_theme_colors(&mut guard, &self.theme);
-        }
+            // The program can print an image or read its pixel size before the layout runs.
+            guard.set_cell_pixel_size(cell_w, cell_h);
+            super::pane_refresh::cell_px(&guard)
+        };
         let redraw_target = Arc::new(Mutex::new(Some(child_window.id())));
         #[cfg(test)]
         self.testing.test_pane_launches.borrow_mut().push((pane_id, launch.clone()));
         let frame_counters = self.pane_frame_counters();
         let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
+        shell_opts.cell_px = cell_px;
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts).ok();
         let mut pane_state = PaneState::new_with_media_pool(parser, pty, &self.inline_media_pool);
@@ -193,7 +197,7 @@ impl App {
             self.registry.windows.get(&win_id),
             &self.local_hostname,
         );
-        let (cols, rows, child_window) = {
+        let (cells, cell_size, child_window) = {
             let Some(child) = self.registry.windows.get_mut(&win_id) else {
                 // When: `windows` no longer holds `win_id`, so the recorded child
                 // is gone and the caller falls back to the main App's `new_tab`.
@@ -209,12 +213,16 @@ impl App {
                 // redraw target to bind its VT output to.
                 return false;
             };
-            let (cols, rows) = renderer.cells();
-            (cols, rows, win.clone())
+            (renderer.cells(), renderer.cell_size(), win.clone())
         };
         let pane_id = next_pane_id();
-        let pane_state =
-            self.spawn_pane_state_for_child(pane_id, cols, rows, child_window.clone(), &launch);
+        let pane_state = self.spawn_pane_state_for_child(
+            pane_id,
+            cells,
+            cell_size,
+            child_window.clone(),
+            &launch,
+        );
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: windows lost win_id, retire the uninstalled pane instead of closing its native transport inline.
             self.retire_pane(DetachedPane::unattached(pane_id, pane_state));
@@ -454,8 +462,8 @@ impl App {
         let new_id = next_pane_id();
         let pane_state =
             if let (Some(renderer), Some(win)) = (child.renderer.as_ref(), child.window.as_ref()) {
-                let (cols, rows) = renderer.cells();
-                self.spawn_pane_state_for_child(new_id, cols, rows, win.clone(), &launch)
+                let (cells, cell_size) = (renderer.cells(), renderer.cell_size());
+                self.spawn_pane_state_for_child(new_id, cells, cell_size, win.clone(), &launch)
             } else if child.renderer.is_none() && child.window.is_none() {
                 // When: both `renderer` and `window` are absent — a headless
                 // test child still needs pane ownership without a live PTY.

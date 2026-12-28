@@ -154,8 +154,15 @@ impl App {
         let child = self.registry.windows.get(&location.window_id).ok_or(TargetError::PaneGone)?;
         match (child.renderer.as_ref(), child.window.as_ref()) {
             (Some(renderer), Some(window)) => {
-                let (cols, rows) = size.unwrap_or_else(|| renderer.cells());
-                Ok(self.spawn_pane_state_for_child(pane_id, cols, rows, window.clone(), launch))
+                let cells = size.unwrap_or_else(|| renderer.cells());
+                let cell_size = renderer.cell_size();
+                Ok(self.spawn_pane_state_for_child(
+                    pane_id,
+                    cells,
+                    cell_size,
+                    window.clone(),
+                    launch,
+                ))
             }
             // A headless test child has neither; it still owns a pane without a PTY.
             (None, None) => {

@@ -274,13 +274,12 @@ impl App {
             tracing::error!(?win_id, %error, "new window native drop-target registration failed");
             return;
         }
-        let (cols, rows) = renderer.cells();
         let pane_id = super::super::next_pane_id();
         // New windows start from shell defaults rather than inheriting another window's directory.
         let pane_state = self.spawn_pane_state_for_child(
             pane_id,
-            cols,
-            rows,
+            renderer.cells(),
+            renderer.cell_size(),
             window.clone(),
             &super::super::pane_launch::PaneLaunch::default(),
         );

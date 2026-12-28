@@ -8,14 +8,6 @@ thread_local! {
     pub(super) static ERASE_FILL_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Constant-size classification of the only supported DECRQSS selector.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum DecrqssRequest {
-    Empty,
-    Sgr,
-    Unsupported,
-}
-
 fn parse_ext_color<'params>(
     slice: &[u16],
     iter: &mut impl Iterator<Item = &'params [u16]>,
@@ -483,109 +475,6 @@ impl Performer {
             // A stream reader armed the `tap`: the printed character is recorded too.
             tap.push(character);
         }
-    }
-
-    pub(super) fn clear_decrqss(&mut self) {
-        self.decrqss = None;
-        self.decrqss_awaiting_backslash = false;
-    }
-
-    pub(super) fn observe_decrqss_terminator(&mut self, byte: u8) {
-        let Some(request) = self.decrqss else {
-            // When: decrqss is absent, ordinary escape and media handling retain byte ownership.
-            return;
-        };
-        let complete = if self.decrqss_awaiting_backslash {
-            self.clear_decrqss();
-            byte == b'\\'
-        } else {
-            // When: decrqss_awaiting_backslash is false, distinguish payload from cancellation or the start of ST.
-            match byte {
-                0x9c => {
-                    self.clear_decrqss();
-                    true
-                }
-                0x1b => {
-                    self.decrqss_awaiting_backslash = true;
-                    false
-                }
-                0x18 | 0x1a => {
-                    self.clear_decrqss();
-                    false
-                }
-                0x7f..=0xff => {
-                    // Ignored vte payload bytes must still invalidate the selector.
-                    self.decrqss = Some(DecrqssRequest::Unsupported);
-                    false
-                }
-                _ => false,
-            }
-        };
-        if complete {
-            // When: complete is true, request selects a truthful Sgr reply or an unsupported-selector response.
-            if request == DecrqssRequest::Sgr {
-                // Serialize the current rendition rather than an assumed probe result.
-                self.reply_current_sgr();
-            } else {
-                // Unsupported selectors must not invent a status string.
-                self.reply(b"\x1bP0$r\x1b\\");
-            }
-        }
-    }
-
-    fn reply_current_sgr(&self) {
-        use std::fmt::Write as _;
-
-        // Fixed rendition fields bound this reply independently of request length.
-        let mut reply = String::from("\x1bP1$r0");
-        for (flag, code) in [(CellFlags::BOLD, 1), (CellFlags::DIM, 2), (CellFlags::ITALIC, 3)] {
-            if self.flags.contains(flag) {
-                // When: flags contains this rendition bit, include its SGR code after the reset prefix.
-                let _ = write!(reply, ";{code}");
-            }
-        }
-        if self.flags.contains(CellFlags::UNDERLINE) {
-            // When: UNDERLINE is active, preserve its exact style in the colon-form SGR selector.
-            let style = match self.underline_style {
-                UnderlineStyle::Single => 1,
-                UnderlineStyle::Double => 2,
-                UnderlineStyle::Curly => 3,
-                UnderlineStyle::Dotted => 4,
-                UnderlineStyle::Dashed => 5,
-            };
-            let _ = write!(reply, ";4:{style}");
-        }
-        for (flag, code) in [
-            (CellFlags::BLINK, 5),
-            (CellFlags::INVERSE, 7),
-            (CellFlags::HIDDEN, 8),
-            (CellFlags::STRIKETHROUGH, 9),
-        ] {
-            if self.flags.contains(flag) {
-                // When: flags contains this rendition bit, include its SGR code after the reset prefix.
-                let _ = write!(reply, ";{code}");
-            }
-        }
-        for (code, color) in
-            [(38, self.fg), (48, self.bg), (58, self.underline_color.unwrap_or(Color::Default))]
-        {
-            // String formatting is infallible; default colors are already represented by SGR 0.
-            match color {
-                Color::Default => {
-                    // When: color is Default, the leading SGR reset already selects it.
-                }
-                Color::Indexed(index) => {
-                    // When: color is Indexed, report its palette index rather than resolving it to RGB.
-                    let _ = write!(reply, ";{code};5;{index}");
-                }
-                Color::Rgb(red, green, blue) => {
-                    // When: color is Rgb, preserve all three truecolor components.
-                    let _ = write!(reply, ";{code};2;{red};{green};{blue}");
-                }
-            }
-        }
-        reply.push_str("m\x1b\\");
-        self.reply(reply.as_bytes());
     }
 
     pub(super) fn reset_attrs(&mut self) {

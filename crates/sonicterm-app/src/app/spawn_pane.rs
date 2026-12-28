@@ -516,17 +516,19 @@ impl App {
         // neo-tree icon cells visibly differ from SonicTerm's clear surface
         // . Also seeds the OSC 4 palette so CLIs like Copilot can read
         // the full colour set and enable their prompt frame.
-        {
+        let cell_px = {
             let mut parser_guard = crate::app::frame_counters::lock_parser(&parser);
             super::seed_parser_theme_colors(&mut parser_guard, &self.theme);
             if let Some((cell_w, cell_h)) = self.main_cell_size() {
                 // An image, which moves the cursor by cells, can be printed before the layout runs.
                 parser_guard.set_cell_pixel_size(cell_w, cell_h);
             }
-        }
+            super::pane_refresh::cell_px(&parser_guard)
+        };
         let redraw_target = Arc::new(Mutex::new(self.registry.main_window_id));
         let frame_counters = self.pane_frame_counters();
         let mut shell_opts = self.pane_spawn_opts(pane_id, launch);
+        shell_opts.cell_px = cell_px;
         super::shell_token::arm_shell_token(&parser, &mut shell_opts, launch);
         let pty = match self.spawn_launch_pty(pane_id, &parser, launch, cols, rows, &shell_opts) {
             Ok(pty) => {

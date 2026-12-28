@@ -985,7 +985,7 @@ executable paths fall through the ranked candidates. Linux and Windows keep
 their own existing probe behavior.
 
 PTY resize is fallible and its cache is success-only. The callback holds the
-native call and the last applied `(cols, rows)` behind one lock, so native
+native call and the last applied size, in cells and pixels, behind one lock, so native
 resizes are serialized and the cache records the last successful native call. A
 zero axis is refused as an `InvalidInput` error before the native call and
 before the cache changes; a request equal to the last *applied* size is skipped;

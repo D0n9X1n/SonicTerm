@@ -7,7 +7,7 @@ use super::*;
 fn a_pane_without_a_pty_is_not_a_resize_failure() {
     let pane = PaneState::new(Arc::new(Mutex::new(Parser::new(Grid::new(80, 24)))), None);
 
-    let log = capture_resize_warnings(|| pane.resize_pty(7, 100, 30));
+    let log = capture_resize_warnings(|| pane.resize_pty(7, 100, 30, (0, 0)));
 
     assert_eq!(warning_count(&log), 0, "a pane with no PTY has no native geometry to fail at");
     assert!(!pane.resize_warned.load(Ordering::Relaxed), "an absent PTY must not latch");
@@ -24,7 +24,7 @@ fn the_first_failure_warns_once_with_metadata_and_no_payload() {
         .send_input_nonblocking(b"SONICTERM_PAYLOAD_SENTINEL\n".to_vec())
         .expect("queue probe input");
 
-    let log = capture_resize_warnings(|| pane.resize_pty(7, 100, 30));
+    let log = capture_resize_warnings(|| pane.resize_pty(7, 100, 30, (0, 0)));
 
     assert_eq!(warning_count(&log), 1, "the first failure reports exactly once");
     assert!(log.contains("pane_id=7"), "the warning names the pane:\n{log}");
@@ -44,9 +44,9 @@ fn repeated_failures_warn_once_but_never_stop_retrying() {
     let (pane, calls, _fail) = pane_with_failing_resize();
 
     let log = capture_resize_warnings(|| {
-        pane.resize_pty(7, 100, 30);
-        pane.resize_pty(7, 110, 32);
-        pane.resize_pty(7, 120, 34);
+        pane.resize_pty(7, 100, 30, (0, 0));
+        pane.resize_pty(7, 110, 32, (0, 0));
+        pane.resize_pty(7, 120, 34, (0, 0));
     });
 
     assert_eq!(warning_count(&log), 1, "a failing run reports once, not once per request:\n{log}");
@@ -63,11 +63,11 @@ fn a_success_clears_the_latch_so_a_later_failure_warns_again() {
     let (pane, calls, fail) = pane_with_failing_resize();
 
     let log = capture_resize_warnings(|| {
-        pane.resize_pty(7, 100, 30);
+        pane.resize_pty(7, 100, 30, (0, 0));
         fail.store(false, Ordering::Relaxed);
-        pane.resize_pty(7, 110, 32);
+        pane.resize_pty(7, 110, 32, (0, 0));
         fail.store(true, Ordering::Relaxed);
-        pane.resize_pty(7, 120, 34);
+        pane.resize_pty(7, 120, 34, (0, 0));
     });
 
     assert_eq!(
@@ -171,4 +171,34 @@ fn failed_native_resize_cannot_authorize_a_clipped_draft() {
     capture_resize_warnings(|| resize_all_panes(&panes, 80, 3));
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(check_prompt(parser.lock().grid(), None), Err(Refusal::NoShellIntegration));
+}
+
+/// Every resize path tells the PTY the size of a cell in whole pixels, and a font or scale change
+/// that keeps the grid still delivers the new one.
+#[test]
+fn a_pane_resize_carries_the_cell_size_to_the_pty() {
+    let (mut pane, _calls, fail) = pane_with_failing_resize();
+    fail.store(false, Ordering::Relaxed);
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let recorded = sizes.clone();
+    let pty = pane.pty.as_mut().expect("probe pty");
+    let original = std::mem::replace(&mut pty.resize, Box::new(|_, _, _| Ok(())));
+    pty.resize = Box::new(move |cols, rows, cell_px| {
+        recorded.lock().push((cols, rows, cell_px));
+        original(cols, rows, cell_px)
+    });
+    let panes: HashMap<u64, PaneState> = [(7, pane)].into();
+    let rect = |scale: f32| sonicterm_ui::pane::Rect::new(0.0, 0.0, 600.0 * scale, 400.0 * scale);
+
+    resize_all_panes(&panes, 60, 20);
+    for scale in [1.0, 2.0] {
+        let cell = (9.6 * scale, 20.4 * scale);
+        let rects = [(7, rect(scale))];
+        crate::app::resize_panes_to_rects(&panes, &rects, cell.0, cell.1, [0.0; 4]);
+    }
+    resize_all_panes(&panes, 50, 10);
+    assert_eq!(
+        *sizes.lock(),
+        [(60, 20, (0, 0)), (62, 19, (10, 20)), (62, 19, (19, 41)), (50, 10, (19, 41))]
+    );
 }

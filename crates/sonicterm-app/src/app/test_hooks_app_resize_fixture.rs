@@ -57,14 +57,14 @@ pub(super) fn pane_with_failing_resize() -> (PaneState, Arc<AtomicUsize>, Arc<At
     let fail = Arc::new(AtomicBool::new(true));
     let seen = calls.clone();
     let should_fail = fail.clone();
-    let original = std::mem::replace(&mut pty.resize, Box::new(|_, _| Ok(())));
-    pty.resize = Box::new(move |cols, rows| {
+    let original = std::mem::replace(&mut pty.resize, Box::new(|_, _, _| Ok(())));
+    pty.resize = Box::new(move |cols, rows, cell_px| {
         seen.fetch_add(1, Ordering::Relaxed);
         if should_fail.load(Ordering::Relaxed) {
             // When: `should_fail` is set, report a native refusal without touching the pty.
             return Err(anyhow::anyhow!("native resize refused"));
         }
-        original(cols, rows)
+        original(cols, rows, cell_px)
     });
 
     let parser = Arc::new(Mutex::new(Parser::new(Grid::new(80, 24))));

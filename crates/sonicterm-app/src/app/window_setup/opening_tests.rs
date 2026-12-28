@@ -68,7 +68,7 @@ fn every_terminal_window_is_fitted_before_its_first_shell() {
     let created = child.split_once("fn create_new_terminal_window(").unwrap().1;
     let fitted = created.find("self.fit_opening_window(").unwrap();
     assert!(created.find("self.configure_child_renderer(").unwrap() < fitted);
-    assert!(fitted < created.find("let (cols, rows) = renderer.cells();").unwrap());
+    assert!(fitted < created.find("renderer.cells()").unwrap());
     // A torn-out tab keeps its shell; both a pooled and a fresh destination are fitted.
     let tear_out = include_str!("../tear_out_destination.rs");
     assert_eq!(tear_out.matches("self.fit_opening_window(").count(), 2);

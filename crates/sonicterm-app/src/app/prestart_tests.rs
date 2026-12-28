@@ -293,3 +293,58 @@ fn an_early_pane_no_tab_asks_for_is_retired() {
     drop(app);
     directory.close().unwrap();
 }
+
+/// The program `a_new_panes_program_reads_its_pixel_size` starts: writes the pixel size of its
+/// terminal to `size` in its directory. Without a terminal it does nothing.
+#[cfg(unix)]
+#[test]
+#[ignore = "runs inside a pane that another test starts"]
+fn write_terminal_pixel_size() {
+    let mut window = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    let status =
+        // SAFETY: `TIOCGWINSZ` writes one `winsize` into a live local.
+        unsafe { libc::ioctl(0, libc::TIOCGWINSZ as _, &raw mut window) };
+    if status == 0 {
+        // When: `status` is zero, `window` holds the terminal's size.
+        let size = format!("{}x{}", window.ws_xpixel, window.ws_ypixel);
+        std::fs::write("size.partial", size).unwrap();
+        std::fs::rename("size.partial", "size").unwrap();
+    }
+}
+
+/// An image viewer reads the terminal's pixel size when it starts, before any resize, so a pane
+/// opened in a window that knows its cell size starts with it.
+#[cfg(unix)]
+#[test]
+fn a_new_panes_program_reads_its_pixel_size() {
+    let directory = tempfile::tempdir().unwrap();
+    let (mut app, _starts) = app_counting_starts(directory.path());
+    let viewport = sonicterm_ui::pane::Rect { x: 0.0, y: 0.0, w: 800.0, h: 480.0 };
+    app.testing.test_viewport_override = Some((viewport, 10.0, 20.0));
+    let filter = module_path!().split_once("::").unwrap().1.to_owned();
+    let launch = PaneLaunch {
+        cwd: Some(directory.path().to_owned()),
+        command: Some(sonicterm_types::CommandLaunch {
+            program: std::env::current_exe().unwrap().into(),
+            args: vec![
+                format!("{filter}::write_terminal_pixel_size").into(),
+                "--exact".into(),
+                "--ignored".into(),
+            ],
+        }),
+        ..PaneLaunch::default()
+    };
+    let pane = app.start_pane_program(next_pane_id(), &launch, Some((80, 24)));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let size = loop {
+        if let Ok(size) = std::fs::read_to_string(directory.path().join("size")) {
+            // When: the file exists, the program finished its atomic rename.
+            break size;
+        }
+        assert!(Instant::now() < deadline, "the program reported no size in time");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(size, "800x480");
+    drop((pane, app));
+    directory.close().unwrap();
+}

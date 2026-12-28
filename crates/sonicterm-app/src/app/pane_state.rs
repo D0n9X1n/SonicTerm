@@ -688,18 +688,19 @@ impl PaneState {
             .store(parser.paste_events_snapshot(), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Resize this pane's PTY, reporting the first failure of a failing run.
+    /// Resize this pane's PTY, whose cells are `cell_px` pixels wide and high, reporting the first
+    /// failure of a failing run.
     ///
     /// The grid is already resized and stays committed when the native call
     /// fails; there is no rollback and no automatic retry.
     // Ordering: `resize_warned` uses `Relaxed`; it gates one log line and guards no other state.
-    pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16) {
+    pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16, cell_px: (u16, u16)) {
         self.display_resized();
         let Some(pty) = self.pty.as_ref() else {
             // When: `self.pty` is `None`, this pane has no native geometry to resize.
             return;
         };
-        let Err(error) = (pty.resize)(cols, rows) else {
+        let Err(error) = (pty.resize)(cols, rows, cell_px) else {
             // When: the resize applied, clear the latch so a later failure reports again.
             self.resize_warned.store(false, std::sync::atomic::Ordering::Relaxed);
             return;

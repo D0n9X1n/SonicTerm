@@ -1,11 +1,13 @@
 use super::*;
 
+const CELL: (u16, u16) = (10, 20);
+
 /// A native resize failure must reach the caller instead of being swallowed.
 #[test]
 fn a_failed_native_resize_reports_the_error() {
-    let resize = resize_callback(Box::new(|_, _| Err(anyhow::anyhow!("native resize refused"))));
+    let resize = resize_callback(Box::new(|_| Err(anyhow::anyhow!("native resize refused"))));
 
-    assert!(resize(80, 24).is_err(), "the native failure must reach the caller");
+    assert!(resize(80, 24, CELL).is_err(), "the native failure must reach the caller");
 }
 
 /// A failure is not an applied size, so an identical retry must reach native again.
@@ -13,13 +15,16 @@ fn a_failed_native_resize_reports_the_error() {
 fn a_failed_resize_does_not_suppress_an_identical_retry() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |_, _| {
+    let resize = resize_callback(Box::new(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
         Err(anyhow::anyhow!("native resize refused"))
     }));
 
-    assert!(resize(80, 24).is_err(), "the first attempt fails natively");
-    assert!(resize(80, 24).is_err(), "the identical retry must fail rather than report success");
+    assert!(resize(80, 24, CELL).is_err(), "the first attempt fails natively");
+    assert!(
+        resize(80, 24, CELL).is_err(),
+        "the identical retry must fail rather than report success"
+    );
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -32,13 +37,13 @@ fn a_failed_resize_does_not_suppress_an_identical_retry() {
 fn a_repeated_successful_size_skips_the_native_call() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |_, _| {
+    let resize = resize_callback(Box::new(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }));
 
-    assert!(resize(80, 24).is_ok(), "the first size applies");
-    assert!(resize(80, 24).is_ok(), "the repeat is accepted");
+    assert!(resize(80, 24, CELL).is_ok(), "the first size applies");
+    assert!(resize(80, 24, CELL).is_ok(), "the repeat is accepted");
     assert_eq!(calls.load(Ordering::Relaxed), 1, "an unchanged size must not reach native twice");
 }
 
@@ -47,18 +52,18 @@ fn a_repeated_successful_size_skips_the_native_call() {
 fn a_failed_resize_preserves_the_previous_successful_size() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |cols, _| {
+    let resize = resize_callback(Box::new(move |size| {
         seen.fetch_add(1, Ordering::Relaxed);
-        if cols == 100 {
-            // When: `cols` is the poisoned width, fail natively without disturbing the stored size.
+        if size.cols == 100 {
+            // When: `cols` of size is the poisoned width, fail natively without disturbing the stored size.
             return Err(anyhow::anyhow!("native resize refused"));
         }
         Ok(())
     }));
 
-    assert!(resize(80, 24).is_ok(), "the first size applies");
-    assert!(resize(100, 30).is_err(), "the second size fails natively");
-    assert!(resize(80, 24).is_ok(), "returning to the applied size is accepted");
+    assert!(resize(80, 24, CELL).is_ok(), "the first size applies");
+    assert!(resize(100, 30, CELL).is_err(), "the second size fails natively");
+    assert!(resize(80, 24, CELL).is_ok(), "returning to the applied size is accepted");
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -71,13 +76,13 @@ fn a_failed_resize_preserves_the_previous_successful_size() {
 fn a_zero_axis_is_refused_before_the_native_call() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |_, _| {
+    let resize = resize_callback(Box::new(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }));
 
-    let zero_cols = resize(0, 24).expect_err("zero columns must be refused");
-    let zero_rows = resize(80, 0).expect_err("zero rows must be refused");
+    let zero_cols = resize(0, 24, CELL).expect_err("zero columns must be refused");
+    let zero_rows = resize(80, 0, CELL).expect_err("zero rows must be refused");
     for refused in [&zero_cols, &zero_rows] {
         assert_eq!(
             refused.downcast_ref::<std::io::Error>().map(std::io::Error::kind),
@@ -86,14 +91,14 @@ fn a_zero_axis_is_refused_before_the_native_call() {
         );
     }
     assert_eq!(calls.load(Ordering::Relaxed), 0, "a refused size must not reach native");
-    assert!(resize(80, 24).is_ok(), "a valid size still applies after a refusal");
+    assert!(resize(80, 24, CELL).is_ok(), "a valid size still applies after a refusal");
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the refusal must not have cached a size");
 
     // A refusal against an established size must leave that size cached: the
     // refused request is not state, so the prior successful one still is.
-    assert!(resize(0, 30).is_err(), "a zero axis is refused after a successful size too");
+    assert!(resize(0, 30, CELL).is_err(), "a zero axis is refused after a successful size too");
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the later refusal did not reach native either");
-    assert!(resize(80, 24).is_ok(), "the previously applied size is still the cached one");
+    assert!(resize(80, 24, CELL).is_ok(), "the previously applied size is still the cached one");
     assert_eq!(
         calls.load(Ordering::Relaxed),
         1,
@@ -109,7 +114,7 @@ fn a_concurrent_identical_request_cannot_succeed_while_the_native_call_fails() {
     let (entered_tx, entered_rx) = crossbeam_channel::bounded::<()>(4);
     let (attempting_tx, attempting_rx) = crossbeam_channel::bounded::<()>(4);
     let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(4);
-    let resize = Arc::new(resize_callback(Box::new(move |_, _| {
+    let resize = Arc::new(resize_callback(Box::new(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
         let _ = entered_tx.send(());
         let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
@@ -118,7 +123,7 @@ fn a_concurrent_identical_request_cannot_succeed_while_the_native_call_fails() {
 
     let first = std::thread::spawn({
         let resize = resize.clone();
-        move || (**resize)(80, 24).is_err()
+        move || (**resize)(80, 24, CELL).is_err()
     });
     let first_entered = entered_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
 
@@ -127,7 +132,7 @@ fn a_concurrent_identical_request_cannot_succeed_while_the_native_call_fails() {
         let attempting = attempting_tx.clone();
         move || {
             let _ = attempting.send(());
-            (**resize)(80, 24).is_err()
+            (**resize)(80, 24, CELL).is_err()
         }
     });
     let second_attempting = attempting_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
@@ -158,7 +163,7 @@ fn a_concurrent_identical_request_cannot_succeed_while_the_native_call_fails() {
 fn a_size_that_recovers_after_failure_dedups_on_the_next_repeat() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |_, _| {
+    let resize = resize_callback(Box::new(move |_| {
         if seen.fetch_add(1, Ordering::Relaxed) == 0 {
             // When: this is the first attempt, fail natively so the size is never cached.
             return Err(anyhow::anyhow!("native resize refused"));
@@ -166,9 +171,9 @@ fn a_size_that_recovers_after_failure_dedups_on_the_next_repeat() {
         Ok(())
     }));
 
-    assert!(resize(80, 24).is_err(), "the first attempt fails natively");
-    assert!(resize(80, 24).is_ok(), "the retry reaches native again and succeeds");
-    assert!(resize(80, 24).is_ok(), "the repeat after success is accepted");
+    assert!(resize(80, 24, CELL).is_err(), "the first attempt fails natively");
+    assert!(resize(80, 24, CELL).is_ok(), "the retry reaches native again and succeeds");
+    assert!(resize(80, 24, CELL).is_ok(), "the repeat after success is accepted");
     assert_eq!(
         calls.load(Ordering::Relaxed),
         2,
@@ -184,8 +189,8 @@ fn concurrent_different_sizes_are_serialized_and_both_apply() {
     let (attempting_tx, attempting_rx) = crossbeam_channel::bounded::<()>(4);
     let (release_tx, release_rx) = crossbeam_channel::bounded::<()>(4);
     let recorded = applied.clone();
-    let resize = Arc::new(resize_callback(Box::new(move |cols, rows| {
-        recorded.lock().push((cols, rows));
+    let resize = Arc::new(resize_callback(Box::new(move |size| {
+        recorded.lock().push((size.cols, size.rows));
         let _ = entered_tx.send(());
         let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
         Ok(())
@@ -193,7 +198,7 @@ fn concurrent_different_sizes_are_serialized_and_both_apply() {
 
     let first = std::thread::spawn({
         let resize = resize.clone();
-        move || (**resize)(80, 24).is_ok()
+        move || (**resize)(80, 24, CELL).is_ok()
     });
     let first_entered = entered_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
 
@@ -202,7 +207,7 @@ fn concurrent_different_sizes_are_serialized_and_both_apply() {
         let attempting = attempting_tx.clone();
         move || {
             let _ = attempting.send(());
-            (**resize)(100, 30).is_ok()
+            (**resize)(100, 30, CELL).is_ok()
         }
     });
     let second_attempting = attempting_rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok();
@@ -232,11 +237,11 @@ fn concurrent_different_sizes_are_serialized_and_both_apply() {
 
     // The cache holds the last successful request, not the first: repeating the
     // most recent size dedups, while returning to the earlier one does not.
-    assert!((*resize)(100, 30).is_ok(), "repeating the last applied size is accepted");
+    assert!((*resize)(100, 30, CELL).is_ok(), "repeating the last applied size is accepted");
     assert_eq!(applied.lock().len(), 2, "the last successful size dedups without a native call");
 
     let _ = release_tx.send(());
-    assert!((*resize)(80, 24).is_ok(), "an earlier size is not the cached one");
+    assert!((*resize)(80, 24, CELL).is_ok(), "an earlier size is not the cached one");
     assert_eq!(
         applied.lock().as_slice(),
         [(80, 24), (100, 30), (80, 24)],
@@ -252,15 +257,42 @@ fn concurrent_different_sizes_are_serialized_and_both_apply() {
 fn the_first_request_reaches_native_even_at_the_spawn_size() {
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
-    let resize = resize_callback(Box::new(move |_, _| {
+    let resize = resize_callback(Box::new(move |_| {
         seen.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }));
 
-    assert!(resize(80, 24).is_ok(), "the first request applies");
+    assert!(resize(80, 24, CELL).is_ok(), "the first request applies");
     assert_eq!(
         calls.load(Ordering::Relaxed),
         1,
         "an empty cache cannot match a first request, whatever the pty was spawned with"
     );
+}
+
+/// A font zoom that keeps the cell grid still changes the pixel size a program reads. A
+/// pseudoconsole has no pixel size, so there the same request would only cost a reflow.
+#[test]
+fn a_new_cell_size_reaches_native_where_the_terminal_has_one() {
+    let applied = Arc::new(Mutex::new(Vec::new()));
+    let recorded = applied.clone();
+    let resize = resize_callback(Box::new(move |size| {
+        recorded.lock().push((size.pixel_width, size.pixel_height));
+        Ok(())
+    }));
+
+    for cell_px in [(10, 20), (10, 20), (20, 40)] {
+        resize(80, 24, cell_px).expect("the size applies");
+    }
+    let expected = if cfg!(windows) { vec![(0, 0)] } else { vec![(800, 480), (1600, 960)] };
+    assert_eq!(*applied.lock(), expected);
+}
+
+/// The kernel's pixel fields hold 16 bits, so an enormous window saturates instead of wrapping to
+/// a small one.
+#[test]
+fn the_pixel_size_saturates() {
+    let size = window_size(4096, 24, (100, 20));
+    assert_eq!((size.cols, size.rows), (4096, 24));
+    assert_eq!((size.pixel_width, size.pixel_height), (u16::MAX, 480));
 }

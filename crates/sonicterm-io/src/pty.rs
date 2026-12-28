@@ -479,8 +479,9 @@ pub struct PtyHandle {
     sensitive_tx: Sender<SensitiveReply>,
     /// Distinct for every PTY the process spawns; see [`PtyHandle::incarnation`].
     incarnation: u64,
-    /// Closure that resizes the pty to `(cols, rows)`, reporting native failure.
-    pub resize: Box<dyn Fn(u16, u16) -> Result<()> + Send + Sync>,
+    /// Closure that resizes the pty to `(cols, rows, cell_px)`, reporting native failure. `cell_px` is
+    /// a cell's width and height in pixels, zero while unknown.
+    pub resize: Box<ResizePty>,
     teardown: Option<PtyTeardown>,
     /// Resolved shell program path (the command we actually spawned).
     shell_program_path: String,
@@ -551,6 +552,9 @@ pub struct ShellSpawnOpts {
     /// or a [`PtyInputSender`]; [`PtyHandle::send_draft_nonblocking`] and parser replies never set
     /// it. The pane's parser reads it to stop trusting a shell token once anyone could have typed.
     pub input_seen: Option<Arc<AtomicBool>>,
+    /// A cell's width and height in pixels, from which the child reads the terminal's pixel size.
+    /// Zero, the default, is unknown.
+    pub cell_px: (u16, u16),
 }
 
 impl ShellSpawnOpts {
@@ -569,6 +573,7 @@ impl Default for ShellSpawnOpts {
             diagnostic_timestamps: false,
             extra_env: Vec::new(),
             input_seen: None,
+            cell_px: (0, 0),
         }
     }
 }
@@ -621,7 +626,7 @@ impl PtyHandle {
         self.writer_progress.closing.store(true, Ordering::SeqCst);
         let mut teardown = self.teardown.take().expect("live PTY custody");
         teardown.replies.close();
-        teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _| Ok(()))));
+        teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _, _| Ok(()))));
         teardown
     }
 
@@ -747,7 +752,7 @@ impl Drop for PtyHandle {
             // A dropped handle stops its child: publish before inline teardown closes the handle.
             publish_exit(&teardown.exit_observed);
             // Direct fixture callers retain bounded inline cleanup while native custody remains attached.
-            teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _| Ok(()))));
+            teardown.resize = Some(std::mem::replace(&mut self.resize, Box::new(|_, _, _| Ok(()))));
             drop(teardown);
         }
     }
@@ -822,26 +827,13 @@ pub struct PtyTeardown {
     cancel_targets: [Arc<Mutex<Option<NativeValue<std::os::windows::io::OwnedHandle>>>>; 2],
     permit_slots: Vec<PermitSlot>,
     permits_installed: bool,
-    resize: Option<Box<dyn Fn(u16, u16) -> Result<()> + Send + Sync>>,
+    resize: Option<Box<ResizePty>>,
     completion: PtyCompletion,
     spawner: Arc<dyn sonicterm_types::lifecycle::NativeWorkerSpawner>,
     fallback_duplicate:
         Option<Arc<dyn Fn() -> sonicterm_types::lifecycle::NativePermit + Send + Sync>>,
     direct_drop: bool,
     pass_failed: bool,
-}
-
-/// A program a launcher asked SonicTerm to run directly, with no shell.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CommandSpawn {
-    /// The program as the launcher spelled it. A name without a separator is
-    /// searched on SonicTerm's own `PATH` (absolute entries only); a path is
-    /// used as given, and a relative one resolves against `cwd`.
-    pub program: std::ffi::OsString,
-    /// The program's arguments, passed verbatim.
-    pub args: Vec<std::ffi::OsString>,
-    /// The child's working directory: absolute and existing, or the spawn fails.
-    pub cwd: PathBuf,
 }
 
 #[cfg(test)]
@@ -868,6 +860,7 @@ mod pty_teardown;
 
 #[path = "pty_resize.rs"]
 mod pty_resize;
+pub use pty_resize::ResizePty;
 
 #[path = "pty_writer_file.rs"]
 mod pty_writer_file;
@@ -883,6 +876,7 @@ mod pty_console;
 mod pty_direct;
 #[path = "pty_spawn.rs"]
 mod pty_spawn;
+pub use pty_spawn::CommandSpawn;
 
 #[path = "pty_reader.rs"]
 mod pty_reader;
@@ -914,7 +908,7 @@ pub use pty_output::{
 #[cfg(test)]
 use pty_reader::send_pty_output;
 use pty_reader::{spawn_reader_thread, ReadStamp};
-use pty_resize::resize_callback;
+use pty_resize::{resize_callback, window_size};
 use pty_sensitive_reply::next_pty_incarnation;
 pub(crate) use pty_sensitive_reply::sensitive_reply_channel;
 pub use pty_sensitive_reply::{SensitiveReply, SensitiveReplyError};

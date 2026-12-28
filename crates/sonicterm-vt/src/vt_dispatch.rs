@@ -1,4 +1,4 @@
-use super::{vt_performer::DecrqssRequest, *};
+use super::*;
 
 impl Perform for Performer {
     fn print(&mut self, character: char) {
@@ -242,18 +242,18 @@ impl Perform for Performer {
                 }
             }
             't' => {
-                // Only the one-parameter cell-size request `CSI 16 t` is answered; no window is
-                // ever moved, resized or iconified.
+                // Only the one-parameter size requests are answered; no window is ever moved,
+                // resized or iconified.
                 let mut operations = params.iter();
-                if let (Some([16]), None) = (operations.next(), operations.next()) {
-                    self.report_cell_size();
+                if let (Some([operation]), None) = (operations.next(), operations.next()) {
+                    self.report_size(*operation);
                 }
             }
             'c' => {
-                // Primary DA — VT220 with 132-columns (62) + printer port (c).
+                // Primary DA — a VT220 (62) with Sixel graphics (4).
                 let parameter = first_param();
                 if parameter == 0 {
-                    self.reply(b"\x1b[?62;c");
+                    self.reply(b"\x1b[?62;4c");
                 }
             }
             'S' => {
@@ -489,16 +489,9 @@ impl Perform for Performer {
         // Entering DCS passthrough — stay out of the fast-path until unhook.
         self.fast_path_ready = false;
         self.clear_decrqss();
-        if action == 'q' && intermediates == b"$" && !ignore {
-            // Classify status selectors independently of media capture.
-            let mut header = params.iter();
-            let default_params =
-                header.next().is_none_or(|value| value == [0]) && header.next().is_none();
-            self.decrqss = Some(if default_params {
-                DecrqssRequest::Empty
-            } else {
-                DecrqssRequest::Unsupported
-            });
+        if action == 'q' && !ignore {
+            // A status query is read independently of media capture.
+            self.begin_status_query(params, intermediates);
         }
         // `q` ends three unrelated DCS sequences, told apart only by their
         // intermediate byte:
@@ -529,13 +522,7 @@ impl Perform for Performer {
     }
     fn put(&mut self, byte: u8) {
         self.fast_path_ready = false;
-        if let Some(request) = self.decrqss.as_mut() {
-            // Only exactly one m selects the SGR response; other payloads stay unsupported.
-            *request = match (*request, byte) {
-                (DecrqssRequest::Empty, b'm') => DecrqssRequest::Sgr,
-                _ => DecrqssRequest::Unsupported,
-            };
-        }
+        self.put_status_query(byte);
         if let Some(capture) = self.dcs_capture.as_mut() {
             capture.append_byte(byte);
         }
@@ -628,6 +615,10 @@ pub(super) use vt_charset::Charsets;
 
 #[path = "vt_cursor_modes.rs"]
 mod vt_cursor_modes;
+
+#[path = "vt_queries.rs"]
+mod vt_queries;
+pub(super) use vt_queries::StatusQuery;
 
 #[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]

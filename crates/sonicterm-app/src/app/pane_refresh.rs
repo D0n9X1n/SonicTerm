@@ -95,6 +95,12 @@ pub(super) fn propagate_theme_to_pane_parsers(
     reports
 }
 
+/// The cell size `parser` was last told, as the PTY takes it: whole pixels, zero while unknown.
+pub(super) fn cell_px(parser: &sonicterm_vt::vt::Parser) -> (u16, u16) {
+    let axis = |size_px: u32| u16::try_from(size_px).unwrap_or(u16::MAX);
+    parser.cell_pixel_size().map_or((0, 0), |(width, height)| (axis(width), axis(height)))
+}
+
 /// Resize every pane in `panes` to `(cols, rows)`: both the parser's
 /// grid and (if the pane owns one) the PTY child. Used by the window
 /// resize handler and by the font live-reload path, where changing
@@ -106,8 +112,12 @@ pub(super) fn propagate_theme_to_pane_parsers(
 #[doc(hidden)]
 pub fn resize_all_panes(panes: &HashMap<u64, PaneState>, cols: u16, rows: u16) {
     for (pane_id, pane) in panes {
-        crate::app::frame_counters::lock_parser(&pane.parser).resize(cols, rows);
-        pane.resize_pty(*pane_id, cols, rows);
+        let cell_px = {
+            let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
+            parser.resize(cols, rows);
+            cell_px(&parser)
+        };
+        pane.resize_pty(*pane_id, cols, rows, cell_px);
     }
 }
 
@@ -160,12 +170,13 @@ pub fn resize_panes_to_rects(
         parser.resize(cols, rows);
         // The cell size sizes a kitty image placed without `c` or `r`, and so its cursor move.
         parser.set_cell_pixel_size(cell_w, cell_h);
+        let cell_px = cell_px(&parser);
         drop(parser);
         if let (Some(counters), Some(locked_at)) = (&pane.frame_counters, locked_at) {
             let held_us = u64::try_from(locked_at.elapsed().as_micros()).unwrap_or(u64::MAX);
             counters.vt.resize_hold.record_us(held_us);
         }
-        pane.resize_pty(*id, cols, rows);
+        pane.resize_pty(*id, cols, rows, cell_px);
     }
 }
 

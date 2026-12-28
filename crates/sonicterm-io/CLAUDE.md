@@ -100,7 +100,9 @@ cargo build -p sonicterm-io
   the caller sees it. A zero column or row count is refused as an `InvalidInput`
   error before the native call. Only a successful native call caches the applied
   size, so a failed request is not deduplicated away: the next identical request
-  reaches the native call again. Nothing retries automatically. Do not discard
+  reaches the native call again. A size is cells and pixels (`window_size`), so a new cell
+  size alone reaches a Unix PTY; a pseudoconsole has no pixels, so there it is dropped before
+  the cache. Nothing retries automatically. Do not discard
   the error in new code, and do not cache a size the native call rejected.
 - Keep platform-specific details behind this crate so app/UI code stays
   cross-platform.

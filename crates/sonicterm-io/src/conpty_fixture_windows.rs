@@ -207,7 +207,7 @@ fn drive<E: Engine>(
     loop {
         if let Some((_, rows)) = resize_at.filter(|(due, _)| Instant::now() >= *due) {
             resize_at = None;
-            if (pty.resize)(COLS, rows).is_err() {
+            if (pty.resize)(COLS, rows, (0, 0)).is_err() {
                 // The native resize failed; the repaint row records whatever came.
                 println!("{LINE_PREFIX}{{\"kind\":\"resize-error\",\"rows\":{rows}}}");
             }

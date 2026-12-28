@@ -754,8 +754,8 @@ struct Performer {
     ///
     /// Owned here rather than by the parser so the Sixel hook can end it before reserving.
     kitty_transfer: Option<vt_kitty_stream::KittyTransfer>,
-    /// Query selectors never retain terminal-controlled payload bytes.
-    decrqss: Option<vt_performer::DecrqssRequest>,
+    /// The DECRQSS or XTGETTCAP query in flight, its payload held to a fixed bound.
+    decrqss: Option<vt_dispatch::StatusQuery>,
     /// vte unhooks at ESC, before the following byte proves an ST terminator.
     decrqss_awaiting_backslash: bool,
     /// Kitty keyboard flag stacks for the main and alternate screens.

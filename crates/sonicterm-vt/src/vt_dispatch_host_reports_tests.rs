@@ -177,14 +177,14 @@ fn osc4_answers_the_whole_256_color_palette() {
 }
 
 /// `CSI 16 t` reports the cell size in whole physical pixels, height first; it stays silent until
-/// the host reports a cell size, and other window-manipulation requests are never answered.
+/// the host reports a cell size, and a request with a further parameter is never answered.
 #[test]
 fn cell_size_report_uses_the_host_cell_size() {
     let mut parser = Parser::new(Grid::new(8, 2));
     assert_eq!(reply_to(&mut parser, b"\x1b[16t"), b"", "no cell size yet");
     parser.set_cell_pixel_size(9.6, 20.4);
     assert_eq!(reply_to(&mut parser, b"\x1b[16t"), b"\x1b[6;20;10t");
-    for ignored in [&b"\x1b[14t"[..], b"\x1b[18t", b"\x1b[14;2t", b"\x1b[16;1t"] {
+    for ignored in [&b"\x1b[14;2t"[..], b"\x1b[16;1t", b"\x1b[11t"] {
         assert_eq!(reply_to(&mut parser, ignored), b"", "{ignored:?}");
     }
 }

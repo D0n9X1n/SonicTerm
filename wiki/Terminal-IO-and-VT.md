@@ -169,8 +169,17 @@ AppKit, Win32, or winit window methods.
 `PtyHandle` owns the child, PTY master, reader and writer threads, bounded
 channels, selected shell path, and a resize callback.
 
+Each size carries the columns, the rows and a cell's width and height in whole pixels. The PTY
+gets the cells and the cells' total pixels (`ws_xpixel` and `ws_ypixel`), at most 65535 on each
+axis, so a program such as `kitten icat`, yazi or chafa that divides one by the other gets the cell
+size. A new pane starts with its window's cell size, and a font, zoom or display-scale change that
+keeps the grid still sends the new pixels. The first pane may start before its window exists; it
+reads zero pixels, which means unknown, until the window has measured a cell. On Windows a
+pseudoconsole has no pixel size, so there a new cell size alone causes no native call; programs can
+still ask with `CSI 14 t` and `CSI 16 t`.
+
 The callback returns `anyhow::Result<()>`. It holds the native call and the last
-applied `(cols, rows)` behind one lock, so native resizes are serialized and the
+applied size behind one lock, so native resizes are serialized and the
 cache records the last successful native call:
 
 - A zero column or row count is refused as an `InvalidInput` error before the
@@ -359,8 +368,9 @@ Current protocol support includes:
   active pane, `o=invisible` only while it is not drawn (another tab, zoomed away, or the window
   covered or minimized); a `p=?` query is answered with `p=title,body:o=always,unfocused,invisible`, and other
   parts (close, icons, buttons) are ignored;
-- DSR, DA, XTVERSION, DECRQSS SGR, DECRQM, color-scheme (DSR 996, mode 2031), cell-size
-  (`CSI 16 t`), palette, and kitty keyboard replies (see [Host reports](#host-reports));
+- DSR, DA with Sixel, XTVERSION, DECRQSS (SGR, cursor style, margins), XTGETTCAP, DECRQM,
+  color-scheme (DSR 996, mode 2031), size (`CSI 14 t`, `CSI 16 t`, `CSI 18 t`), palette, and kitty
+  keyboard replies (see [Host reports](#host-reports));
 - iTerm2 and Sixel media events, and a kitty graphics subset with Unicode placeholders;
 - synchronized output (DEC 2026);
 - grapheme clusters (DEC 2027).
@@ -785,7 +795,29 @@ SonicTerm answers:
 | `OSC 10/11/12/17/19 ; ?` | `OSC 1x ; rgb:rrrr/gggg/bbbb` with the request's terminator: the foreground, background, cursor, selection background or selection foreground the program set, else the theme's; a cursor with neither reads as the foreground. Each further `?` asks for the next color, so `OSC 10 ; ? ; ?` answers 10 and 11; 13-16 and 18 are not answered. |
 | `OSC 21 ; key=? ; …` | `OSC 21 ; key=rgb:rr/gg/bb ; …` in request order with the request's terminator; see the kitty color protocol below. |
 | `OSC 22 ; ? name , …` | `OSC 22 ; answer , …` in request order with the request's terminator; see pointer shapes below. |
-| `CSI 16 t` | `CSI 6 ; height ; width t`, the cell size in whole physical pixels; no reply until the window reports a cell size. Other window operations are ignored. |
+| `CSI 14 t` | `CSI 4 ; height ; width t`, the text area in physical pixels: the cells times the whole cell size below; no reply until the window reports a cell size. |
+| `CSI 16 t` | `CSI 6 ; height ; width t`, the cell size in whole physical pixels; no reply until the window reports a cell size. |
+| `CSI 18 t` | `CSI 8 ; rows ; columns t`, the text area in cells. A size request with a second parameter, and every other window operation, is ignored. |
+| DA `CSI c` | `CSI ? 62 ; 4 c`: a VT220 with Sixel graphics (4), which image tools look for before they send Sixel. |
+| DECRQSS `DCS $ q Pt ST` | `DCS 1 $ r value Pt ST` for `m` (the current SGR), ` q` (the cursor style the program set with DECSCUSR, or 0 for the configured cursor) and `r` (the top and bottom margins); `DCS 0 $ r ST` for every other setting. |
+| XTGETTCAP `DCS + q name ; … ST` | One reply for each name, in order; see below. |
+
+XTGETTCAP names and values are hexadecimal. A known name answers `DCS 1 + r name = value ST`, without
+`= value` for a boolean, and an unknown one `DCS 0 + r name ST`. The name comes back as it was sent, but
+only when it is hexadecimal, so output cannot make the terminal type its text. The table is fixed:
+
+| Name | Value |
+| --- | --- |
+| `TN`, `name` | `xterm-256color` |
+| `Co`, `colors` | `256` |
+| `RGB` | `8/8/8` |
+| `Tc`, `bce`, `Su` | boolean: 24-bit color, background-color erase, styled underlines |
+| `Ms` | OSC 52 clipboard write, which lets Neovim copy over SSH; `osc52` in the configuration still decides about each write |
+| `Se`, `Ss` | DECSCUSR: restore the configured cursor (`CSI 0 SP q`), or set a style |
+| `Smulx`, `Setulc` | underline style and underline color |
+
+A DECRQSS or XTGETTCAP request holds at most 256 bytes. A longer one gets the refusal alone, and one past
+the general 1 MiB escape limit, or a cancelled one, gets no reply.
 
 Programs can set and reset the colors of their own pane:
 
@@ -1070,16 +1102,15 @@ only the child environment. A tool that reads `kitty` as full kitty support may
 try graphics features outside the subset below; those are refused or ignored,
 never printed.
 
-DECRQSS `DCS $ q m ST` reports the current SGR rendition through the terminal
+DECRQSS `m` reports the current SGR rendition through the terminal
 reply queue. The response preserves extended underline subparameters, including
 `4:3` for undercurl, and indexed/RGB foreground, background, and underline colors.
 This lets Neovim discover extended underlines when terminfo lacks `Smulx`;
 ordinary underline remains distinct. Extended colors accept semicolon parameters
 and colon subparameters, including Neovim's `58:2::r:g:b`, without consuming the
 following SGR attribute. Invalid colon color components leave the current color
-unchanged. The fixed-size request recognizer is separate
-from Sixel capture. Unsupported complete selectors return a failure reply;
-cancelled, interrupted, and oversized requests produce no status reply.
+unchanged. The fixed-size request reader is separate
+from Sixel capture.
 
 `CSI 3 J` erases only the active primary screen's saved history. It preserves
 live cells, cursor, rendition, margins, and the configured future history limit.

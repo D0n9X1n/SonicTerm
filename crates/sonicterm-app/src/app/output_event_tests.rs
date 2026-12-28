@@ -368,7 +368,7 @@ fn idle_geometry_adoption_never_credits_an_echo_check() {
     *pane.redraw_target.lock() = Some(main);
     let before = pane.display_view().unwrap().clone();
     pane.parser.lock().resize(40, 12);
-    pane.resize_pty(pane_id, 40, 12);
+    pane.resize_pty(pane_id, 40, 12, (0, 0));
     pane.request_view(pane.display_key());
     assert!(pane.service_local_view());
     assert_eq!(worker_flush(&app, main, pane_id), [main]);
