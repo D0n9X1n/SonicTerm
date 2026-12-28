@@ -5,15 +5,35 @@
 //! clipboard is never touched. macOS and Windows have none, so there `copy_on_select` writes the
 //! clipboard and the middle button does nothing here.
 
+use std::time::{Duration, Instant};
+
 use sonicterm_types::UserPayload;
 use winit::window::WindowId;
 
+use super::frame_counters::try_lock_parser_for;
 use super::osc52_stream::ClipTargets;
 use super::{App, PointerGesture, PointerGestureOwner, PtyInputSource};
 
+/// Time between two tries to read a selection while its parser is busy.
+const RETRY_INTERVAL: Duration = Duration::from_millis(10);
+
+/// How long a busy parser is tried, so one that never comes free leaves no wake behind.
+const RETRY_LIMIT: Duration = Duration::from_secs(2);
+
+/// A finished selection that still has to be read from its parser and copied.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct SelectCopy {
+    window: WindowId,
+    pane: u64,
+    /// The window's selection epoch at the release; any later selection ends the copy.
+    epoch: u64,
+    due: Instant,
+    expires: Instant,
+}
+
 impl App {
     /// Whether this host has a primary selection apart from the clipboard.
-    fn has_primary_selection(&self) -> bool {
+    pub(super) fn has_primary_selection(&self) -> bool {
         #[cfg(test)]
         if self.testing.test_primary_text.is_some() {
             // When: `test_primary_text` is installed, a test stands in for a Linux desktop.
@@ -26,8 +46,9 @@ impl App {
     /// `win_id`, when `copy_on_select` is on.
     ///
     /// A plain click left no selection by now and a program's own drag is not ours, so neither
-    /// writes anything. A blank selection has no text and never clears what was copied before. The
-    /// selection stays highlighted on every screen.
+    /// writes anything. A blank selection has no text and never replaces what was copied before. The
+    /// selection stays highlighted on every screen. A parser busy with output is not waited for:
+    /// [`Self::step_select_copy`] then copies at a later turn.
     pub(super) fn copy_on_select(&mut self, win_id: WindowId, gesture: Option<PointerGesture>) {
         let made_here = gesture.is_some_and(|gesture| {
             gesture.owner == PointerGestureOwner::Local && gesture.anchor.is_some()
@@ -40,9 +61,52 @@ impl App {
             // `synthesizing_pointer`, the clipboard is not touched.
             return;
         }
-        let Some((text, _)) = self.selected_text_in(win_id).filter(|(text, _)| !text.is_empty())
-        else {
-            // When: no `text` is selected, an empty write would clear the clipboard.
+        let now = self.dispatch_now();
+        self.interaction.select_copy = self.registry.windows.get(&win_id).and_then(|window| {
+            let pane = window.tab_states.get(window.tabs.active_index())?.active_pane;
+            let epoch = window.redraw.selection_epoch;
+            Some(SelectCopy { window: win_id, pane, epoch, due: now, expires: now + RETRY_LIMIT })
+        });
+        self.step_select_copy(now);
+    }
+
+    /// When the waiting copy is tried again, if one waits.
+    pub(super) fn select_copy_deadline(&self) -> Option<Instant> {
+        self.interaction.select_copy.map(|copy| copy.due)
+    }
+
+    /// Try the waiting copy if it is due: read the selection without waiting for its parser, and
+    /// copy it unless the window has another active pane or selection by now.
+    pub(super) fn step_select_copy(&mut self, now: Instant) {
+        let Some(copy) = self.interaction.select_copy.take_if(|copy| copy.due <= now) else {
+            // When: no `select_copy` waits or it is not due, a newer copy took its place.
+            return;
+        };
+        let win_id = copy.window;
+        let current = self.registry.windows.get(&win_id).and_then(|window| {
+            let pane = window.tab_states.get(window.tabs.active_index())?.active_pane;
+            let same = pane == copy.pane && window.redraw.selection_epoch == copy.epoch;
+            same.then(|| window.panes.get(&pane).map(|pane| pane.parser.clone()))?
+        });
+        let Some(parser) = current else {
+            // When: `current` is `None`, the window, its pane or the selection is another one now.
+            return;
+        };
+        let Some(parser) = try_lock_parser_for(&parser, Duration::ZERO) else {
+            // When: `try_lock_parser_for` finds the parser busy, a later turn tries again.
+            if now < copy.expires {
+                self.interaction.select_copy =
+                    Some(SelectCopy { due: now + RETRY_INTERVAL, ..copy });
+            } else {
+                // When: `expires` has passed, the copy is given up instead of waking for ever.
+                tracing::warn!(pane = copy.pane, "selection not copied: its parser stayed busy");
+            }
+            return;
+        };
+        let selected = self.selected_text_under(win_id, copy.pane, parser.grid());
+        drop(parser);
+        let Some((text, _)) = selected.filter(|(text, _)| !text.trim().is_empty()) else {
+            // When: `text` is missing or only blanks and line breaks, the last copy is worth more.
             return;
         };
         if self.has_primary_selection() {

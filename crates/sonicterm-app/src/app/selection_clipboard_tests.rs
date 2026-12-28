@@ -1,4 +1,5 @@
-use crate::app::selection_drag::selection_drag_tests::DragWindow;
+use super::*;
+use crate::app::{redraw::DueCause, selection_drag::selection_drag_tests::DragWindow};
 use winit::{
     event::{ElementState, MouseButton},
     keyboard::ModifiersState,
@@ -165,4 +166,135 @@ fn a_middle_click_that_may_not_type_pastes_nothing() {
         middle_click(&mut drag);
         assert_eq!(written(&drag), [], "{name}");
     }
+}
+
+/// Blank rows and columns hold no text to keep, whatever line breaks join them, so selecting them
+/// leaves the last copy alone. An explicit copy of them still copies what is selected.
+#[test]
+fn a_blank_selection_is_not_copied_on_select() {
+    for modifiers in [ModifiersState::empty(), ModifiersState::ALT] {
+        let mut drag = with_primary(false, "old");
+        drag.advance(b"\x1b[2J");
+        drag.press(1, 10, modifiers);
+        drag.move_to(155.0, 50.0);
+        drag.release();
+        assert_eq!(drag.selected_text(), "\n", "two blank rows are selected");
+        assert_eq!(primary(&drag), Some("old"), "{modifiers:?}");
+        assert_eq!(clipboard(&drag), Some("clipboard"));
+        drag.app.copy_selection_for_kind(crate::app::FrontmostKind::Main);
+        assert_eq!(clipboard(&drag), Some("\n"), "an explicit copy takes the line break");
+    }
+}
+
+/// Hold `drag`'s parser on another thread, as the VT worker does while it parses, until the
+/// returned sender is dropped; joining the handle then proves it is free.
+fn hold_parser(drag: &DragWindow) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    let parser = std::sync::Arc::clone(&drag.state().panes[&drag.pane].parser);
+    let (release, released) = std::sync::mpsc::channel();
+    let (held, holding) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let _guard = parser.lock();
+        held.send(()).unwrap();
+        // The time limit ends a test whose event loop waits for this guard; it returns `true` then.
+        released
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_err_and(|error| error == std::sync::mpsc::RecvTimeoutError::Timeout)
+    });
+    holding.recv().unwrap();
+    (release, thread)
+}
+
+/// Letting go of the button never waits for a parser that is busy with output.
+#[test]
+fn a_release_does_not_wait_for_a_busy_parser() {
+    for in_child in [false, true] {
+        let mut drag = with_primary(in_child, "old");
+        drag.press(1, 0, ModifiersState::empty());
+        drag.move_to(65.0, 30.0);
+        let (release, holder) = hold_parser(&drag);
+        drag.release();
+        assert_eq!(primary(&drag), Some("old"), "the busy parser has not given the text");
+        let due = copy_due(&drag).expect("the copy waits for a later turn");
+        turn(&mut drag, due);
+        let again = copy_due(&drag).expect("still busy, so it waits again");
+        assert!(again > due);
+        drop(release);
+        assert!(!holder.join().unwrap(), "the event loop waited for the parser");
+        turn(&mut drag, again);
+        assert_eq!(primary(&drag), Some("line 36"));
+        assert_eq!(copy_due(&drag), None, "nothing wakes for a finished copy");
+    }
+}
+
+/// When the waiting copy is tried next, as the event loop's wait sees it.
+fn copy_due(drag: &DragWindow) -> Option<Instant> {
+    let due = drag.app.frame_due_work_at(Instant::now());
+    due.iter().find(|work| work.cause == DueCause::SelectionCopy).map(|work| work.deadline)
+}
+
+/// One event-loop turn at `now`, with what is due by then.
+fn turn(drag: &mut DragWindow, now: Instant) {
+    drag.app.redraw_due = drag.app.frame_due_work_at(now);
+    drag.app.service_redraw_due(now);
+}
+
+/// A copy that waited goes only to the selection and pane it was made for: a newer selection,
+/// another active pane, replaced text, a closed window or a newer copy each end it, and so does a
+/// parser that never comes free.
+#[test]
+fn a_waiting_copy_ends_when_something_newer_took_its_place() {
+    type Change = (&'static str, fn(&mut DragWindow));
+    let changes: [Change; 6] = [
+        ("another selection, still held", |drag| {
+            drag.press(2, 0, ModifiersState::empty());
+            drag.move_to(65.0, 50.0);
+            assert_eq!(drag.selected_text(), "line 37");
+        }),
+        ("no selection", |drag| drag.state_mut().set_selection(None)),
+        ("another tab", |drag| {
+            drag.app.__test_seed_tab("other");
+        }),
+        ("replaced text", |drag| drag.advance(b"\x1b[2;1HXXXX")),
+        ("closed window", |drag| {
+            let window = drag.window;
+            drag.app.close_child_window(window);
+        }),
+        ("a parser that stays busy", |drag| {
+            let parser = std::sync::Arc::clone(&drag.state().panes[&drag.pane].parser);
+            let _guard = parser.lock();
+            turn(drag, Instant::now() + RETRY_LIMIT + RETRY_INTERVAL);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut drag = with_primary(name == "closed window", "old");
+        busy_selection(&mut drag);
+        change(&mut drag);
+        turn(&mut drag, Instant::now() + RETRY_INTERVAL);
+        assert_eq!(primary(&drag), Some("old"), "{name}");
+        assert_eq!(copy_due(&drag), None, "{name}: no wake is left");
+    }
+}
+
+/// Select `line 36` and let go while its parser is busy, then free the parser.
+fn busy_selection(drag: &mut DragWindow) {
+    drag.press(1, 0, ModifiersState::empty());
+    drag.move_to(65.0, 30.0);
+    let (release, holder) = hold_parser(drag);
+    drag.release();
+    drop(release);
+    assert!(!holder.join().unwrap());
+    assert!(copy_due(drag).is_some());
+}
+
+/// Where the option writes the clipboard, a copy the user makes meanwhile is the newer one.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_waiting_copy_never_replaces_a_newer_explicit_one() {
+    let mut drag = DragWindow::new(false);
+    drag.app.config.terminal.copy_on_select = true;
+    drag.app.testing.test_clipboard_text = Some("clipboard".to_owned());
+    busy_selection(&mut drag);
+    assert!(drag.app.set_clipboard_text("newer".to_owned()));
+    turn(&mut drag, Instant::now() + RETRY_INTERVAL);
+    assert_eq!(clipboard(&drag), Some("newer"));
 }

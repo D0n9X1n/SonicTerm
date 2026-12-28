@@ -304,6 +304,8 @@ pub(super) enum DueCause {
     NativeTitle,
     /// A window's titlebar may still be changing with no event to tell; never a frame by itself.
     TitlebarBand,
+    /// A finished selection waits for its busy parser to be copied; never a frame.
+    SelectionCopy,
     /// A drag held past its pane's edge scrolls another step and extends the selection.
     SelectionScroll,
 }
@@ -759,6 +761,10 @@ impl App {
                             window.release_idle_image_atlas(now);
                         }
                     }
+                }
+                DueCause::SelectionCopy => {
+                    // Only the clipboard can change here, never a window.
+                    self.step_select_copy(now);
                 }
                 DueCause::SelectionScroll => {
                     if let Some(id) = work.owner.filter(|id| self.step_selection_scroll(*id, now)) {

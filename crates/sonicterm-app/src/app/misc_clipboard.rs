@@ -22,6 +22,10 @@ impl App {
         text: String,
         follow_up: impl FnOnce(&mut Self, bool) + 'static,
     ) -> bool {
+        if !self.has_primary_selection() {
+            // The waiting copy would write the clipboard too, over this newer text.
+            self.interaction.select_copy = None;
+        }
         self.copy_text_to(text, ClipTargets { clipboard: true, primary: false }, follow_up)
     }
 

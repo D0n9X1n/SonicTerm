@@ -453,6 +453,8 @@ pub(super) const PANE_PARSER_LOCKS: &[(&str, usize)] = &[
     // Handing a new pane's parser the shell token its shell was given.
     ("app/shell_token.rs", 1),
     ("app/search_handle.rs", 1),
+    // Copy on select, which only tries: a busy parser is tried again at a later turn.
+    ("app/selection_clipboard.rs", 1),
     // Workers borrow one immutable segment and recheck the local result's revision before publication.
     ("app/history_search.rs", 2),
     // The pane spawn, and the worker latch reading the parser once before its first batch.

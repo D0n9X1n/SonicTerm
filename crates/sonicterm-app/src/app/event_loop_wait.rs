@@ -382,6 +382,9 @@ impl App {
         if let Some(deadline) = self.quit_hold.deadline() {
             due.push(DueWork { owner: None, cause: DueCause::QuitHold, deadline });
         }
+        if let Some(deadline) = self.select_copy_deadline() {
+            due.push(DueWork { owner: None, cause: DueCause::SelectionCopy, deadline });
+        }
         #[cfg(windows)]
         if let Some(deadline) = self.services.foreground_schedule.next_deadline() {
             due.push(DueWork { owner: None, cause: DueCause::Foreground, deadline });

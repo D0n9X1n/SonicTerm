@@ -474,11 +474,21 @@ impl App {
         &mut self,
         window_id: WindowId,
     ) -> Option<(String, sonicterm_ui::selection::Selection)> {
-        let window = self.registry.windows.get_mut(&window_id)?;
+        let window = self.registry.windows.get(&window_id)?;
         let pane_id = window.tab_states.get(window.tabs.active_index())?.active_pane;
-        let pane = window.panes.get(&pane_id)?;
-        let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-        let grid = parser.grid();
+        let parser = window.panes.get(&pane_id)?.parser.clone();
+        let parser = crate::app::frame_counters::lock_parser(&parser);
+        self.selected_text_under(window_id, pane_id, parser.grid())
+    }
+
+    /// [`Self::selected_text_in`] for `pane_id`, the active pane, whose locked `grid` the caller holds.
+    pub(super) fn selected_text_under(
+        &mut self,
+        window_id: WindowId,
+        pane_id: u64,
+        grid: &sonicterm_grid::grid::Grid,
+    ) -> Option<(String, sonicterm_ui::selection::Selection)> {
+        let window = self.registry.windows.get_mut(&window_id)?;
         // PTY output can arrive after the user selects text but before the queued redraw gets a
         // turn, so the selection is validated here too: a copy never takes replacement content.
         // Only the normal window selection changes; copy mode and search own separate state.

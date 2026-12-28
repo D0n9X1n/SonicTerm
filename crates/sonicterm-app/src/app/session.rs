@@ -154,6 +154,7 @@ impl App {
                 pointer_window: None,
                 wheel: Default::default(),
                 synthesizing_pointer: false,
+                select_copy: None,
                 palette_pointer_capture: None,
                 field_pointer_capture: None,
                 field_owed_releases: Vec::new(),

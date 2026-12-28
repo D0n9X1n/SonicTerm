@@ -99,6 +99,7 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/selection_drag.rs` - the drag both window roles share, and its scroll past the pane's edge. The step is a
   deadline inside the gesture's anchor, so whatever drops the gesture drops the wake; never keep it elsewhere.
 - `src/app/selection_clipboard.rs` - `copy_on_select` and the Linux middle-button paste of the primary selection.
+  The release only tries the parser; a busy one is tried again at `DueCause::SelectionCopy`, for the same pane and epoch.
 - `src/app/close_confirm.rs` - the `confirm_close` question before the user's own closes and Quit. New ways for the
   user to close something call `ask_before_close`; an exited pane and an agent's `close_pane` never do.
   Only evidence of an idle interactive shell suppresses it (`PaneState::interactive_shell`, `interactive_shell.rs`).
