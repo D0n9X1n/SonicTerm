@@ -55,6 +55,8 @@ pub(super) use std::{
 pub(super) fn pooled_renderer_adoption_applies_live_font_theme_and_tab_bar() {
     let mut config = Config::default();
     config.font.family = "SonicTerm Adoption Test".to_string();
+    config.font.fallback = vec!["Adopted Fallback".into()];
+    config.font.features = vec!["-calt".into()];
     config.font.size = 19.0;
     config.font.line_height = 1.25;
     config.font.weight_scale = 2.75;
@@ -65,7 +67,11 @@ pub(super) fn pooled_renderer_adoption_applies_live_font_theme_and_tab_bar() {
     assert_eq!(
         warm.font,
         Some(LiveFontSettings {
-            family: "SonicTerm Adoption Test",
+            family: sonicterm_gpu::core::FontChoice {
+                family: "SonicTerm Adoption Test",
+                fallback: &["Adopted Fallback".to_string()],
+                features: &["-calt".to_string()],
+            },
             size: 19.0,
             line_height: 1.25,
             weight_scale: 2.75,

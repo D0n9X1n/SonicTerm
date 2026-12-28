@@ -98,11 +98,11 @@ impl GpuRenderer {
     /// device + pipelines, the FontStack shaping and rasterization stacks, the glyph atlas,
     /// and seeds the initial cell metrics from `theme`'s configured
     /// font family / size / line height.
-    pub fn new(
+    pub fn new<'names>(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
     ) -> Result<Self> {
         let span = tracing::debug_span!(target: "render_timing", "renderer_init", window_id = ?window.id(), role = settings.role, shared = false);
         let _entered = span.enter();
@@ -128,11 +128,11 @@ impl GpuRenderer {
     ///
     /// A new visible destination configures its own surface immediately. Compatible
     /// windows share immutable programs, never mutable buffers or atlases.
-    pub fn new_with_shared_context(
+    pub fn new_with_shared_context<'names>(
         window: Arc<Window>,
         event_loop: &ActiveEventLoop,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
     ) -> Result<Self> {
         let _ = event_loop;
@@ -141,19 +141,19 @@ impl GpuRenderer {
 
     /// Prepare a hidden spare on the live device. On macOS Metal, call
     /// [`Self::activate_warm_surface`] after sizing and before revealing the window.
-    pub fn new_warm_with_shared_context(
+    pub fn new_warm_with_shared_context<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
     ) -> Result<Self> {
         Self::build_shared(window, theme, settings, shared, SurfaceStart::Spare)
     }
 
-    fn build_shared(
+    fn build_shared<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         shared: GpuSharedContext,
         surface_start: SurfaceStart,
     ) -> Result<Self> {
@@ -177,10 +177,10 @@ impl GpuRenderer {
 
 impl GpuRenderer {
     /// Finish a negotiated startup on its window's event-loop thread without requesting another device or surface.
-    pub fn finish_startup(
+    pub fn finish_startup<'names>(
         prepared: RecoveredContext,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
     ) -> Result<Self> {
         let window = Arc::clone(prepared.window());
         let span = tracing::debug_span!(target: "render_timing", "renderer_init", window_id = ?window.id(), role = settings.role, prepared = true);
@@ -244,10 +244,10 @@ impl GpuRenderer {
 impl GpuRenderer {
     // Ordering: `LIVE_RENDERERS.fetch_add(1, Ordering::AcqRel)`, pairing with
     // the `Ordering::AcqRel` decrement in `Drop`. Publishes no payload.
-    pub(super) async fn new_async(
+    pub(super) async fn new_async<'names>(
         window: Arc<Window>,
         theme: &Theme,
-        settings: RendererSettings<'_>,
+        settings: RendererSettings<'_, impl Into<FontChoice<'names>>>,
         bootstrap: RendererBootstrap<'_>,
         surface_start: SurfaceStart,
     ) -> Result<Self> {
@@ -263,6 +263,7 @@ impl GpuRenderer {
             role,
             glyph_atlas_start,
         } = settings;
+        let fonts: FontChoice<'_> = font_family.into();
         let font_weight_scale = effective_font_weight_scale(font_weight_scale);
         let [padding_left, padding_right, padding_top, padding_bottom] = padding;
         let size = window.inner_size();
@@ -273,7 +274,7 @@ impl GpuRenderer {
             let fs_dpi = (72.0 * sf).round() as usize;
             let timing = InitTiming::begin("font_stacks");
             let font_stacks =
-                renderer_font_stacks(font_family, font_size, fs_dpi, font_weight_scale, font_dirs);
+                renderer_font_stacks(fonts, font_size, fs_dpi, font_weight_scale, font_dirs);
             InitTiming::finish(timing, InitOutcome::Returned);
             let timing = InitTiming::begin("cell_metrics");
             let (cell_w, natural_cell_h) =
@@ -637,7 +638,9 @@ impl GpuRenderer {
             frame_texture_trimmed: false,
             frame_texture_installs: 0,
             graphics_ledger,
-            font_family: font_family.to_string(),
+            font_family: fonts.family.to_string(),
+            font_fallback: fonts.fallback.to_vec(),
+            font_features: fonts.features.to_vec(),
             font_dirs: font_dirs.to_vec(),
             font_size,
             line_height,
@@ -721,7 +724,7 @@ impl GpuRenderer {
             // `shape_cache` field deleted with the cosmic-text path.
             font_stack: font_stacks.body,
             tab_title_font: TabTitleFont::new(
-                font_family,
+                fonts.family,
                 font_size,
                 font_weight_scale,
                 sf,

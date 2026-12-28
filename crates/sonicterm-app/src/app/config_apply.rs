@@ -76,7 +76,7 @@ pub(super) const WEIGHT_SCALE_MIN: f32 = 0.5;
 pub(super) const WEIGHT_SCALE_MAX: f32 = 5.0;
 
 /// True iff any field in `new_cfg.font` differs from `old_cfg.font`
-/// (family, size, line_height, or the effective weight_scale) in a way
+/// (family, fallback, features, size, line_height, or the effective weight_scale) in a way
 /// that should drive a live renderer re-apply.
 ///
 /// A free function so the reload decision can be unit-tested without a
@@ -89,6 +89,8 @@ pub fn config_diff_needs_font_apply(old_cfg: &Config, new_cfg: &Config) -> bool 
 
 fn config_diff_changes_font_metrics(old_cfg: &Config, new_cfg: &Config) -> bool {
     new_cfg.font.family != old_cfg.font.family
+        || new_cfg.font.fallback != old_cfg.font.fallback
+        || new_cfg.font.features != old_cfg.font.features
         || (new_cfg.font.size - old_cfg.font.size).abs() > f32::EPSILON
         || (new_cfg.font.line_height - old_cfg.font.line_height).abs() > f32::EPSILON
 }
@@ -232,13 +234,8 @@ impl App {
         // Font
         let font_changed = config_diff_needs_font_apply(&self.config, &new_cfg);
         if font_changed {
-            // The family, size, line height or weight differs, so every window needs the new font.
-            self.deliver_font(&LiveFontRequest {
-                family: new_cfg.font.family.clone(),
-                size: new_cfg.font.size,
-                line_height: new_cfg.font.line_height,
-                weight_scale: new_cfg.font.effective_weight_scale(),
-            });
+            // A font, feature, size, line height or weight differs, so every window needs the new font.
+            self.deliver_font(&LiveFontRequest::of(&new_cfg.font));
             tracing::info!(
                 "live-reload: font -> {} @ {}px x{}",
                 new_cfg.font.family,

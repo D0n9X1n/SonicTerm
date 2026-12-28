@@ -20,7 +20,7 @@ fn startup_latency_recovery_never_imports_sibling_programs() {
         request.split_once("context:GpuSharedContext{").unwrap().1.split_once('}').unwrap().0;
     assert!(context.contains("presentation:None,"));
     let source = include_str!("core_init.rs").split_whitespace().collect::<String>();
-    let constructor = source.split_once("asyncfnnew_async(").unwrap().1;
+    let constructor = source.split_once("asyncfnnew_async<").unwrap().1;
     let (bootstrap, assembly) = constructor.split_once("letformat=TextureFormat::").unwrap();
     let (before, shared) = bootstrap.split_once("RendererBootstrap::Shared(shared)=>{").unwrap();
     let (shared, recovered) =
@@ -146,7 +146,7 @@ fn startup_request_prepares_surface_without_device_negotiation() {
 #[test]
 fn prepared_startup_uses_existing_constructor_and_window() {
     let source = crate::core::CORE_SOURCE.replace("\r\n", "\n");
-    let start = source.find("pub fn finish_startup(").expect("prepared startup entry");
+    let start = source.find("pub fn finish_startup<").expect("prepared startup entry");
     let end = source[start..].find("\n    }\n").expect("finish startup body") + start;
     let finish = &source[start..end];
     assert!(finish.contains("prepared.window()"));
@@ -157,7 +157,7 @@ fn prepared_startup_uses_existing_constructor_and_window() {
     {
         assert!(!finish.contains(forbidden), "finish startup reaches {forbidden}");
     }
-    let constructor = source.find("async fn new_async(").unwrap();
+    let constructor = source.find("async fn new_async<").unwrap();
     let assembly =
         source[constructor..].find("let format = TextureFormat::Bgra8UnormSrgb;").unwrap()
             + constructor;

@@ -283,6 +283,9 @@ pub struct GpuRenderer {
     graphics_ledger: crate::graphics_ledger::GraphicsLedgerHandle,
 
     font_family: String,
+    /// The fallback families and OpenType features the user listed beside `font_family`.
+    font_fallback: Vec<String>,
+    font_features: Vec<String>,
     font_dirs: Vec<PathBuf>,
     font_size: f32,
     line_height: f32,
@@ -686,6 +689,8 @@ mod settings;
 pub use settings::start_dim;
 pub use settings::GlyphAtlasStart;
 pub use settings::RendererSettings;
+/// The font family, fallbacks and features a renderer is built with.
+pub use sonicterm_engine::FontChoice;
 
 #[path = "core_pane_colors.rs"]
 mod pane_colors;

@@ -191,3 +191,88 @@ fn configured_font_diagnostics_use_sonicterm_guidance_without_hiding_errors() {
     }
     std::fs::remove_dir_all(directory).unwrap();
 }
+
+/// A resolver over the Rec Mono fixture and the bundled symbols font only, whose user listed
+/// `fallbacks` after `primary`, with the built-in chain behind them.
+fn resolver_with_fallbacks(
+    primary: &str,
+    fallbacks: &[&str],
+) -> (crate::FontConfigInner, config::ConfigHandle) {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut settings = config::Config::default();
+    settings.font_locator = config::FontLocatorSelection::ConfigDirsOnly;
+    settings.font_dirs = vec![root.join("test-fonts/rec-mono"), root.join("../../assets/fonts")];
+    settings.font.font = vec![config::FontAttributes::new(primary)];
+    settings
+        .font
+        .font
+        .extend(fallbacks.iter().map(|name| config::FontAttributes::new_fallback(name)));
+    settings.configured_fallbacks = fallbacks.iter().map(ToString::to_string).collect();
+    let settings = config::ConfigHandle::new(settings);
+    (crate::FontConfigInner::new(Some(settings.clone()), 72).unwrap(), settings)
+}
+
+/// A fallback the user listed is named once when it is not installed, whatever the size or style,
+/// and its message points at the setting; an installed one and a missing built-in one stay quiet.
+#[test]
+fn a_missing_configured_fallback_is_named_once() {
+    const MISSING: &str = "SonicTerm Missing Listed Fallback";
+    let (fonts, settings) =
+        resolver_with_fallbacks("Rec Mono St.Helens", &[MISSING, config::BUNDLED_SYMBOLS_FAMILY]);
+    let mut symbols_slot = None;
+    for size in [14, 18, 30] {
+        for style in [settings.font.clone(), settings.font.make_bold()] {
+            let (_, handles) = fonts.resolve_font_helper(&style, &settings, size).unwrap();
+            symbols_slot = handles
+                .iter()
+                .position(|face| face.names().family == config::BUNDLED_SYMBOLS_FAMILY);
+        }
+    }
+    assert_eq!(symbols_slot, Some(1), "the listed font that exists follows the primary");
+    let reported = crate::REPORTED_FONT_DIAGNOSTICS.lock().unwrap().clone();
+    let named: Vec<_> = reported.iter().filter(|message| message.contains(MISSING)).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].contains("[font].fallback"), "{named:?}");
+    assert!(!reported.iter().any(|message| message.contains("Noto Color Emoji")));
+}
+
+/// With the primary missing too, the platform's own text face still sets the metrics when it is
+/// there, not the first listed fallback; the order of the listed fonts is kept behind it.
+#[test]
+fn a_missing_primary_takes_the_platform_face_before_the_listed_fallbacks() {
+    let platform = config::DEFAULT_MONOSPACE_FAMILIES[0];
+    let attributes: Vec<_> = ["Listed One", "Listed Two", platform, config::BUNDLED_SYMBOLS_FAMILY]
+        .iter()
+        .map(|name| config::FontAttributes::new_fallback(name))
+        .collect();
+    let listed = ["Listed One".to_string(), "Listed Two".to_string()];
+    let order = |primary_loaded: bool, listed: &[String]| -> Vec<String> {
+        crate::font_resolution::fallback_order(&attributes, primary_loaded, listed)
+            .iter()
+            .map(|attr| attr.family.clone())
+            .collect()
+    };
+    let as_listed: Vec<_> = attributes.iter().map(|attr| attr.family.clone()).collect();
+    assert_eq!(order(true, &listed), as_listed);
+    assert_eq!(order(false, &[]), as_listed, "a chain without listed fonts never changes");
+    assert_eq!(
+        order(false, &listed),
+        [platform, "Listed One", "Listed Two", config::BUNDLED_SYMBOLS_FAMILY]
+    );
+}
+
+/// A feature HarfBuzz cannot read is named once and the others still apply.
+#[test]
+fn an_unreadable_font_feature_is_named_once() {
+    const BROKEN: &str = "not a feature!";
+    let mut settings = config::Config::default();
+    settings.harfbuzz_features = vec![BROKEN.into(), "-calt".into()];
+    let settings = config::ConfigHandle::new(settings);
+    for _ in 0..3 {
+        crate::shaper::new_shaper(&settings, &[], 0).unwrap();
+    }
+    let reported = crate::REPORTED_FONT_DIAGNOSTICS.lock().unwrap().clone();
+    let named: Vec<_> = reported.iter().filter(|message| message.contains(BROKEN)).collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].contains("[font].features"), "{named:?}");
+}

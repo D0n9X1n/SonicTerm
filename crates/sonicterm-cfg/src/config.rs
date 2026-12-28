@@ -120,6 +120,10 @@ impl SubpixelAaMode {
 pub struct FontConfig {
     /// Font family name.
     pub family: String,
+    /// Families for characters the family lacks, tried in order before the built-in fallbacks.
+    pub fallback: Vec<String>,
+    /// OpenType features for every face, in HarfBuzz syntax: `ss01` on, `-calt` off.
+    pub features: Vec<String>,
     /// Font size in points.
     pub size: f32,
     /// Line height multiplier applied to the metric ascent+descent.
@@ -609,6 +613,8 @@ impl Default for FontConfig {
     fn default() -> Self {
         Self {
             family: DEFAULT_FONT_FAMILY.to_string(),
+            fallback: Vec::new(),
+            features: Vec::new(),
             size: 13.0,
             line_height: 1.3,
             weight_scale: 1.0,

@@ -11,7 +11,7 @@ pub(super) fn live_renderer_settings<'a>(
     let refresh_cached_state = origin == ChildRendererOrigin::WarmPool;
     LiveRendererSettings {
         font: refresh_cached_state.then_some(LiveFontSettings {
-            family: &config.font.family,
+            family: crate::app::live_font::font_choice(&config.font),
             size: config.font.size,
             line_height: config.font.line_height,
             weight_scale: config.font.effective_weight_scale(),
@@ -46,7 +46,9 @@ impl App {
 
     /// Settings for a warm-pool renderer: a hidden window that may never draw, so its glyph
     /// atlas starts at the 256 floor and grows after adoption like any other.
-    pub(super) fn warm_renderer_settings(&self) -> sonicterm_gpu::core::RendererSettings<'_> {
+    pub(super) fn warm_renderer_settings(
+        &self,
+    ) -> sonicterm_gpu::core::RendererSettings<'_, sonicterm_gpu::core::FontChoice<'_>> {
         sonicterm_gpu::core::RendererSettings {
             glyph_atlas_start: sonicterm_gpu::core::GlyphAtlasStart::Minimum,
             ..self.tear_out_renderer_settings("warm")
@@ -56,9 +58,9 @@ impl App {
     pub(super) fn tear_out_renderer_settings(
         &self,
         role: &'static str,
-    ) -> sonicterm_gpu::core::RendererSettings<'_> {
+    ) -> sonicterm_gpu::core::RendererSettings<'_, sonicterm_gpu::core::FontChoice<'_>> {
         sonicterm_gpu::core::RendererSettings {
-            font_family: &self.config.font.family,
+            font_family: crate::app::live_font::font_choice(&self.config.font),
             font_dirs: &self.fonts.font_dirs,
             font_size: self.config.font.size,
             line_height_mult: self.config.font.line_height,

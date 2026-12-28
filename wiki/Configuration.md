@@ -79,6 +79,8 @@ released. Invalid entries are reported at startup and on reload.
 | Key | Default | Behavior |
 | --- | --- | --- |
 | `family` | platform monospace | Primary font family. The default is the platform's own monospace face: `"Menlo"` on macOS, `"Cascadia Mono"` on Windows (Consolas where Cascadia Mono is not installed), and fontconfig's `"monospace"` on Linux. SonicTerm bundles no text face. The starter config leaves `family` commented out. When the config names no family and the platform default is missing, the face SonicTerm resolved for regular text in its place (Consolas when Cascadia Mono is absent) becomes the session's family, in memory only; nothing is written until **Save Current Settings**. Installed families are enumerated only the first time **Font: Choose Family…** opens. A family that is not installed falls back to that default, and the log names the miss and the face used instead once per process. Missing glyphs use the fallback chain, which reaches the bundled Symbols Nerd Font Mono for Powerline and Nerd Font icons before system fallback. |
+| `fallback` | `[]` | Font families for characters the primary lacks, such as Chinese, Japanese or symbols: `["PingFang SC", "Hiragino Sans"]`. They are tried in this order, before the built-in fallbacks. A family that is not installed is skipped, and an error on the `config` target names it once per process. The cell size still comes from the primary family, or from the platform default when the primary is missing. |
+| `features` | `[]` | OpenType features for every font, in HarfBuzz syntax: `"ss01"` turns one on, `"-calt"` turns one off, `"cv05=2"` picks a variant. `["-calt", "-liga"]` turns ligatures off. An entry that is not a feature is ignored and named once per process. |
 | `size` | `13` | Font size in points. |
 | `line_height` | `1.3` | Line-height multiplier. |
 | `weight_scale` | `1.0` | Post-selection weight for all monochrome glyphs, including bold, italic, and fallback faces. Valid values are `0.5..=5.0`; other values become `1.0`. At a fixed size/DPI, cell metrics, bitmap dimensions, bearings, and advances do not change. Color artwork is unchanged. |
@@ -86,6 +88,8 @@ released. Invalid entries are reported at startup and on reload.
 
 Font changes apply to terminal text and regular application text. Changes to
 `family`, `size`, or `line_height` resize every visible pane and its PTY.
+A reload applies `fallback` and `features` to every open window. The font
+commands and **Save Current Settings** keep both keys as they are.
 `weight_scale` keeps the existing metrics. `subpixel_aa` is effective only on
 Windows when the configured backdrop is `opaque`, effective opacity is `1`, and
 either the Windows software presenter is active or the GPU exposes dual-source

@@ -54,6 +54,12 @@ tab_max_width = {tab_max_width}
 # Menlo on macOS, Cascadia Mono (or Consolas) on Windows, fontconfig's monospace on Linux.
 # Name another installed monospace family to use it instead.
 # family = "{font_family}"
+# Fonts for characters the family lacks, tried in this order before the built-in fallbacks.
+# A font that is not installed is skipped and reported once.
+# fallback = ["PingFang SC", "Hiragino Sans"]
+# OpenType features for every font: a name turns one on, a leading "-" turns it off.
+# "-calt" and "-liga" turn ligatures off.
+# features = ["-calt", "ss01"]
 # Font size in logical pixels.
 size = {font_size}
 # Line-height multiplier. 1.1 is close to WezTerm's default terminal spacing.

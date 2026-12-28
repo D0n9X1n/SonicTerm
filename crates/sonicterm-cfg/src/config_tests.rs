@@ -159,6 +159,28 @@ fn default_terminal_term_program_is_sonicterm() {
     assert_eq!(cfg.terminal.term_program, "SonicTerm");
 }
 
+/// Nothing is listed by default, both lists keep the user's order, and the starter's commented
+/// examples are valid values.
+#[test]
+fn font_fallback_and_features_default_to_none_and_keep_their_order() {
+    let defaults = Config::default().font;
+    assert!(defaults.fallback.is_empty() && defaults.features.is_empty());
+    let font = |text: &str| toml::from_str::<Config>(text).expect("valid font table").font;
+    assert_eq!(font("[font]\nsize = 13.0\n"), defaults);
+    let listed = font("[font]\nfallback = [\"B\", \"A\"]\nfeatures = [\"-calt\", \"ss01\"]\n");
+    assert_eq!(listed.fallback, ["B", "A"]);
+    assert_eq!(listed.features, ["-calt", "ss01"]);
+    let template = default_config_template();
+    let examples: Vec<_> = template
+        .lines()
+        .filter_map(|line| line.strip_prefix("# "))
+        .filter(|line| line.starts_with("fallback = ") || line.starts_with("features = "))
+        .collect();
+    assert_eq!(examples.len(), 2);
+    let shown = font(&format!("[font]\n{}\n", examples.join("\n")));
+    assert!(!shown.fallback.is_empty() && !shown.features.is_empty());
+}
+
 #[test]
 fn font_weight_scale_defaults_to_identity_and_is_documented() {
     let cfg = Config::default();

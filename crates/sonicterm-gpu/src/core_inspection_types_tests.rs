@@ -26,7 +26,7 @@ fn screenshot_spec_only_explicit_capture_and_the_test_hook_enable_copy_source() 
     let create = create.split_once("\n}\n").unwrap().0;
     assert!(create.contains("if copy_source"), "COPY_SRC is conditional");
     let compact: String = source.split_whitespace().collect();
-    let constructor = compact.split_once("asyncfnnew_async(").unwrap().1;
+    let constructor = compact.split_once("asyncfnnew_async<").unwrap().1;
     let build =
         "build_frame_texture(&device,software_presenter,config.width,config.height,format,false,)";
     assert!(constructor.contains(build), "the constructor builds without COPY_SRC");

@@ -48,6 +48,29 @@ fn a_reload_delivers_each_font_once_and_resizes_each_pane_once() {
     assert_eq!(layout_epochs(&app), after);
 }
 
+/// A reload hands every window the new fallback fonts and features, each alone enough to rebuild the
+/// font, and a later size change in the session keeps them.
+#[test]
+fn a_reload_delivers_changed_fallback_fonts_and_features() {
+    let mut app = app_with_sized_windows();
+    let mut reloaded = app.config.clone();
+    reloaded.font.features = vec!["-calt".into()];
+    app.apply_new_config(reloaded.clone());
+    assert_eq!(app.fonts.live_font_log.len(), 3);
+    reloaded.font.fallback = vec!["PingFang SC".into()];
+    app.apply_new_config(reloaded.clone());
+    assert_eq!(app.fonts.live_font_log.len(), 6);
+    app.apply_new_config(reloaded.clone());
+    assert_eq!(app.fonts.live_font_log.len(), 6, "an equal reload rebuilds nothing");
+    app.set_font_size(20.0);
+    let (_, last) = app.fonts.live_font_log.last().unwrap();
+    assert_eq!(
+        (&last.fallback, &last.features),
+        (&reloaded.font.fallback, &reloaded.font.features)
+    );
+    assert_eq!(last.size, 20.0);
+}
+
 /// A new status line takes rows, so a reload that also changes the font must place it before the panes are
 /// sized. The sync that fills it afterwards then finds nothing left to resize.
 #[test]

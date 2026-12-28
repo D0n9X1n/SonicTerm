@@ -496,6 +496,9 @@ pub struct Config {
     pub font_colr_rasterizer: FontRasterizerSelection,
     pub font_shaper: FontShaperSelection,
     pub harfbuzz_features: Vec<String>,
+    /// Fallback families the user listed, as opposed to the built-in ones: one that is not installed
+    /// is reported.
+    pub configured_fallbacks: Vec<String>,
     pub display_pixel_geometry: DisplayPixelGeometry,
     pub freetype_load_target: FreeTypeLoadTarget,
     pub freetype_render_target: Option<FreeTypeLoadTarget>,
@@ -531,6 +534,7 @@ impl Config {
             font_colr_rasterizer: FontRasterizerSelection::default(),
             font_shaper: FontShaperSelection::default(),
             harfbuzz_features: Vec::new(),
+            configured_fallbacks: Vec::new(),
             display_pixel_geometry: DisplayPixelGeometry::default(),
             freetype_load_target: FreeTypeLoadTarget::default(),
             freetype_render_target: None,

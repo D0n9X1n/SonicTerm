@@ -78,23 +78,30 @@ Platform discovery stays behind `FontLocator`:
 - other Unix systems use Fontconfig and restrict candidates to monospaced,
   dual-width, or character-cell faces.
 
-After the configured primary family, the code-owned fallback list
+After the configured primary family come the families listed in `[font] fallback`, in
+their order. Behind them, the code-owned fallback list
 (`config::DEFAULT_MONOSPACE_FAMILIES` in `sonicterm-font-config`) tries every
 platform default monospace family the primary is not (Menlo; Cascadia Mono, then
 Consolas; or `monospace`), then the bundled Symbols Nerd Font Mono and Noto Color
-Emoji. Terminal text and the tab-title, palette-footer, and status-line views
-share that chain, because they are views of one body stack.
+Emoji. A family listed in `[font] fallback` keeps that place when it is also built in.
+Terminal text and the tab-title, palette-footer, and status-line views
+share that chain and the OpenType features in `[font] features`, because they are
+views of one body stack.
 
 ```mermaid
 flowchart LR
-    primary["Configured family"] --> defaults["Platform default monospace families"]
+    primary["Configured family"] --> listed["Families in [font] fallback"]
+    listed --> defaults["Platform default monospace families"]
     defaults --> symbols["Bundled Symbols Nerd Font Mono"]
     symbols --> emoji["Noto Color Emoji"]
     emoji --> system["Background system fallback"]
 ```
 
 When the configured family is not installed, the first platform default that
-loads supplies text and cell metrics, never the symbols or emoji font. The log
+loads supplies text and cell metrics, never the symbols or emoji font, and it is
+then tried before the listed fallbacks. A listed fallback that is not installed is
+skipped and named once per process; where Fontconfig offers another font under that
+name, that font is not used. The log
 names the missing family and the face used instead at error level, once per
 process; a missing platform default, such as Cascadia Mono on a Windows release
 without it, is logged once at info level instead. Because configured font
@@ -377,6 +384,10 @@ characters are:
 ```text
 = ! < > - _ : | & *
 ```
+
+On this path each character is looked up alone, so a feature in `[font] features` that
+replaces one character applies, and one that joins these characters, such as `dlig`
+or `frac`, does not.
 
 Combining marks and variation selectors stay with their shaped cluster. Wide
 characters and multi-cell ligatures retain their natural advances and offsets.

@@ -12,6 +12,7 @@ impl GpuRenderer {
         std::hash::Hash::hash(&self.scale_factor.to_bits(), &mut hasher);
         std::hash::Hash::hash(&self.font_size.to_bits(), &mut hasher);
         std::hash::Hash::hash(&self.font_family, &mut hasher);
+        std::hash::Hash::hash(&(&self.font_fallback, &self.font_features), &mut hasher);
         std::hash::Hash::hash(&self.font_weight_scale.to_bits(), &mut hasher);
         std::hash::Hash::hash(&self.cell_w.to_bits(), &mut hasher);
         std::hash::Hash::hash(&self.panel_padding.to_bits(), &mut hasher);

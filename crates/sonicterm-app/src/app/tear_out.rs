@@ -261,7 +261,7 @@ struct PreparedDestination {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct LiveFontSettings<'a> {
-    family: &'a str,
+    family: sonicterm_gpu::core::FontChoice<'a>,
     size: f32,
     line_height: f32,
     weight_scale: f32,

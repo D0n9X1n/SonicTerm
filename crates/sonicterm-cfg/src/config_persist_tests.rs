@@ -22,6 +22,8 @@ fn persist_font_runtime_values_changes_only_decorated_font_scalars() {
         "\n",
         "[font] # keep table comment\n",
         "family = \"User Mono\"\n",
+        "fallback = [\"PingFang SC\", \"Hiragino Sans\"] # keep order\n",
+        "features = [\n  \"-calt\", # no ligatures\n  \"ss01\",\n]\n",
         "size   = 13 # keep size comment\n",
         "line_height = 1.7\n",
         "weight_scale=1.0# keep weight comment\n",

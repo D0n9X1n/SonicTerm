@@ -226,7 +226,11 @@ fn preflight_linux_fonts(config: &Config) -> Result<()> {
         }
     }
     let stack = sonicterm_engine::FontStack::try_new_full_with_weight_and_font_dirs(
-        &config.font.family,
+        sonicterm_engine::FontChoice {
+            family: &config.font.family,
+            fallback: &config.font.fallback,
+            features: &config.font.features,
+        },
         f64::from(config.font.size),
         72,
         config.font.effective_weight_scale(),

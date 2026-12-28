@@ -1,6 +1,8 @@
 //! Live font changes for the session: size and family, rebuilt in every window, and the request
 //! every window's renderer receives.
 
+use sonicterm_gpu::core::FontChoice;
+
 use super::{resize_panes_to_rects, App};
 
 impl App {
@@ -20,12 +22,7 @@ impl App {
 
     /// The font `apply_live_font` hands every window's renderer: the live `[font]` values.
     pub(super) fn live_font_request(&self) -> LiveFontRequest {
-        LiveFontRequest {
-            family: self.config.font.family.clone(),
-            size: self.config.font.size,
-            line_height: self.config.font.line_height,
-            weight_scale: self.config.font.effective_weight_scale(),
-        }
+        LiveFontRequest::of(&self.config.font)
     }
 
     /// Rebuild every renderer's font from the live `[font]` values and refit each window's panes
@@ -100,12 +97,34 @@ impl App {
 pub(super) struct LiveFontRequest {
     /// The live family.
     pub(super) family: String,
+    /// The configured fallback families and OpenType features.
+    pub(super) fallback: Vec<String>,
+    pub(super) features: Vec<String>,
     /// The live size in points, including zoom.
     pub(super) size: f32,
     /// The line-height multiplier.
     pub(super) line_height: f32,
     /// The effective monochrome weight scale.
     pub(super) weight_scale: f32,
+}
+
+impl LiveFontRequest {
+    /// The request for the `[font]` values in `font`.
+    pub(super) fn of(font: &sonicterm_cfg::config::FontConfig) -> Self {
+        Self {
+            family: font.family.clone(),
+            fallback: font.fallback.clone(),
+            features: font.features.clone(),
+            size: font.size,
+            line_height: font.line_height,
+            weight_scale: font.effective_weight_scale(),
+        }
+    }
+}
+
+/// The fonts and features `font` names, as every renderer is built with them.
+pub(super) fn font_choice(font: &sonicterm_cfg::config::FontConfig) -> FontChoice<'_> {
+    FontChoice { family: &font.family, fallback: &font.fallback, features: &font.features }
 }
 
 /// Where `apply_live_font` delivers a window's new font: its renderer, or in tests a recorder for a
@@ -117,7 +136,14 @@ trait LiveFontTarget {
 
 impl LiveFontTarget for sonicterm_gpu::core::GpuRenderer {
     fn deliver(&mut self, request: &LiveFontRequest) {
-        self.set_font(&request.family, request.size, request.line_height, request.weight_scale);
+        let LiveFontRequest { family, fallback, features, size, line_height, weight_scale } =
+            request;
+        self.set_font(
+            FontChoice { family, fallback, features },
+            *size,
+            *line_height,
+            *weight_scale,
+        );
     }
 }
 

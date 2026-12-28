@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// The order to try `fallbacks` in. A missing primary takes the platform's own text face, whose cells
+/// a terminal needs, before the families the user `listed` for other characters.
+pub(crate) fn fallback_order<'attr>(
+    fallbacks: &'attr [FontAttributes],
+    primary_loaded: bool,
+    listed: &[String],
+) -> Vec<&'attr FontAttributes> {
+    let mut order: Vec<_> = fallbacks.iter().collect();
+    let starts_listed = order.first().is_some_and(|attr| listed.contains(&attr.family));
+    if !primary_loaded && starts_listed {
+        // The sort is stable, so every other family keeps its place.
+        order.sort_by_key(|attr| {
+            !config::DEFAULT_MONOSPACE_FAMILIES.contains(&attr.family.as_str())
+        });
+    }
+    order
+}
+
+/// Whether `face` is what fontconfig offers in place of `attr`, a family the user `listed` that is not
+/// installed. It would take characters from the fallbacks behind it, so it is not used.
+pub(crate) fn is_stand_in_for_listed(
+    attr: &FontAttributes,
+    face: &ParsedFont,
+    listed: &[String],
+) -> bool {
+    attr.is_fallback
+        && listed.contains(&attr.family)
+        && fontconfig_substitute(attr, std::slice::from_ref(face)).is_some()
+}
+
 impl FontConfigInner {
     pub(super) fn resolve_font_helper_impl(
         &self,
@@ -35,8 +65,9 @@ impl FontConfigInner {
             }
 
             let mut is_fallback = false;
+            let listed = self.config.borrow().configured_fallbacks.clone();
 
-            for attr in attrs {
+            for attr in fallback_order(attrs, !handles.is_empty(), &listed) {
                 if attr.is_fallback {
                     is_fallback = true;
                 }
@@ -60,8 +91,11 @@ impl FontConfigInner {
                     ParsedFont::best_matching_index(attr, &named_candidates, pixel_size)
                 {
                     if let Some(&p) = named_candidates.get(idx) {
-                        loaded.insert(attr.clone());
-                        handles.push(p.clone().synthesize(attr));
+                        if !is_stand_in_for_listed(attr, p, &listed) {
+                            // A stand-in is left out, so the family stays missing and is reported.
+                            loaded.insert(attr.clone());
+                            handles.push(p.clone().synthesize(attr));
+                        }
                     }
                 }
             }
@@ -108,7 +142,17 @@ impl FontConfigInner {
 
         for attr in &attributes {
             if attr.is_synthetic || attr.is_fallback {
-                // When: `attr` is synthetic or a fallback, a miss there is expected and never reported.
+                // When: `attr` is synthetic or a built-in fallback, a miss there is expected and never reported.
+                let listed =
+                    !attr.is_synthetic && config.configured_fallbacks.contains(&attr.family);
+                if listed && !loaded.contains(attr) {
+                    report_once(&format!(
+                        "Fallback font {:?} is not installed, so its characters use the next fallback. \
+                         Check [font].fallback in sonicterm.toml. See \
+                         https://github.com/D0n9X1n/SonicTerm/wiki/Configuration for font configuration.",
+                        attr.family
+                    ));
+                }
                 continue;
             }
             let using = if !loaded.contains(attr) {
@@ -154,9 +198,7 @@ impl FontConfigInner {
                      to SonicTerm. See \
                      https://github.com/D0n9X1n/SonicTerm/wiki/Configuration for font configuration."
                 );
-            if first_report(&message) {
-                config::show_error(&message);
-            }
+            report_once(&message);
         }
 
         Ok((new_shaper(config, &handles, handles.len())?, handles))

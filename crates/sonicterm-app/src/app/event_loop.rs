@@ -581,7 +581,7 @@ impl App {
             event_loop,
             &self.theme,
             sonicterm_gpu::core::RendererSettings {
-                font_family: &self.config.font.family,
+                font_family: crate::app::live_font::font_choice(&self.config.font),
                 font_dirs: &self.fonts.font_dirs,
                 font_size: self.config.font.size,
                 line_height_mult: self.config.font.line_height,

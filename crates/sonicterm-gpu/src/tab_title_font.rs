@@ -26,7 +26,7 @@ pub(super) struct TabTitleFont {
     weight_scale: f32,
     /// Display scale factor, which sets the raster size and the privilege-marker reserve.
     scale_factor: f32,
-    /// Bumped by each fallback apply, so a stored width measured with a placeholder is stale.
+    /// Bumped by each fallback apply and new stack, so a width measured with other faces is stale.
     fallback_epoch: u64,
 }
 
@@ -63,6 +63,8 @@ impl TabTitleFont {
         self.body_size = body_size;
         self.weight_scale = weight_scale;
         self.stack = stack;
+        // Other fallbacks or features change a title's width under an unchanged key.
+        self.fallback_epoch += 1;
     }
 
     /// Adopt display scale `scale_factor` and rasterize the stack at `dpi`, as the

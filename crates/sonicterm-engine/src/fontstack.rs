@@ -35,6 +35,29 @@ fn fallback_families(primary_family: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The fonts a stack is built from. A family name alone is a choice without the user's additions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FontChoice<'names> {
+    /// The primary family, which sets the cell metrics.
+    pub family: &'names str,
+    /// Families for characters the primary lacks, tried in order before the built-in fallbacks.
+    pub fallback: &'names [String],
+    /// OpenType features for every face, in HarfBuzz syntax: `ss01`, `-calt`, `cv05=2`.
+    pub features: &'names [String],
+}
+
+impl<'names> From<&'names str> for FontChoice<'names> {
+    fn from(family: &'names str) -> Self {
+        Self { family, fallback: &[], features: &[] }
+    }
+}
+
+impl<'names> From<&'names String> for FontChoice<'names> {
+    fn from(family: &'names String) -> Self {
+        Self::from(family.as_str())
+    }
+}
+
 /// Global `use_this_configuration` install guard. The wezterm `config`
 /// crate keeps a process-wide `Configuration` slot read by
 /// `FontConfiguration::new(None, ..)`; we install exactly one Config
@@ -117,21 +140,17 @@ impl FontStack {
     ///
     /// Native CoreText, GDI, or Fontconfig lookup remains enabled so a user's
     /// nonbundled configured family and system fallback fonts keep resolving.
-    pub fn try_new_full_with_weight_and_font_dirs(
-        primary_family: &str,
+    pub fn try_new_full_with_weight_and_font_dirs<'names>(
+        fonts: impl Into<FontChoice<'names>>,
         font_size_pt: f64,
         dpi: usize,
         weight_scale: f32,
         font_dirs: &[PathBuf],
     ) -> Result<Self> {
-        install_default_config(primary_family, font_size_pt);
+        let fonts = fonts.into();
+        install_default_config(fonts.family, font_size_pt);
         let font_config = FontConfiguration::new(
-            Some(build_config_with_font_dirs(
-                primary_family,
-                font_size_pt,
-                &fallback_families(primary_family),
-                font_dirs,
-            )),
+            Some(build_config_with_font_dirs(fonts, font_size_pt, font_dirs)),
             dpi,
         )?;
         Ok(Self {
@@ -682,18 +701,22 @@ fn install_default_config(primary_family: &str, font_size_pt: f64) {
 }
 
 fn build_config_with_font_dirs(
-    primary_family: &str,
+    fonts: FontChoice<'_>,
     font_size_pt: f64,
-    fallback_families: &[&str],
     font_dirs: &[PathBuf],
 ) -> config::ConfigHandle {
     let mut cfg = config::Config::default_config();
-    let mut font_attrs = Vec::with_capacity(1 + fallback_families.len());
-    font_attrs.push(config::FontAttributes::new(primary_family));
-    for fam in fallback_families {
-        font_attrs.push(config::FontAttributes::new_fallback(fam));
+    let mut font_attrs = vec![config::FontAttributes::new(fonts.family)];
+    let listed = fonts.fallback.iter().map(String::as_str);
+    for family in listed.chain(fallback_families(fonts.family)) {
+        if !font_attrs.iter().any(|attr| attr.family == family) {
+            // A family the user listed keeps that place, ahead of its built-in one.
+            font_attrs.push(config::FontAttributes::new_fallback(family));
+        }
     }
     cfg.font = config::TextStyle { font: font_attrs, foreground: None };
+    cfg.configured_fallbacks = fonts.fallback.to_vec();
+    cfg.harfbuzz_features = fonts.features.to_vec();
     cfg.font_size = font_size_pt;
     cfg.font_dirs = font_dirs.to_vec();
     config::ConfigHandle::new(cfg)

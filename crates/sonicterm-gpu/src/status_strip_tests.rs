@@ -611,7 +611,7 @@ pub(super) fn the_strip_rasterizes_anew_after_zoom_and_dpi_changes() {
         core[start..start + core[start..].find("\n    }\n").unwrap()].to_owned()
     };
     // `set_font` builds the new stacks and adopts them, which resets the atlas.
-    let set_font = method("    pub fn set_font(");
+    let set_font = method("    pub fn set_font<");
     assert!(set_font.contains("self.adopt_font_stacks("));
     let adopt = method("    pub(super) fn adopt_font_stacks(");
     assert!(adopt.contains("self.reset_glyph_atlas_in_place(\"font_change\");"));

@@ -107,8 +107,9 @@ family, weight, stretch and style. SonicTerm uses fallback fonts, so a running
 window does not prove that the requested face loaded. Check `[font].family` in
 `sonicterm.toml` and whether that font is available to SonicTerm; the diagnostic
 links to the English [Configuration](Configuration) page, which has a language
-switch. Synthesized bold/italic requests and fallback-only entries do not add
-missing-font errors.
+switch. A font listed in `[font].fallback` that is not installed, and an entry in
+`[font].features` that is not an OpenType feature, emit an error on the same target.
+Synthesized bold/italic requests and built-in fallbacks do not add missing-font errors.
 
 With the configured `warn`, `info` or `debug` filters, `config` errors reach
 stderr but not the log file or crash history. `RUST_LOG` replaces the configured
@@ -120,9 +121,8 @@ RUST_LOG=config=error,sonic_exit=warn,sonic=warn,sonicterm=warn,sonicterm_vt=war
 ```
 
 To preserve an existing custom filter, append `config=error` to its complete
-value instead. The configured `error` filter also admits these errors. Repeated
-errors can describe separate font resolutions; these errors have no deduplication
-policy.
+value instead. The configured `error` filter also admits these errors. The same
+error is reported once per process, however many windows and sizes resolve the font.
 
 A missing-glyph warning instead reports the number of unresolved codepoints and
 placeholder rendering without including the requested text. It recommends

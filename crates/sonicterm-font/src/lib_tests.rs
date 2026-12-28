@@ -626,7 +626,11 @@ impl crate::locator::FontLocator for SubstitutingLocator {
         _pixel_size: u16,
     ) -> anyhow::Result<Vec<ParsedFont>> {
         let mut fonts = vec![];
-        for attr in fonts_selection.iter().filter(|attr| !attr.is_fallback) {
+        // The built-in fallbacks stay unanswered; a test's own fallback is answered like a family.
+        let built_in = |attr: &config::FontAttributes| {
+            attr.is_fallback && attr.family != "sans-serif" && !attr.family.starts_with("SonicTerm")
+        };
+        for attr in fonts_selection.iter().filter(|attr| !built_in(attr)) {
             let handle = FontDataHandle {
                 source: FontDataSource::OnDisk(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -649,6 +653,32 @@ impl crate::locator::FontLocator for SubstitutingLocator {
     ) -> anyhow::Result<Vec<ParsedFont>> {
         Ok(vec![])
     }
+}
+
+/// A listed fallback that fontconfig answers with another font is missing: the stand-in takes no
+/// characters from the fonts behind it, and the listed name is reported. A generic alias is not.
+#[test]
+fn a_fontconfig_substitution_for_a_listed_fallback_is_not_used() {
+    const LISTED: &str = "SonicTerm Substituted Listed Fallback";
+    let resolve = |listed: &str| {
+        let mut settings = config::Config::default();
+        settings.font.font = vec![
+            config::FontAttributes::new("monospace"),
+            config::FontAttributes::new_fallback(listed),
+        ];
+        settings.configured_fallbacks = vec![listed.to_string()];
+        let settings = config::ConfigHandle::new(settings);
+        let locator = Arc::new(SubstitutingLocator);
+        let fonts = crate::FontConfigInner::with_locator(settings.clone(), 72, locator).unwrap();
+        let (_, handles) = fonts.resolve_font_helper(&settings.font, &settings, 14).unwrap();
+        let stand_in = FontOrigin::FontConfigMatch(listed.to_string());
+        handles.iter().any(|face| face.handle.origin == stand_in)
+    };
+    assert!(!resolve(LISTED));
+    assert!(resolve("sans-serif"));
+    let reported = crate::REPORTED_FONT_DIAGNOSTICS.lock().unwrap();
+    assert_eq!(reported.iter().filter(|message| message.contains(LISTED)).count(), 1);
+    assert!(!reported.iter().any(|message| message.contains("\"sans-serif\"")));
 }
 
 /// fontconfig answers a family it lacks with its own best match tagged with the requested name,

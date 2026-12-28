@@ -2,11 +2,12 @@
 
 use super::*;
 
-/// Renderer initialization settings derived from config.
+/// Renderer initialization settings derived from config. `Fonts` is a family name, or a
+/// [`FontChoice`] that also lists the user's fallbacks and features.
 #[derive(Debug, Clone, Copy)]
-pub struct RendererSettings<'a> {
+pub struct RendererSettings<'a, Fonts = &'a str> {
     /// Font family to use for terminal text.
-    pub font_family: &'a str,
+    pub font_family: Fonts,
     /// Packaged directories searched before platform-native font discovery.
     pub font_dirs: &'a [PathBuf],
     /// Font size in points.

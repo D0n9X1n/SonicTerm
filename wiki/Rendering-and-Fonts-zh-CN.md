@@ -63,21 +63,24 @@ padding 不变。受资源限制而行数较少的网格不吸收整行的未使
 - Windows 使用 DirectWrite/GDI 描述信息并提取原始字体；
 - 其它 Unix 系统使用 Fontconfig，并把候选限制为等宽、双宽或字符单元字体。
 
-配置主字体之后，代码内置回退列表（`sonicterm-font-config` 中的
+配置主字体之后，先按顺序尝试 `[font] fallback` 中列出的字体族，然后代码内置回退列表（`sonicterm-font-config` 中的
 `config::DEFAULT_MONOSPACE_FAMILIES`）先尝试主字体以外的每个平台默认等宽字体（Menlo；
 Cascadia Mono，然后 Consolas；或 `monospace`），再尝试内置的 Symbols Nerd Font Mono 和
-Noto Color Emoji。终端正文以及标签页标题、命令面板页脚和状态行视图共用这条回退链，因为它们都是同一个正文字体栈的视图。
+Noto Color Emoji。`[font] fallback` 中列出的字体族若同时是内置字体，则保持列出的位置。
+终端正文以及标签页标题、命令面板页脚和状态行视图共用这条回退链和 `[font] features` 中的 OpenType 特性，因为它们都是同一个正文字体栈的视图。
 
 ```mermaid
 flowchart LR
-    primary["配置的字体族"] --> defaults["平台默认等宽字体"]
+    primary["配置的字体族"] --> listed["[font] fallback 中的字体族"]
+    listed --> defaults["平台默认等宽字体"]
     defaults --> symbols["内置 Symbols Nerd Font Mono"]
     symbols --> emoji["Noto Color Emoji"]
     emoji --> system["后台系统回退"]
 ```
 
 配置的字体族未安装时，由第一个能加载的平台默认字体提供正文和单元格度量，绝不会由符号字体或
-emoji 字体提供。日志以 error 级别记录缺失的字体族和实际使用的字体，每个进程只记录一次；缺失的是平台默认字体时
+emoji 字体提供；此时它也先于列出的回退字体被尝试。未安装的列出字体会被跳过，每个进程只记录一次；Fontconfig 以该名称
+提供另一字体时，不使用那个字体。日志以 error 级别记录缺失的字体族和实际使用的字体，每个进程只记录一次；缺失的是平台默认字体时
 （例如没有 Cascadia Mono 的 Windows 版本），改为以 info 级别记录一次。配置的字体目录先于原生发现被搜索，
 因此内置的符号字体文件优先于系统中安装的同名字体。已加载字体都不覆盖某码点时，后台解析器查找平台字体并追加到该 `FontStack`。自动解析会把带 OpenType `MATH` 表的字体排在
 文本字体之后，但不会排除它；没有文本字体覆盖时，数学字体仍可提供该码点。在 `[font]`
@@ -295,6 +298,8 @@ HarfBuzz 把样式片段塑形成字形 id、字符簇、推进量和偏移量�
 ```text
 = ! < > - _ : | & *
 ```
+
+此路径逐个查找字符，因此 `[font] features` 中替换单个字符的特性有效，把这些字符连接起来的特性（例如 `dlig` 或 `frac`）无效。
 
 组合标记和变体选择符留在所属字符簇中。宽字符和多单元格连字保持自然推进量与偏移量。
 替代回退字形会保留原字符簇坐标。

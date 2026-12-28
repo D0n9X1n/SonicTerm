@@ -135,8 +135,9 @@ fn bold_style_resolves_separately_from_regular_style() {
 
 #[test]
 fn explicit_config_records_requested_font_size() {
-    let cfg =
-        build_config_with_font_dirs("Rec Mono St.Helens", 17.0, &["Symbols Nerd Font Mono"], &[]);
+    let fallback = ["Symbols Nerd Font Mono".to_string()];
+    let fonts = FontChoice { fallback: &fallback, ..REC_MONO_FAMILY.into() };
+    let cfg = build_config_with_font_dirs(fonts, 17.0, &[]);
     assert_eq!(cfg.font_size, 17.0);
     assert_eq!(cfg.font.font[0].family, "Rec Mono St.Helens");
     assert_eq!(cfg.font.font[1].family, "Symbols Nerd Font Mono");
@@ -147,12 +148,8 @@ fn font_dirs_resolve_all_rec_mono_fixture_styles() {
     // Configured font directories resolve every style directly while native fallback discovery stays on.
     let fonts =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sonicterm-font/test-fonts/rec-mono");
-    let config = build_config_with_font_dirs(
-        REC_MONO_FAMILY,
-        14.0,
-        &fallback_families(REC_MONO_FAMILY),
-        std::slice::from_ref(&fonts),
-    );
+    let config =
+        build_config_with_font_dirs(REC_MONO_FAMILY.into(), 14.0, std::slice::from_ref(&fonts));
     assert_eq!(config.font_locator, config::FontLocatorSelection::default());
     assert_eq!(config.font_dirs, vec![fonts.clone()]);
 
@@ -609,4 +606,82 @@ fn a_missing_configured_family_falls_back_to_the_default_monospace_face() {
     let default_family = primary_family(DEFAULT_FONT_FAMILY);
     assert_ne!(default_family, "Symbols Nerd Font Mono");
     assert_eq!(primary_family("SonicTermNoSuchFamily-5D1C"), default_family);
+}
+
+/// The fixture directories: Rec Mono and the bundled symbols font.
+fn fixture_dirs() -> [PathBuf; 2] {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    [root.join("../sonicterm-font/test-fonts/rec-mono"), root.join("../../assets/fonts")]
+}
+
+/// A stack over the fixtures with the user's `fallback` families and `features`.
+fn stack_with(fallback: &[&str], features: &[&str]) -> FontStack {
+    let own = |names: &[&str]| names.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let (fallback, features) = (own(fallback), own(features));
+    let fonts = FontChoice { family: REC_MONO_FAMILY, fallback: &fallback, features: &features };
+    FontStack::try_new_full_with_weight_and_font_dirs(fonts, 14.0, 72, 1.0, &fixture_dirs())
+        .unwrap()
+}
+
+/// The features reach the shaper, for regular and bold text: turning the contextual alternates off
+/// gives each character of an arrow the glyph it has alone, and none listed changes nothing.
+#[test]
+fn listed_features_reach_every_shaped_run() {
+    let glyphs = |stack: &FontStack, text: &str, bold: bool| -> Vec<u32> {
+        let shaped = stack.shape_text_with_style(text, bold, false).unwrap();
+        shaped.iter().map(|glyph| glyph.glyph_pos).collect()
+    };
+    let default = FontStack::try_new_full_with_weight_and_font_dirs(
+        REC_MONO_FAMILY,
+        14.0,
+        72,
+        1.0,
+        &fixture_dirs(),
+    )
+    .unwrap();
+    let plain = stack_with(&[], &[]);
+    let separate = stack_with(&[], &["-calt", "-liga", "-dlig"]);
+    for bold in [false, true] {
+        let alone: Vec<u32> =
+            ["-", ">"].iter().flat_map(|part| glyphs(&default, part, bold)).collect();
+        assert_ne!(glyphs(&default, "->", bold), alone, "the fixture joins an arrow");
+        assert_eq!(glyphs(&plain, "->", bold), glyphs(&default, "->", bold));
+        assert_eq!(glyphs(&separate, "->", bold), alone);
+    }
+}
+
+/// A listed fallback is tried right after the primary, before the built-in chain, and keeps the
+/// primary's cell. A family that is also built in keeps the listed place.
+#[test]
+fn listed_fallbacks_come_before_the_built_in_ones() {
+    let built_in = stack_with(&[], &[]);
+    let listed = stack_with(&["Not Installed Anywhere", config::BUNDLED_SYMBOLS_FAMILY], &[]);
+    let slot = |stack: &FontStack| stack.font_index_for_test(config::BUNDLED_SYMBOLS_FAMILY);
+    assert_eq!(slot(&listed).unwrap(), 1);
+    if built_in.font_index_for_test(DEFAULT_FONT_FAMILY).is_ok() {
+        assert!(
+            slot(&built_in).unwrap() > 1,
+            "the platform face comes first when nothing is listed"
+        );
+    }
+    assert_eq!(
+        listed.cell_metrics_raster_px().unwrap(),
+        built_in.cell_metrics_raster_px().unwrap()
+    );
+}
+
+/// The renderer asks for plain ASCII one character at a time, without shaping the run; a feature that
+/// replaces a single character still applies there.
+#[test]
+fn a_listed_feature_applies_to_a_single_character_key() {
+    let dirs = [PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../sonicterm-harfbuzz/harfbuzz/src/wasm/sample/c")];
+    let features = ["numr".to_string()];
+    let glyph = |features: &[String]| {
+        let fonts = FontChoice { features, ..FontChoice::from("Roboto") };
+        let stack =
+            FontStack::try_new_full_with_weight_and_font_dirs(fonts, 14.0, 72, 1.0, &dirs).unwrap();
+        stack.resolved_glyph_face(GlyphKey::new('1', false, false)).expect("a digit").glyph_id
+    };
+    assert_ne!(glyph(&features), glyph(&[]));
 }

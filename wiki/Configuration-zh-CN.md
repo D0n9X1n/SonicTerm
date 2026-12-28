@@ -69,13 +69,16 @@ ASCII 字母或数字，以及 `#`、`/`、`~` 都会被拒绝。规范化后为
 | Key | 默认值 | 行为 |
 | --- | --- | --- |
 | `family` | 平台等宽字体 | 主字体族。默认值是平台自带的等宽字体：macOS 为 `"Menlo"`，Windows 为 `"Cascadia Mono"`（未安装时使用 Consolas），Linux 为 fontconfig 的 `"monospace"`。SonicTerm 不内置正文字体。初始配置文件把 `family` 注释掉。配置未指定字体族且平台默认字体缺失时，SonicTerm 为正文实际解析到的替代字体（例如缺少 Cascadia Mono 时使用 Consolas）成为本次会话的字体族，仅保存在内存中；在执行 **保存当前设置** 之前不会写入任何内容。已安装的字体族只在首次打开 **字体：选择字体族…** 时枚举。未安装的字体族会回退到该默认字体，日志在每个进程中只记录一次缺失的字体和实际使用的字体。缺失的字符使用回退链；回退链在系统回退之前先使用内置的 Symbols Nerd Font Mono 显示 Powerline 和 Nerd Font 图标。 |
+| `fallback` | `[]` | 主字体缺少的字符（例如中文、日文或符号）使用的字体族：`["PingFang SC", "Hiragino Sans"]`。按此顺序尝试，先于内置回退字体。未安装的字体族会被跳过，并在 `config` target 上以 error 记录，每个进程一次。单元格尺寸仍来自主字体；主字体缺失时来自平台默认字体。 |
+| `features` | `[]` | 用于所有字体的 OpenType 特性，采用 HarfBuzz 语法：`"ss01"` 启用，`"-calt"` 关闭，`"cv05=2"` 选择变体。`["-calt", "-liga"]` 关闭连字。不是特性的条目会被忽略，每个进程只记录一次。 |
 | `size` | `13` | 字号，单位为 point。 |
 | `line_height` | `1.3` | 行高倍率。 |
 | `weight_scale` | `1.0` | 选定字体后统一调整所有单色字形的粗细，包括粗体、斜体和回退字体。有效范围是 `0.5..=5.0`；其它值会变成 `1.0`。固定字号和 DPI 时，单元格度量、位图尺寸、bearing 与推进量不变。彩色图像内容不变。 |
 | `subpixel_aa` | `"off"` | LCD 覆盖率顺序：`off`、`rgb` 或 `bgr`。生效条件见下文。 |
 
 字体设置会同时用于终端文字和普通应用文字。修改 `family`、`size` 或
-`line_height` 时，每个可见 pane 的 grid 与 PTY 都会重新调整大小。只修改
+`line_height` 时，每个可见 pane 的 grid 与 PTY 都会重新调整大小。重新加载会把 `fallback` 和
+`features` 应用到每个已打开的窗口；字体命令和 **保存当前设置** 会原样保留这两个键。只修改
 `weight_scale` 不会改变 metrics。`subpixel_aa` 仅在 Windows 上满足以下条件时
 生效：配置的 backdrop 是 `opaque`、实际 opacity 为 `1`，并且 Windows 软件
 presenter 正在使用或 GPU 支持 dual-source blending。其它所有组合都会确定性回退

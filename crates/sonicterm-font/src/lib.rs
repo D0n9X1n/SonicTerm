@@ -768,6 +768,13 @@ fn first_report(message: &str) -> bool {
         .insert(message.to_owned())
 }
 
+/// Show the user `message` once in this process, however many windows and sizes meet the problem.
+fn report_once(message: &str) {
+    if first_report(message) {
+        config::show_error(message);
+    }
+}
+
 #[cfg(test)]
 #[path = "lib_tests.rs"]
 mod lib_tests;
