@@ -258,7 +258,7 @@ UTF-8 的校验和文本结尾的查找在同一次扫描中完成。有效文�
   插入模式、软复位、光标可见性，以及 DECSCUSR 光标形状与是否闪烁（`CSI Ps SP q`：1/2 方块、3/4 下划线、
   5/6 竖线，奇数闪烁、偶数常亮；0 或 RIS 恢复配置的光标；绘制活动窗格的请求）；
 - 字符集 G0 与 G1，以及 DEC 特殊图形（制表线）；
-- SGR 样式、索引色、真彩色、下划线样式与颜色，以及按背景色擦除；
+- SGR 样式（包括隐藏文字和上划线）、索引色、真彩色、下划线样式与颜色、反显屏幕，以及按背景色擦除；
 - 主屏幕与备用屏幕、应用光标键、括号粘贴、焦点报告，以及 kitty 键盘标志的
   set/push/pop/query；
 - OSC 0/2 标题、OSC 1 标签页名称、来自 OSC 7、OSC 9;9 与 OSC 1337 `CurrentDir` 的带主机校验的工作目录、
@@ -296,8 +296,11 @@ CNL 停在下边距。在这些边距之外，以及对 CUF 和 CUB，无论计�
 组合字符不移动任何内容。`CSI 4 l` 重置该模式，文本恢复整段写入路径。
 
 软复位（`CSI ! p`，DECSTR）修复崩溃程序留下的状态：重置文本属性、未关闭的超链接、字符集、插入模式、原点模式、滚动区域、
-应用光标键和应用小键盘，打开自动换行，显示光标，并把当前屏幕保存的光标设为左上角。文本、光标位置、制表位、当前显示的屏幕、
+应用光标键、应用小键盘和反显屏幕，打开自动换行，显示光标，并把当前屏幕保存的光标设为左上角。文本、光标位置、制表位、当前显示的屏幕、
 光标样式和其他所有模式保持不变。
+
+反显屏幕（`CSI ? 5 h`，DECSCNM）交换窗格的默认前景色和背景色，直到 `CSI ? 5 l`；Vim 的 `visualbell` 依次发送两者来闪烁屏幕。
+RIS 和软复位会结束它。它与隐藏文字、上划线的绘制方式见[渲染与字体](Rendering-and-Fonts-zh-CN#塑形与回退)。
 
 滚动区域对自动换行的限制与对 LF、IND 和 NEL 的限制相同。在下边距处换行只滚动该区域。在区域下方的
 最后一行换行不滚动任何内容：文本从同一行的第 0 列重新开始，该行不标记为续行。
@@ -583,7 +586,7 @@ herdr 等程序在启动时向终端查询自身信息，并等待每个回复�
 
 | 请求 | 回复 |
 | --- | --- |
-| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`：模式 1、6、7、47、67、1000、1002、1003、1004、1005、1006、1015、1016、1047、1049、2004、2026、2027、2031、5522 和 9001 设置时 `Pm` 为 1，重置时为 2（1000/1002/1003 仅在它是当前选中的跟踪模式时读作已设置，1005/1006/1015/1016 仅在它是当前选中的报告格式时读作已设置）；其他所有模式（包括 25）回复 0（不识别），探测这些模式的程序会立即回退。同时询问多个模式的请求不回复。 |
+| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`：模式 1、5、6、7、47、67、1000、1002、1003、1004、1005、1006、1015、1016、1047、1049、2004、2026、2027、2031、5522 和 9001 设置时 `Pm` 为 1，重置时为 2（1000/1002/1003 仅在它是当前选中的跟踪模式时读作已设置，1005/1006/1015/1016 仅在它是当前选中的报告格式时读作已设置）；其他所有模式（包括 25）回复 0（不识别），探测这些模式的程序会立即回退。同时询问多个模式的请求不回复。 |
 | DECRQM `CSI Ps $ p` | ANSI 模式 4（插入）和 20（换行）回复 `CSI Ps ; Pm $ y`，`Pm` 含义相同；其他所有模式回复 0。 |
 | DSR 996 `CSI ? 996 n` | 深色主题回复 `CSI ? 997 ; 1 n`，浅色主题回复 `; 2 n`，依据主题的 `appearance`。 |
 | DEC 模式 2031 | 程序设置该模式后，每次主题变化只要改变了可读取的颜色（前景、背景、光标、选区背景和前景、光标文字、16 个主题色）或配色方案，就发送同样的 `CSI ? 997 ; Ps n` 报告；方案不变时也会发送，使收到报告后重新读取颜色的程序拿到新调色板。重新加载、主题选择器的预览和最终选择都会触发；报告经窗格的回复通道发送。它比较的是主题默认值，因此即使程序的覆盖色让查询看不到变化的默认值，也会发送报告。SonicTerm 不跟随系统的浅色/深色外观，因此只有主题变化时才会发送报告。 |
@@ -1393,7 +1396,8 @@ mouse ownership 与 OSC 52 实际配置见 [终端复用器](Terminal-Multiplexe
 | 鼠标报告编码 | `crates/sonicterm-app/src/app/mouse_report.rs` |
 | OSC 22 指针形状 | `crates/sonicterm-vt/src/vt_pointer_shape.rs` |
 | VT 解析器与模式 | `crates/sonicterm-vt/src/vt.rs` |
+| 字符集；原点模式与软复位；DECRQSS 与 XTGETTCAP | `crates/sonicterm-vt/src/{vt_charset,vt_cursor_modes,vt_queries}.rs` |
 | 整体处理与逐字节解析路径 | `crates/sonicterm-vt/src/vt_stream.rs` |
 | 带种子的模糊测试 | `crates/sonicterm-vt/src/vt_fuzz_tests.rs`（解析器；`SONICTERM_FUZZ_ITERS` 可提高其 20,000 次迭代）、`crates/sonicterm-io/src/reply_spool_tests.rs`（回复缓冲）、`crates/sonicterm-app/src/app/spawn_pane_vt_fuzz_tests.rs`（经批量发布器的图像片段） |
-| 网格与行存储 | `crates/sonicterm-grid/src/{grid,line,line_tail,line_packed,hyperlink}.rs` |
+| 网格与行存储 | `crates/sonicterm-grid/src/{grid,grid_tabs,line,line_tail,line_packed,hyperlink}.rs` |
 | 选区与复制 | `crates/sonicterm-ui/src/selection.rs`、`crates/sonicterm-app/src/app/misc.rs` |

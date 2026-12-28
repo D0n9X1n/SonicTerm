@@ -48,7 +48,7 @@ rmux 的这些路径受支持，但不是完整的搜索顺序；其它已有 rm
 
 ```tmux
 set -g default-terminal "tmux-256color"
-set -as terminal-features ",xterm-256color:RGB:extkeys:osc7:hyperlinks:usstyle"
+set -as terminal-features ",xterm-256color:RGB:extkeys:osc7:hyperlinks:overline:usstyle"
 set -g set-titles on
 set -g mouse on
 set -s extended-keys on
@@ -63,14 +63,14 @@ set -s copy-command ''
 | `osc7` | 配合 `set-titles on`，复用器发送活动窗格的工作目录，SonicTerm 的新标签页和分屏会从该目录开始。缺少任一项都不会发送目录。 |
 | `RGB` | 24 位颜色。 |
 | `extkeys` | tmux 通过 `modifyOtherKeys` 向 SonicTerm 请求扩展按键，Shift+Enter 等按键才能到达请求它们的程序。rmux 不需要此项也会请求。 |
+| `overline` | 上划线文字（SGR 53）。 |
 | `usstyle` | 波浪线、点线、虚线下划线及下划线颜色，编辑器用它们显示诊断。rmux 不需要此项也会转发。 |
 
 以下能力不要添加：
 
 - `margins` 与 `rectfill`：SonicTerm 未实现 DECSLRM 与 DECFRA，复用器若用它们滚动
   或清除分屏窗格，画面会出错。
-- `overline` 与 `progressbar`：SonicTerm 不绘制上划线，也忽略 OSC 9;4 进度，因此
-  它们没有作用。
+- `progressbar`：SonicTerm 会显示到达它的 OSC 9;4 进度，但复用器如何转发尚未验证。
 - `sync`：SonicTerm 接受同步输出，但仍立即绘制，因此没有变化。
 
 SonicTerm 向其启动的程序提供 `TERM=xterm-256color` 与 `COLORTERM=truecolor`。让复用器

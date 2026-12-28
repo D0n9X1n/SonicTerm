@@ -166,3 +166,38 @@ fn a_black_background_over_a_malformed_translucent_theme_draws_the_clear() {
     let clear = [clear.r as f32, clear.g as f32, clear.b as f32, clear.a as f32];
     assert_eq!(fill, Some(clear));
 }
+
+/// DECSCNM swaps only the default colors: a plain cell, an inverse cell and the pane's fill trade
+/// places, explicit colors stay, and the cursor draws in the swapped foreground so it stays visible.
+#[test]
+fn reverse_video_swaps_the_default_colors() {
+    let theme = Theme::default();
+    let theme_fg = hex_to_chrome_color(theme.colors.foreground.0.as_str());
+    let theme_bg = hex_to_chrome_color(theme.colors.background.0.as_str());
+    let mut overrides = ColorOverrides::default();
+    overrides.set_reversed(true);
+    let colors = PaneColors::new(&theme, Some(&overrides));
+    assert_eq!((colors.foreground(), colors.background()), (theme_bg, theme_fg));
+    assert_eq!(colors.default_foreground(theme_fg), theme_bg);
+    let fill = hex_to_premultiplied_rgba(theme.colors.foreground.0.as_str(), 0.5);
+    assert_eq!(colors.background_fill(0.5), Some(fill));
+    let inverse = Cell::plain('x', Color::Default, Color::Default, CellFlags::INVERSE);
+    assert_eq!(cell_fg(&inverse, colors, theme_bg), theme_fg);
+    assert_eq!(cell_bg_rgba(&inverse, colors), Some(chrome_color_to_linear_rgba(theme_bg)));
+    let explicit = Cell::plain('x', Color::Indexed(1), Color::Indexed(2), CellFlags::empty());
+    assert_eq!(cell_fg(&explicit, colors, theme_bg), indexed(1, &theme).unwrap());
+    assert_eq!(colors.cursor_rgba([0.5; 4]), chrome_color_to_linear_rgba(theme_bg));
+    assert_eq!(colors.cursor_text_rgba([0.5; 4]), chrome_color_to_linear_rgba(theme_fg));
+
+    // The program's own default colors swap the same way, and its cursor color stays.
+    let mut program = program_colors();
+    program.set_reversed(true);
+    let colors = PaneColors::new(&theme, Some(&program));
+    let (program_fg, program_bg) = (ChromeColor::rgb(1, 2, 3), ChromeColor::rgb(40, 50, 60));
+    assert_eq!((colors.foreground(), colors.background()), (program_bg, program_fg));
+    assert_eq!(colors.background_fill(1.0), Some(hex_to_premultiplied_rgba("#010203", 1.0)));
+    assert_eq!(
+        colors.cursor_rgba([0.5; 4]),
+        chrome_color_to_linear_rgba(ChromeColor::rgb(7, 8, 9))
+    );
+}

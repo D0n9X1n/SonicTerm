@@ -43,6 +43,8 @@ pub struct ColorOverrides {
     selection_background: Option<Rgb>,
     selection_foreground: Option<Rgb>,
     cursor_text: Option<Rgb>,
+    /// DECSCNM: the default foreground and background are drawn swapped.
+    reversed: bool,
     /// Palette entries; an entry is meaningful only while its bit in `palette_mask` is set.
     palette: [Rgb; 256],
     /// One bit per palette index: set while that index holds a program override.
@@ -60,6 +62,7 @@ impl Default for ColorOverrides {
             selection_background: None,
             selection_foreground: None,
             cursor_text: None,
+            reversed: false,
             palette: [(0, 0, 0); 256],
             palette_mask: [0; 4],
             generation: 0,
@@ -68,7 +71,7 @@ impl Default for ColorOverrides {
 }
 
 impl ColorOverrides {
-    /// Whether the program has no override at all, so the pane draws with the theme only.
+    /// Whether the program changed nothing, so the pane draws with the theme only.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.foreground.is_none()
@@ -77,6 +80,7 @@ impl ColorOverrides {
             && self.selection_background.is_none()
             && self.selection_foreground.is_none()
             && self.cursor_text.is_none()
+            && !self.reversed
             && self.palette_mask == [0; 4]
     }
 
@@ -99,6 +103,18 @@ impl ColorOverrides {
             DynamicColor::SelectionForeground => self.selection_foreground,
             DynamicColor::CursorText => self.cursor_text,
         }
+    }
+
+    /// Whether the pane's default foreground and background are drawn swapped (DECSCNM).
+    #[must_use]
+    pub fn reversed(&self) -> bool {
+        self.reversed
+    }
+
+    /// Swap the drawn default colors, or stop swapping them; whether that changed. The generation
+    /// does not move.
+    pub fn set_reversed(&mut self, reversed: bool) -> bool {
+        std::mem::replace(&mut self.reversed, reversed) != reversed
     }
 
     /// The program's override of palette entry `index`, if it set one.

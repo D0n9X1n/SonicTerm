@@ -95,7 +95,18 @@ pub fn pane_payload_quota(rows: u16, cols: u16) -> usize {
     pane_entry_quota(rows).saturating_mul(row_payload_limit(cols))
 }
 
-/// Cell-decoration run for an underlined or struck-through span.
+/// Which line a decoration run draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationLine {
+    /// An SGR 4 underline, in the run's style.
+    Underline,
+    /// An SGR 9 strikethrough, one bar through the cell's middle.
+    Strikethrough,
+    /// An SGR 53 overline, one bar along the cell's top.
+    Overline,
+}
+
+/// Cell-decoration run for an underlined, struck-through or overlined span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnderlineRun {
     /// Inclusive start column.
@@ -107,9 +118,8 @@ pub struct UnderlineRun {
     /// Effective underline colour. This is either the explicit SGR 58 colour
     /// or the cell foreground for default underline colour.
     pub color: Color,
-    /// Whether the run is an SGR 9 strikethrough, drawn through the cell's middle in `color`,
-    /// rather than an underline; `style` is unused for it.
-    pub strikethrough: bool,
+    /// Which line the run draws in `color`; `style` applies only to an underline.
+    pub line: DecorationLine,
 }
 
 /// How a [`RowGlyph`] is projected onto the surface.

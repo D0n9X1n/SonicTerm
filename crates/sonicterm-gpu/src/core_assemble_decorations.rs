@@ -26,7 +26,7 @@ impl GpuRenderer {
             ..
         } = scratch;
         let pane_rects = pane_rects.as_slice();
-        // Underline and strikethrough quads — drawn last so they appear on top of the text.
+        // Underline, strikethrough and overline quads — drawn last so they appear on top of the text.
         // SGR 4:n style and SGR 58 colour are stored per-cell and coalesced
         // above, matching WezTerm/xterm underline semantics instead of the
         // old single-colour single-line approximation.
@@ -106,21 +106,18 @@ impl GpuRenderer {
                 colors.default_foreground(self.fg_default),
             ));
             let quads_before = quads.len();
-            if run.strikethrough {
-                // An SGR 9 strikethrough run draws one bar through the cells' middle.
-                push_strikethrough_quad(
+            if run.line != sonicterm_text::row_glyph_cache::DecorationLine::Underline {
+                // A strikethrough or an overline draws one bar across the cells.
+                push_bar_quad(
                     &mut *quads,
-                    x,
-                    y,
-                    w,
-                    self.cell_h,
+                    run.line,
+                    [x, y, w, self.cell_h],
                     underline_thickness,
-                    sw,
-                    sh,
+                    (sw, sh),
                     underline_color,
                 );
             } else {
-                // When: `run.strikethrough` is false, the run is an underline in its SGR 4 style.
+                // When: `run.line` is Underline, the run draws in its SGR 4 style.
                 push_underline_quads(
                     &mut *quads,
                     run.style,

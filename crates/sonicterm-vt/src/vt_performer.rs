@@ -214,8 +214,10 @@ impl Performer {
         #[cfg(test)]
         ERASE_FILL_BUILDS.set(ERASE_FILL_BUILDS.get() + 1);
         let mut flags = self.flags;
-        // Erased blanks retain colors, not underline ink; explicitly printed spaces keep their SGR rendition.
-        flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE);
+        // Erased blanks retain colors, not line ink; explicitly printed spaces keep their SGR rendition.
+        flags.remove(
+            CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::UNDERLINE | CellFlags::OVERLINE,
+        );
         let mut cell = Cell::plain(' ', self.fg, self.bg, flags);
         cell.set_hyperlink(self.current_hyperlink);
         cell
@@ -531,6 +533,7 @@ impl Performer {
         self.focus_reporting = false;
         self.color_scheme_updates = false;
         self.grapheme_clusters = false;
+        self.set_reverse_video(false);
         // RIS resets the palette a program set, but not its foreground, background or cursor.
         if self.clear_palette_overrides() {
             // A removed palette entry drew another color, so the pane repaints once.
@@ -637,6 +640,8 @@ impl Performer {
                 39 => self.fg = Color::Default,
                 40..=47 => self.bg = Color::Indexed((parameter - 40) as u8),
                 49 => self.bg = Color::Default,
+                53 => self.flags |= CellFlags::OVERLINE,
+                55 => self.flags.remove(CellFlags::OVERLINE),
                 90..=97 => self.fg = Color::Indexed((parameter - 90 + 8) as u8),
                 100..=107 => self.bg = Color::Indexed((parameter - 100 + 8) as u8),
                 38 => {

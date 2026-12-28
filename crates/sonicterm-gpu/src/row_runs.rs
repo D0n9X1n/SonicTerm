@@ -40,12 +40,13 @@ impl<'row> std::ops::Deref for VisibleCells<'row> {
 }
 
 /// The row's visible cells with their original column indices: every cell except a wide
-/// character's continuation, which belongs to the cell before it, and a kitty placeholder cell,
-/// whose picture the image phase draws. A placeholder is an unassigned private-use codepoint, so
-/// shaping it would only search every fallback font and draw tofu over the image.
+/// character's continuation, which belongs to the cell before it, a concealed cell, which shows
+/// only its background, and a kitty placeholder cell, whose picture the image phase draws. A
+/// placeholder is an unassigned private-use codepoint, so shaping it would only search every fallback
+/// font and draw tofu over the image.
 pub(crate) fn visible_cells(row: &Row) -> VisibleCells<'_> {
     let eligible = |cell: &Cell| {
-        !cell.flags.contains(CellFlags::WIDE_CONT)
+        !cell.flags.intersects(CellFlags::WIDE_CONT | CellFlags::HIDDEN)
             && !sonicterm_render_model::kitty_placeholder::is_placeholder(cell)
     };
     let mut visible = row.iter().enumerate().filter(|(_, cell)| eligible(cell));
@@ -75,8 +76,8 @@ pub(crate) fn visible_cells(row: &Row) -> VisibleCells<'_> {
 
 /// Cut `cells` into style runs, in order. Each run extends while bold and italic hold and ends at
 /// the first cell of another style; foreground, background and other attributes do not split it.
-/// A column gap also ends a run: the cells between were left out (a kitty placeholder), and text on
-/// either side of them must not shape together into a ligature across the image.
+/// A column gap also ends a run: the cells between were left out (concealed, or a kitty placeholder),
+/// and text on either side of them must not shape together into a ligature across them.
 /// Every cell lands in exactly one run, and no run is empty.
 pub(crate) fn row_shape_runs<'row, 'cells>(
     cells: &'cells [(u16, &'row Cell)],

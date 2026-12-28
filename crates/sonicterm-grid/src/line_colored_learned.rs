@@ -27,8 +27,8 @@ const WINDOW: u32 = 1024;
 /// Counters of those appearances. A window has no more runs than counters, so styles that share one hardly
 /// ever reach [`SIGHTINGS`] together.
 const COUNTERS: usize = WINDOW as usize;
-/// The flags a style can have here: all that a cell knows.
-const FLAGS: CellFlags = CellFlags::all();
+/// The flags a style can have here: all but the overline, for which its number has no bit left.
+const FLAGS: CellFlags = CellFlags::all().difference(CellFlags::OVERLINE);
 
 /// The style each block belongs to, or zero.
 static OWNERS: [AtomicU64; BLOCKS] = [const { AtomicU64::new(0) }; BLOCKS];
@@ -169,7 +169,8 @@ fn cells_of(style: u64) -> Block {
         _ => Color::Rgb((bits >> 16) as u8, (bits >> 8) as u8, bits as u8),
     };
     let (fg, bg) = (color(style), color(style >> 26));
-    let flags = CellFlags::from_bits_truncate((style >> 52) as u16);
+    // The bit above the flags marks a used number, and must not read as a flag.
+    let flags = CellFlags::from_bits_truncate((style >> 52) as u16) & FLAGS;
     Box::new(std::array::from_fn(|index| {
         let character = char::from((FIRST_CHARACTER as usize + index) as u8);
         Cell::plain(character, fg, bg, flags)

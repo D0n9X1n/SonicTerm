@@ -509,9 +509,13 @@ fn unwinding_while_row_keys_are_in_use_keeps_the_key_buffer() {
 
 /// The decoration text of a strikethrough run from `start` to `end` in drawn color `color`.
 fn strike_text(start: u16, end: u16, color: ChromeColor) -> String {
+    bar_text("Strikethrough", start, end, color)
+}
+
+fn bar_text(line: &str, start: u16, end: u16, color: ChromeColor) -> String {
     format!(
         "start_col: {start}, end_col: {end}, style: Single, color: Rgb({}, {}, {}), \
-         strikethrough: true",
+         line: {line}",
         color.r, color.g, color.b
     )
 }
@@ -570,6 +574,74 @@ fn an_inverse_struck_cell_strikes_in_its_drawn_foreground() {
     rig.begin(&grid);
     let row = rig.emit(&grid, 0, 0);
     assert!(row.decorations.contains(&strike_text(0, 0, drawn)), "{}", row.decorations);
+}
+
+/// SGR 53 cells record an overline run of their own beside a strikethrough and an underline, in the
+/// foreground their glyphs draw with.
+#[test]
+fn overlined_cells_record_an_overline_run() {
+    let mut grid = Grid::new(5, 1);
+    for flags in [
+        CellFlags::OVERLINE,
+        CellFlags::OVERLINE | CellFlags::STRIKETHROUGH,
+        CellFlags::OVERLINE | CellFlags::UNDERLINE,
+        CellFlags::empty(),
+    ] {
+        grid.put_char('a', Color::Indexed(1), Color::Default, flags);
+    }
+    grid.put_char('b', Color::Default, Color::Indexed(1), CellFlags::OVERLINE | CellFlags::INVERSE);
+    let mut rig = GlyphRig::new(false);
+    let red = hex_to_chrome_color(rig.theme.colors.ansi.red.0.as_str());
+    rig.begin(&grid);
+    let row = rig.emit(&grid, 0, 0);
+    for expected in
+        [bar_text("Overline", 0, 2, red), strike_text(1, 1, red), bar_text("Overline", 4, 4, red)]
+    {
+        assert!(row.decorations.contains(&expected), "{expected} in {}", row.decorations);
+    }
+}
+
+/// SGR 8 text draws no glyph and no line, for either presenter and whether the row is shaped or
+/// replayed from the cache, while the text around it draws; showing the cells again draws them.
+#[test]
+fn concealed_cells_draw_nothing_but_their_background() {
+    let concealed = CellFlags::HIDDEN
+        | CellFlags::UNDERLINE
+        | CellFlags::STRIKETHROUGH
+        | CellFlags::OVERLINE
+        | CellFlags::BOLD;
+    for software in [false, true] {
+        let mut rig = GlyphRig::new(software);
+        let mut hidden = Grid::new(9, 1);
+        let mut blank = Grid::new(9, 1);
+        let mut shown = Grid::new(9, 1);
+        // A letter, an accent, a wide character and a box line each take another glyph path.
+        for character in ['a', 's', '\u{301}', '\u{4e2d}', '\u{2500}', 'z'] {
+            let flags =
+                if character == 'a' || character == 'z' { CellFlags::empty() } else { concealed };
+            let columns = u16::from(character != '\u{301}') + u16::from(character == '\u{4e2d}');
+            hidden.put_char(character, Color::Indexed(1), Color::Default, flags);
+            shown.put_char(character, Color::Indexed(1), Color::Default, flags - CellFlags::HIDDEN);
+            for _ in 0..columns {
+                let (ink, flags) =
+                    if flags.is_empty() { (character, flags) } else { (' ', CellFlags::empty()) };
+                blank.put_char(ink, Color::Indexed(1), Color::Default, flags);
+            }
+        }
+        let mut draw = |grid: &Grid| {
+            rig.begin(grid);
+            rig.emit(grid, 0, 0)
+        };
+        let (first, again, expected, visible) =
+            (draw(&hidden), draw(&hidden), draw(&blank), draw(&shown));
+        for row in [&first, &again] {
+            assert_eq!(row.glyph_bytes(), expected.glyph_bytes(), "software {software}");
+            assert_eq!(row.decorations, expected.decorations, "software {software}");
+        }
+        assert!(visible.glyphs.len() > first.glyphs.len(), "software {software}");
+        let red = hex_to_chrome_color(rig.theme.colors.ansi.red.0.as_str());
+        assert!(visible.decorations.contains(&strike_text(1, 4, red)), "{}", visible.decorations);
+    }
 }
 
 /// Descending ids distinguish input order from key order. Each pane fits exactly across

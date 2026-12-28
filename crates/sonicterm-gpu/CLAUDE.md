@@ -13,7 +13,7 @@ GDI presentation.
 - `core_source.rs` - test-only complete renderer source corpus for structural contracts;
   extracted phases remain in the device-gate reachability graph. Every `core_*` part `core.rs`
   declares belongs in it; a contract test fails on a missing one.
-- `core_pane_colors.rs` - a pane's colors: the theme under the program's OSC overrides, one resolver
+- `core_pane_colors.rs` - a pane's colors: the theme under the program's OSC overrides and DECSCNM swap, one resolver
   for cells, fills, decorations, cursor and selection, and the frame key's color digest.
 - `atlas_lifecycle.rs` - private atlas reset, promotion/demotion, gated upload rebuild and retry settlement.
 - `device_errors.rs` - per-device wgpu error and loss state, the GPU-work gate,
@@ -61,6 +61,8 @@ cargo build -p sonicterm-gpu
   keeps its `Result<()>` by mapping the outcome.
 - Preserve per-cell foreground/background, inverse, underline, and 256-color
   semantics when moving data through the renderer.
+- A concealed (`HIDDEN`) cell shows only its background: `visible_cells`, `underline_key` and `bar_key`
+  leave it out, and every presenter and the row cache draw from their results.
 - Row glyph cache reads and writes use the atlas content identity; eviction
   counts remain diagnostic and must not become UV-bearing cache keys. Settling an
   atlas retry keeps the rows it admitted and drops only the preedit cache.

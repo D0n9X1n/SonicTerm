@@ -409,6 +409,7 @@ impl Performer {
             let code = slice.first().copied().unwrap_or(0);
             match code {
                 1 => self.app_cursor_keys = set,
+                5 => self.set_reverse_video(set),
                 6 => self.set_origin_mode(set),
                 7 => self.grid.set_autowrap(set),
                 67 => self.backarrow_key = set,

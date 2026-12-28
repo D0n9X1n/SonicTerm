@@ -1,6 +1,7 @@
 //! Decorations responsibilities of the renderer, preserving its single owner.
 
 use super::*;
+use sonicterm_text::row_glyph_cache::DecorationLine;
 
 /// Emit a pane's scrollbar (track + thumb) into `quads_overlay` using the
 /// shared geometry model. No-op when the pane has nothing to scroll, the
@@ -156,22 +157,24 @@ pub(super) fn fold_u64_to_u32(value: u64) -> u32 {
     ((value >> 32) as u32) ^ (value as u32)
 }
 
+/// The style and color of `cell`'s underline; `None` without one, and for a concealed cell.
 pub(super) fn underline_key(cell: &Cell) -> Option<(UnderlineStyle, Color)> {
-    cell.flags
-        .contains(CellFlags::UNDERLINE)
+    (cell.flags & (CellFlags::UNDERLINE | CellFlags::HIDDEN) == CellFlags::UNDERLINE)
         .then(|| (cell.underline_style(), cell.underline_color().unwrap_or(cell.fg)))
 }
 
-/// The decoration color of an SGR 9 `cell`: the foreground its glyph draws with under `colors`
-/// (inverse and dim applied, `default` for a default foreground), so the bar is never lost in the
-/// cell's own fill; SGR 58 colors only underlines. `None` for a cell that is not struck through.
-pub(super) fn strikethrough_key<'frame>(
+/// The color of the bar that `flag`, a strikethrough or an overline, draws on `cell`: the foreground
+/// its glyph draws with under `colors` (inverse and dim applied, `default` for a default
+/// foreground), so the bar is never lost in the cell's own fill; SGR 58 colors only underlines.
+/// `None` for a cell without the flag, and for a concealed one.
+pub(super) fn bar_key<'frame>(
     cell: &Cell,
+    flag: CellFlags,
     colors: impl Into<PaneColors<'frame>>,
     default: ChromeColor,
 ) -> Option<Color> {
-    if !cell.flags.contains(CellFlags::STRIKETHROUGH) {
-        // When: the cell is not struck through, it needs no drawn color, so no other cell pays for
+    if !cell.flags.contains(flag) || cell.flags.contains(CellFlags::HIDDEN) {
+        // When: `flag` draws nothing here, the cell needs no drawn color, so no other cell pays for
         // the resolution.
         return None;
     }
@@ -179,26 +182,26 @@ pub(super) fn strikethrough_key<'frame>(
     Some(Color::Rgb(drawn.r, drawn.g, drawn.b))
 }
 
-/// Push one strikethrough bar `thickness` tall across `width` pixels from `left`, centred on the
-/// middle of the cell row whose top is `top` and height `cell_h`, in `color`; nothing for an empty
-/// span.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_strikethrough_quad(
+/// Push one bar `thickness` tall across the cells at `[left, top, width, height]` in `color`: along
+/// their top for an overline, else through their middle; nothing for an empty span.
+pub(super) fn push_bar_quad(
     out: &mut Vec<QuadInstance>,
-    left: f32,
-    top: f32,
-    width: f32,
-    cell_h: f32,
+    line: DecorationLine,
+    [left, top, width, cell_h]: [f32; 4],
     thickness: f32,
-    surface_w: f32,
-    surface_h: f32,
+    (surface_w, surface_h): (f32, f32),
     color: [f32; 4],
 ) {
     if width <= 0.0 {
         // When: `width` is not positive, the span covers no pixels.
         return;
     }
-    let bar_top = top + (cell_h - thickness) * 0.5;
+    let bar_top = if line == DecorationLine::Overline {
+        top
+    } else {
+        // When: `line` is no overline, the bar crosses the middle of the cell.
+        top + (cell_h - thickness) * 0.5
+    };
     out.push(QuadInstance::sharp(
         px_to_ndc(left, bar_top, width, thickness, surface_w, surface_h),
         color,

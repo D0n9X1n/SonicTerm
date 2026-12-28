@@ -77,6 +77,7 @@ impl Performer {
         self.app_keypad = false;
         self.grid.set_insert_mode(false);
         self.grid.set_autowrap(true);
+        self.set_reverse_video(false);
         self.show_cursor();
         self.save_home_cursor();
     }

@@ -14,6 +14,7 @@ tracking, wide-character handling, and hyperlink references.
 - `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
 - `grid_graphemes.rs` - joining a character to the cell before it, and grapheme clusters (mode 2027).
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
+- `grid_tabs.rs` - tab stops, shared by both screens and kept across a resize.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.
 
@@ -61,7 +62,7 @@ cargo test -p sonicterm-grid
   other forms. On unpinned scroll eject, `compact_for_history` first stores a row of colored ASCII text
   as `Colored`: every cell needs a code, in the fixed table (a palette foreground, or bold in the default or
   one of 16 ANSI colors, on the default background) or in a learned style's block, and at least one is styled,
-  so plain text always stays `Packed`. Learned blocks are shared by the process, bounded and never freed; unit
+  so plain text always stays `Packed`. A style's number has no bit left for the overline, so an overlined style gets no block. Learned blocks are shared by the process, bounded and never freed; unit
   tests must call `learned::allow_learning` to use them, so other tests keep the form of their rows. Nothing is reserved for a row that does not qualify. Else it packs a row
   that starts and ends in the default rendition and has at most 64 other cells,
   if that is smaller than its cells. Else it can replace an

@@ -138,7 +138,8 @@ fn inverse_swaps_foreground_and_background_for_rendering() {
 fn a_strikethrough_is_one_bar_through_the_middle_of_the_cell() {
     let mut quads = Vec::new();
     let color = [0.5, 0.25, 0.0, 1.0];
-    push_strikethrough_quad(&mut quads, 10.0, 20.0, 30.0, 20.0, 2.0, 100.0, 100.0, color);
+    let (line, surface) = (DecorationLine::Strikethrough, (100.0, 100.0));
+    push_bar_quad(&mut quads, line, [10.0, 20.0, 30.0, 20.0], 2.0, surface, color);
     assert_eq!(quads.len(), 1);
     assert_eq!(quads[0].color, color);
     // The rect round-trips through NDC, so each edge is compared within a thousandth of a pixel.
@@ -146,7 +147,7 @@ fn a_strikethrough_is_one_bar_through_the_middle_of_the_cell() {
     for (seen, wanted) in [(left, 10.0), (top, 29.0), (width, 30.0), (height, 2.0)] {
         assert!((seen - wanted).abs() < 1e-3, "{:?}", (left, top, width, height));
     }
-    push_strikethrough_quad(&mut quads, 10.0, 20.0, 0.0, 20.0, 2.0, 100.0, 100.0, color);
+    push_bar_quad(&mut quads, line, [10.0, 20.0, 0.0, 20.0], 2.0, surface, color);
     assert_eq!(quads.len(), 1, "an empty span draws nothing");
 }
 
@@ -250,5 +251,26 @@ fn splitter_storage_distinguishes_contact_from_overlap_and_clamps_thickness() {
     ] {
         let panes = [base, (2, other)];
         assert!(splitter_rects_from_panes(&panes, 1.0).into_iter().next().is_none(), "{other:?}");
+    }
+}
+
+/// An overline is one bar along the top edge of the cells, where it cannot touch the strikethrough
+/// or the underline of the same cells.
+#[test]
+fn an_overline_is_one_bar_along_the_top_of_the_cell() {
+    let mut quads = Vec::new();
+    let color = [0.5, 0.25, 0.0, 1.0];
+    push_bar_quad(
+        &mut quads,
+        DecorationLine::Overline,
+        [10.0, 20.0, 30.0, 20.0],
+        2.0,
+        (100.0, 100.0),
+        color,
+    );
+    assert_eq!((quads.len(), quads[0].color), (1, color));
+    let (left, top, width, height) = crate::cursor::ndc_rect_px(quads[0].rect, 100.0, 100.0);
+    for (seen, wanted) in [(left, 10.0), (top, 20.0), (width, 30.0), (height, 2.0)] {
+        assert!((seen - wanted).abs() < 1e-3, "{:?}", (left, top, width, height));
     }
 }

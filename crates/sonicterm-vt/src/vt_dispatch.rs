@@ -621,6 +621,10 @@ mod vt_queries;
 pub(super) use vt_queries::StatusQuery;
 
 #[cfg(test)]
+#[path = "vt_dispatch_attributes_tests.rs"]
+mod vt_dispatch_attributes_tests;
+
+#[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]
 mod vt_dispatch_tests;
 

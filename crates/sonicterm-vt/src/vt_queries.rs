@@ -197,6 +197,7 @@ impl Performer {
             (CellFlags::INVERSE, 7),
             (CellFlags::HIDDEN, 8),
             (CellFlags::STRIKETHROUGH, 9),
+            (CellFlags::OVERLINE, 53),
         ] {
             if self.flags.contains(flag) {
                 // When: flags contains this rendition bit, include its SGR code after the reset prefix.

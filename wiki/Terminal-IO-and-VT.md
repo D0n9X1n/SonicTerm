@@ -352,8 +352,8 @@ Current protocol support includes:
   steadiness (`CSI Ps SP q`: 1/2 block, 3/4 underline, 5/6 bar, odd blinking and even steady;
   0 or RIS restore the configured cursor; the active pane's request is drawn);
 - the character sets G0 and G1 with DEC special graphics (line drawing);
-- SGR styles, indexed and true color, underline style and color, and
-  background-color erase semantics;
+- SGR styles, concealed text and overline included, indexed and true color, underline style and
+  color, reverse video, and background-color erase semantics;
 - primary and alternate screens, application cursor keys, bracketed paste,
   focus reporting, and kitty keyboard flag set/push/pop/query;
 - OSC 0/2 titles, the OSC 1 tab name, the host-aware working directory from OSC 7, OSC 9;9 and OSC
@@ -402,9 +402,13 @@ moves nothing. `CSI 4 l` resets it, and text returns to the whole-run path.
 
 The soft reset (`CSI ! p`, DECSTR) repairs what a crashed program leaves behind: it resets the
 text attributes, an open hyperlink, the character sets, insert mode, origin mode, the scroll region,
-application cursor keys and keypad, turns autowrap on, shows the cursor, and makes the saved cursor
+application cursor keys and keypad and reverse video, turns autowrap on, shows the cursor, and makes the saved cursor
 of the screen shown the home position. The text, the cursor's place, tab stops, the screen shown, the
 cursor style and every other mode stay.
+
+Reverse video (`CSI ? 5 h`, DECSCNM) swaps the pane's default foreground and background until
+`CSI ? 5 l`; Vim's `visualbell` sends both to flash the screen. RIS and the soft reset end it.
+[Rendering and Fonts](Rendering-and-Fonts#shaping-and-fallback) describes how it, concealed text and overlines are drawn.
 
 A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
 scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
@@ -787,7 +791,7 @@ SonicTerm answers:
 
 | Request | Reply |
 | --- | --- |
-| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 5, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
 | DECRQM `CSI Ps $ p` | `CSI Ps ; Pm $ y` for the ANSI modes 4 (insert) and 20 (newline), with the same `Pm`; 0 for every other mode. |
 | DSR 996 `CSI ? 996 n` | `CSI ? 997 ; 1 n` for a dark theme, `; 2 n` for a light one, from the theme's `appearance`. |
 | DEC mode 2031 | While a program has set it, every theme change that alters a readable color (foreground, background, cursor, selection background and foreground, cursor text, the 16 theme colors) or the scheme sends the same `CSI ? 997 ; Ps n` report, also when the scheme stays the same, so a program that re-reads colors on the report picks up the new palette. A reload, the theme picker's preview and its choice all count; the report goes through the pane's reply path. It fingerprints the theme defaults, so it fires even when a program's override hides the changed default from a query. SonicTerm does not follow the system's light or dark appearance, so the report fires only when the theme changes. |
@@ -1879,7 +1883,8 @@ fixed screen positions that changed.
 | Mouse report encodings | `crates/sonicterm-app/src/app/mouse_report.rs` |
 | OSC 22 pointer shapes | `crates/sonicterm-vt/src/vt_pointer_shape.rs` |
 | VT parser and modes | `crates/sonicterm-vt/src/vt.rs` |
+| Character sets; origin mode and soft reset; DECRQSS and XTGETTCAP | `crates/sonicterm-vt/src/{vt_charset,vt_cursor_modes,vt_queries}.rs` |
 | Whole-unit and per-byte parsing paths | `crates/sonicterm-vt/src/vt_stream.rs` |
 | Seeded fuzz tests | `crates/sonicterm-vt/src/vt_fuzz_tests.rs` (parser; `SONICTERM_FUZZ_ITERS` raises its 20,000 iterations), `crates/sonicterm-io/src/reply_spool_tests.rs` (reply spool), `crates/sonicterm-app/src/app/spawn_pane_vt_fuzz_tests.rs` (image fragments through the batch publisher) |
-| Grid and line storage | `crates/sonicterm-grid/src/{grid,line,line_tail,line_packed,hyperlink}.rs` |
+| Grid and line storage | `crates/sonicterm-grid/src/{grid,grid_tabs,line,line_tail,line_packed,hyperlink}.rs` |
 | Selection and copy | `crates/sonicterm-ui/src/selection.rs`, `crates/sonicterm-app/src/app/misc.rs` |

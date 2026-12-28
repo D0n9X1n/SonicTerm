@@ -777,17 +777,17 @@ pub use device_policy::DeviceMemoryPolicy;
 
 #[path = "core_decorations.rs"]
 mod decorations;
+use decorations::bar_key;
 pub use decorations::clip_rect_to_pane;
 pub use decorations::command_status_hash;
 use decorations::emit_broadcast_borders;
 pub use decorations::emit_pane_scrollbar;
 use decorations::fold_u64_to_u32;
-use decorations::push_strikethrough_quad;
+use decorations::push_bar_quad;
 use decorations::push_underline_quads;
 pub use decorations::selection_quad_rects;
 pub(crate) use decorations::selection_rect_iter;
 use decorations::splitter_rects_from_panes;
-use decorations::strikethrough_key;
 use decorations::underline_key;
 
 #[path = "core_atlas_policy.rs"]

@@ -7,6 +7,8 @@ grid through the terminal model.
 
 ## Key files
 - `vt.rs` - parser, control sequence handling, terminal state mutation.
+- `vt_charset.rs`, `vt_cursor_modes.rs`, `vt_queries.rs` - G0/G1 and line drawing; origin mode, tab-stop
+  clearing and DECSTR; DECRQSS and the fixed XTGETTCAP table.
 - `vt/staging.rs` - media-capture staging pools (`CaptureStagingPool`) and
   per-capture reservations.
 - `vt_media.rs` - media events and `ImageErase`: the cells an ED, RIS or kitty delete-all cleared,
@@ -34,6 +36,8 @@ cargo test -p sonicterm-vt
   leaves (cells, REP's character, pending wrap, tap, change counters, `fast_path_ready`). It must not
   run while `vte` holds a partial character, and it must look ahead a bounded distance, so parsing
   stays linear. `vt_stream_chunks_tests.rs` compares both; add new sequences to its lists.
+- An active graphics set and insert mode print one character at a time through `print_graphic`. Both bulk
+  writers must test for them, and must stay in use while neither is active.
 - Do not flatten styled rows in ways that lose per-cell foreground,
   background, inverse, underline, or hyperlink data.
 - Parser changes affect rendering and input semantics; add targeted tests

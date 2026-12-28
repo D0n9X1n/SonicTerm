@@ -79,6 +79,8 @@ bitflags::bitflags! {
         /// Printed while the shell's OSC 133 state was input; read only by prompt click-to-move,
         /// never by rendering, so [`Cell`]'s hash ignores it.
         const PROMPT_INPUT  = 1 << 10;
+        /// A line along the top of the cell.
+        const OVERLINE      = 1 << 11;
     }
 }
 
