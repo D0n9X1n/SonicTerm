@@ -86,6 +86,26 @@ class AllowedTests(unittest.TestCase):
         remaining, unused = history_references.apply_allowed([finding, other], allowed)
         self.assertEqual((remaining, unused), ([other], []))
 
+    def test_a_performance_table_may_name_its_run_and_nothing_else(self):
+        # The line under a heading may link the run a table is from; a citation beside it is still one.
+        link = "https://github.com/D0n9X1n/SonicTerm/actions/runs/52350470296"
+        lines = {
+            "wiki/Performance-History.md": f"From [this pipeline run]({link}), jobs `Upstream windows 0` to `2`.",
+            "wiki/Performance-History-zh-CN.md": f"来自[这次流水线运行]({link})的任务 `Mac 0` 和 `Mac 1`。",
+        }
+        for path, line in lines.items():
+            allowed = tuple(entry for entry in history_references.ALLOWED if entry.path == path)
+            cases = {line: True, f"{line} See #1234.": False, f"See job 121555774360. {line}": False,
+                     line.replace("D0n9X1n", "someone"): False, line.replace("`Mac 0`", "`job 121555774360`"): path.endswith("History.md"),
+                     line.replace("`2`", "`121555774360`"): path.endswith("CN.md"), f"Slower since {link}": False}
+            for text, accepted in cases.items():
+                with self.subTest(text=text):
+                    finding = history_references.Finding(path, 1, text)
+                    remaining, _ = history_references.apply_allowed([finding], allowed)
+                    self.assertEqual(not remaining, accepted)
+            elsewhere = history_references.Finding("wiki/Memory.md", 1, line)
+            self.assertEqual(history_references.apply_allowed([elsewhere], allowed)[0], [elsewhere])
+
     def test_an_exception_that_matches_nothing_is_reported(self):
         # An exception must not outlive its data.
         allowed = (history_references.Allowed("gone.rs", r".", "removed data"),)

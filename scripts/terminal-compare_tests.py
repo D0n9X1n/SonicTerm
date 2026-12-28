@@ -461,6 +461,16 @@ class ReportTests(unittest.TestCase):
                       "images, each sent 3 times in a row.", table)
         self.assertIn("kitty, block 1: the grid is 80x24", table)
 
+    def test_speed_is_the_median_write_and_the_processor_time_covers_every_write(self):
+        """The first write of a case is often the slowest, and `cpu_s` spans all of them."""
+        entry = record()
+        plain = entry["cases"]["plain"]
+        plain["writes_ns"] = [900_000_000, 100_000_000, 200_000_000]
+        figures = compare.table().figures(entry)
+        self.assertAlmostEqual(figures["Output speed, plain (MiB/s)"][0], plain["bytes"] / 1048576 / 0.2)
+        sent_mib = sum(case["bytes"] for case in entry["cases"].values()) * 3 / 1048576
+        self.assertAlmostEqual(figures["CPU per MiB of output (ms)"][0], 10 * len(entry["cases"]) / sent_mib)
+
     def plain_row(self, table):
         return next(line for line in table.splitlines() if line.startswith("| Output speed, plain"))
 
