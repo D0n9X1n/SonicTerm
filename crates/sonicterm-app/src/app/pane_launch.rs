@@ -131,6 +131,24 @@ impl PaneLaunch {
         ShellSpawnOpts { term_program, shell, cwd: self.cwd.clone(), ..ShellSpawnOpts::default() }
     }
 
+    /// Whether this launch starts a shell that waits for the user, not a command. `shell` is the
+    /// program a launch without a command started, with the configured `shell_args`.
+    pub(super) fn starts_interactive_shell(
+        &self,
+        shell: Option<&str>,
+        shell_args: &[String],
+    ) -> bool {
+        let Some(command) = &self.command else {
+            // When: there is no `command`, the launch started the configured shell.
+            return shell.is_some_and(|shell| {
+                super::interactive_shell::starts_interactive(shell, shell_args)
+            });
+        };
+        let args: Vec<String> =
+            command.args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        super::interactive_shell::starts_interactive(&command.program.to_string_lossy(), &args)
+    }
+
     pub(super) fn draft_for_shell(
         &self,
         shell_program_path: &str,

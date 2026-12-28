@@ -1,21 +1,20 @@
 //! The question before a pane, tab or window closes, or SonicTerm quits, while a program would end
 //! with it.
 //!
-//! `[terminal] confirm_close` decides when to ask. `"running"` asks only when a pane runs something
-//! other than the shell it was started with, waiting at its prompt. The check reads local process
-//! metadata once and waits for nobody, so a program that is stuck or ignores everything is asked
-//! about and then closed like any other. The page is the command palette's confirm page in the
-//! window that closes, with Cancel highlighted; only Apply on that same page closes anything.
+//! `[terminal] confirm_close` decides when to ask. `"running"` asks unless a pane is the interactive
+//! shell it was started as, waiting at its prompt. The check reads local process metadata once and
+//! waits for nobody, so a program that is stuck or ignores everything is asked about and then closed
+//! like any other. The page is the command palette's confirm page in the window that closes, with
+//! Cancel highlighted; only Apply on that same page closes anything.
 //!
 //! Only what the user closes asks. A pane whose program ended, and a pane an agent closes, do not.
 
 use sonicterm_cfg::{config::ConfirmClose, keymap::Action};
 use sonicterm_io::terminal_holder::{terminal_holders, TerminalHolder};
-use sonicterm_types::{classify_shell, normalize_proc_name, ShellDialect};
 use sonicterm_ui::tabs::TabId;
 use winit::window::WindowId;
 
-use super::{App, CommandPhase, PaneState};
+use super::{interactive_shell::is_shell, App, CommandPhase, PaneState};
 
 /// Most programs the page names; the rest are counted.
 const MAX_NAMED_PROGRAMS: usize = 5;
@@ -48,14 +47,13 @@ pub(in crate::app) struct PendingClose {
 /// The name of the program that would end with a pane, empty when it cannot be read; `None` when
 /// only an idle shell would.
 ///
-/// `launched` is the program a direct launch started instead of a shell, and `shell` the path the
-/// pane was started with. A shell can be replaced by `exec`, so its process must still look like
-/// one. `in_command` is the shell integration's own word, which only WSL needs: Windows cannot see
-/// what runs inside it. An unreadable `holder` counts as a program, since ending one unasked is the
-/// worse mistake.
+/// Only evidence of one suppresses the question: the pane was started as an `interactive` shell,
+/// that same process has the terminal and still is a shell, since `exec` can replace it, and shell
+/// integration does not report it `in_command`. The last is all Windows can tell about WSL, and
+/// tells a shell's own loop from its prompt everywhere. An unreadable `holder` is no evidence, since
+/// ending a program unasked is the worse mistake.
 fn running_program(
-    launched: Option<&str>,
-    shell: &str,
+    interactive: bool,
     holder: Option<TerminalHolder>,
     in_command: bool,
 ) -> Option<String> {
@@ -63,14 +61,8 @@ fn running_program(
         // When: `holder` is `None`, nothing proves the shell is idle.
         return Some(String::new());
     };
-    if name == "wsl" && is_root && in_command {
-        // When: `in_command` inside `wsl`, its Linux side runs a program Windows cannot name.
-        return Some(String::new());
-    }
-    let started_as_shell = launched.is_none();
-    let is_shell = classify_shell(&name) != ShellDialect::Unknown
-        || (started_as_shell && (name.is_empty() || name == normalize_proc_name(shell)));
-    (!(is_root && is_shell)).then_some(name)
+    let idle = interactive && is_root && !in_command && is_shell(&name);
+    (!idle).then_some(name)
 }
 
 /// `name` as the page shows it: control characters replaced, and cut to [`MAX_NAME_CHARS`].
@@ -160,20 +152,20 @@ impl App {
             // When: `test_running_programs` is set, a test names what each pane runs.
             return panes.iter().filter_map(|pane| running.get(pane).cloned()).collect();
         }
-        let live: Vec<(&PaneState, &str, u32)> = panes
+        let live: Vec<(&PaneState, u32)> = panes
             .iter()
             .filter_map(|&pane| {
                 let pane = self.pane_by_id(pane)?;
                 let pty = pane.pty.as_ref().filter(|pty| !pty.exit_observed().is_exited())?;
-                Some((pane, pty.shell_program_path(), pty.pid()?))
+                Some((pane, pty.pid()?))
             })
             .collect();
-        let roots: Vec<u32> = live.iter().map(|(_, _, pid)| *pid).collect();
+        let roots: Vec<u32> = live.iter().map(|(_, pid)| *pid).collect();
         live.into_iter()
             .zip(terminal_holders(&roots))
-            .filter_map(|((pane, shell, _), holder)| {
+            .filter_map(|((pane, _), holder)| {
                 let in_command = matches!(pane.command_state.phase, CommandPhase::Running { .. });
-                running_program(pane.launched_program.as_deref(), shell, holder, in_command)
+                running_program(pane.interactive_shell, holder, in_command)
             })
             .collect()
     }

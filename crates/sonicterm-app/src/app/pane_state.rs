@@ -201,6 +201,8 @@ pub struct PaneState {
     /// The file name of the program a direct launch started, which names the tab while nothing
     /// better (a folder or an OSC title) is known; `None` for a shell.
     pub(crate) launched_program: Option<String>,
+    /// Whether the pane was started as a shell that waits for the user, not to run a command.
+    pub(crate) interactive_shell: bool,
     /// Whether this pane's exit was already handled, so its status line is written once.
     pub(crate) exit_reported: bool,
     /// Who created this pane: the user, or an agent session through the control server. It
@@ -432,6 +434,7 @@ impl PaneState {
             guard_correlation: None,
             hold_on_exit: false,
             launched_program: None,
+            interactive_shell: false,
             exit_reported: false,
             creator: crate::app::mcp::agents::PaneOwner::User,
             program_status: sonicterm_vt::vt::StatusSummary::default(),

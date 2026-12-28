@@ -237,6 +237,7 @@ pub mod hovered_url;
 mod input_dispatch;
 use input_dispatch::PendingPointerMotion;
 pub use input_dispatch::{pick_prompt_target, wrap_paste, PtyInputSource};
+mod interactive_shell;
 pub mod invariants;
 mod key_encoding;
 mod keyboard_protocol;

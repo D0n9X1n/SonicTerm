@@ -307,29 +307,73 @@ fn a_long_list_is_counted_and_a_hostile_name_is_shown_safely() {
     }
 }
 
-/// What counts as an idle shell: the pane's own process, still a shell, with the terminal.
+/// What counts as an idle shell: the pane's own process, started as an interactive shell, still a
+/// shell, with the terminal, and in no command. Each missing piece alone asks.
 #[test]
 fn a_shell_at_its_prompt_is_not_a_program() {
     let holder = |name: &str, is_root| Some(TerminalHolder { name: name.to_owned(), is_root });
-    let cases: [(Option<&str>, &str, Option<TerminalHolder>, bool, Option<&str>); 12] = [
-        (None, "/bin/zsh", holder("zsh", true), false, None),
-        (None, "/bin/zsh", holder("zsh", true), true, None),
-        // `/bin/sh` is another shell's program on some systems.
-        (None, "/bin/sh", holder("bash", true), false, None),
-        (None, "/opt/bin/nu", holder("nu", true), false, None),
-        (None, "/bin/zsh", holder("", true), false, None),
-        (None, "/bin/zsh", holder("vim", false), false, Some("vim")),
+    let cases: [(bool, Option<TerminalHolder>, bool, Option<&str>); 11] = [
+        (true, holder("zsh", true), false, None),
+        (true, holder("nu", true), false, None),
+        (true, holder("wsl", true), false, None),
+        // `bash -c` is its own terminal's holder while it runs what it was given.
+        (false, holder("bash", true), false, Some("bash")),
+        (false, holder("ssh", true), false, Some("ssh")),
+        (true, holder("vim", false), false, Some("vim")),
         // A script or a nested shell is not the pane's own shell.
-        (None, "/bin/zsh", holder("bash", false), false, Some("bash")),
+        (true, holder("bash", false), false, Some("bash")),
         // `exec ssh host` replaced the shell.
-        (None, "/bin/zsh", holder("ssh", true), false, Some("ssh")),
-        (Some("htop"), "/usr/bin/htop", holder("htop", true), false, Some("htop")),
-        (Some("bash"), "/bin/bash", holder("bash", true), false, None),
-        (None, "wsl.exe", holder("wsl", true), true, Some("")),
-        (None, "/bin/zsh", None, false, Some("")),
+        (true, holder("ssh", true), false, Some("ssh")),
+        (true, holder("wsl", true), true, Some("wsl")),
+        (true, holder("", true), false, Some("")),
+        (true, None, false, Some("")),
     ];
-    for (launched, shell, holder, in_command, expected) in cases {
-        let found = running_program(launched, shell, holder.clone(), in_command);
-        assert_eq!(found.as_deref(), expected, "{launched:?} {shell} {holder:?} {in_command}");
+    for (interactive, holder, in_command, expected) in cases {
+        let found = running_program(interactive, holder.clone(), in_command);
+        assert_eq!(found.as_deref(), expected, "{interactive} {holder:?} {in_command}");
+    }
+}
+
+/// A real pane is idle only while the shell it was started as waits for the user. A shell started to
+/// run one command, by a launcher or by `shell_args`, is itself what would end, and so is any other
+/// program named as the shell.
+#[cfg(unix)]
+#[test]
+fn a_pane_started_for_one_command_is_asked_about() {
+    use crate::app::pane_launch::PaneLaunch;
+    use sonicterm_types::CommandLaunch;
+    let script = "sleep 600; echo finished";
+    let command = |args: &[&str]| CommandLaunch {
+        program: "/bin/bash".into(),
+        args: args.iter().map(Into::into).collect(),
+    };
+    let quiet = ["--noprofile", "--norc"];
+    let cases: [(&str, Option<CommandLaunch>, &str, &[&str], bool); 5] = [
+        ("-e bash -c", Some(command(&["-c", script])), "/bin/sh", &[], true),
+        ("shell_args -c", None, "/bin/bash", &["-c", script], true),
+        ("a program as the shell", None, "/bin/sleep", &["600"], true),
+        ("-e bash", Some(command(&quiet)), "/bin/sh", &[], false),
+        ("shell_args without a command", None, "/bin/bash", &quiet, false),
+    ];
+    for (name, command, shell, shell_args, asks) in cases {
+        let mut config = Config::default();
+        config.terminal.shell = Some(shell.to_owned());
+        config.terminal.shell_args = shell_args.iter().map(|&arg| arg.to_owned()).collect();
+        let mut app = App::new(Theme::default(), config, Keymap::default());
+        app.__test_synthetic_main();
+        let window = app.registry.main_window_id.unwrap();
+        app.new_tab_with_launch("pane", PaneLaunch { command, ..PaneLaunch::default() });
+        let pane = app.main().unwrap().tab_states[0].active_pane;
+        // Until the child runs its own program, and while an idle shell reads its files, it is busy.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !asks && !app.running_programs(&[pane]).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "{name}: never idle");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if asks {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+        app.run_action_for_window(&Action::CloseTab, window);
+        assert_eq!(page(&app).is_some(), asks, "{name}");
     }
 }

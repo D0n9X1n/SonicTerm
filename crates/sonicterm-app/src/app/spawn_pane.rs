@@ -566,6 +566,10 @@ impl App {
         state.hold_on_exit = launch.hold;
         state.launched_program =
             launch.command.as_ref().map(sonicterm_types::CommandLaunch::program_file_name);
+        state.interactive_shell = launch.starts_interactive_shell(
+            state.pty.as_ref().map(PtyHandle::shell_program_path),
+            &self.config.terminal.shell_args,
+        );
         self.reserve_pane_teardown(&mut state);
         let mut frame_counters = frame_counters;
         state.guard_correlation = self.attach_guard_correlation(pane_id, &mut frame_counters);

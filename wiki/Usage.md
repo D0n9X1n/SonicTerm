@@ -121,7 +121,9 @@ program would end with it. The page is part of the command palette, opens in the
 that closes, and names up to five programs. **Cancel** is highlighted; `Escape` cancels
 too, and only the button above it closes. A shell waiting at its prompt asks nothing,
 nor does a job in its background. An editor, a build, `ssh`, a script or a second
-shell counts as a program. SonicTerm only looks at which process holds the terminal
+shell counts as a program. So does a shell started to run one command, by a launcher
+(`-e bash -c …`) or by `[terminal] shell_args`, and a `shell` that SonicTerm does not
+know as a shell. SonicTerm only looks at which process holds the terminal
 and never waits for it, so a program that does not respond can still be closed; one
 that cannot be read counts as running. Windows has no foreground process to read, so
 there anything the shell started counts, and a WSL pane is known to be busy only when
