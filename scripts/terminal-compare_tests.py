@@ -43,8 +43,9 @@ def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
     cases = {}
     for case in compare.workload.CASES:
         size, digest = compare.payload_facts(case, 1)
+        elapsed_ns = int(size / 1048576 * 1e9 / speed_mib_s)
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
-                       "elapsed_ns": int(size / 1048576 * 1e9 / speed_mib_s)}
+                       "writes_ns": [elapsed_ns] * compare.workload.WRITES}
     return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
             "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}
@@ -140,6 +141,7 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(len(result["replies_ns"]), 100)
         for case, entry in result["cases"].items():
             self.assertEqual((entry["bytes"], entry["sha256"]), compare.payload_facts(case, 1), case)
+            self.assertEqual(len(entry["writes_ns"]), compare.workload.WRITES, case)
 
     def test_a_window_resized_after_the_start_is_not_measured(self):
         """The record would claim a grid the run did not keep, even when the window was put back."""
@@ -191,12 +193,16 @@ class MeasureTests(unittest.TestCase):
         with mock.patch.object(compare, "mark"), mock.patch.object(compare.time, "sleep"):
             cases = compare.measure(args, Answering())["cases"]
         self.assertEqual(list(cases), [*compare.workload.CASES[7:], *compare.workload.CASES[:7]])
-        rest = writes[-5 * len(cases):]
+        stage = 3 + 2 * compare.workload.WRITES
+        rest = writes[-stage * len(cases):]
         for number, case in enumerate(cases):
-            enter, warm_up, home, output, leave = rest[5 * number:5 * number + 5]
-            self.assertEqual((enter, home, leave), (compare.workload.enter(case), b"\x1b[H", compare.workload.leave(case)))
-            self.assertTrue(output.startswith(compare.workload.payload(case, 1)) and output.endswith(compare.QUERY), case)
-            self.assertLessEqual(len(warm_up), len(output))
+            enter, warm_up, *turns, leave = rest[stage * number:stage * (number + 1)]
+            homes, outputs = turns[::2], turns[1::2]
+            self.assertEqual((enter, leave), (compare.workload.enter(case), compare.workload.leave(case)))
+            self.assertEqual(homes, [b"\x1b[H"] * compare.workload.WRITES)
+            output = compare.workload.payload(case, compare.workload.size_bytes(case, 1))
+            self.assertTrue(all(sent.startswith(output) and sent.endswith(compare.QUERY) for sent in outputs), case)
+            self.assertLessEqual(len(warm_up), len(outputs[0]))
 
 
 class LaunchTests(unittest.TestCase):
@@ -353,7 +359,8 @@ class RecordTests(unittest.TestCase):
             "replies": lambda entry: entry.update(replies_ns=[1] * 99),
             "hash": lambda entry: entry["cases"]["color"].update(sha256="0" * 64),
             "case": lambda entry: entry["cases"].pop("screen"),
-            "time": lambda entry: entry["cases"]["plain"].update(elapsed_ns=0),
+            "time": lambda entry: entry["cases"]["plain"].update(writes_ns=[0] * compare.workload.WRITES),
+            "a write missing": lambda entry: entry["cases"]["plain"]["writes_ns"].pop(),
             "cpu": lambda entry: entry["cases"]["plain"].update(cpu_s=-0.2),
             "nan": lambda entry: entry.update(startup_ms=float("nan")),
             "peak below end": lambda entry: entry.update(peak_footprint_bytes=1),
@@ -451,7 +458,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| 100 (100–100) | **200** (200–200) |", row)
         self.assertIn("Valid runs out of 2: SonicTerm 2, kitty 1. Failed runs: 1.", table)
         self.assertIn("1 MiB per output case and half of that for fullscreen, region, controls, combining, strings, "
-                      "images.", table)
+                      "images, each sent 3 times in a row.", table)
         self.assertIn("kitty, block 1: the grid is 80x24", table)
 
     def plain_row(self, table):
@@ -543,7 +550,7 @@ class ReportTests(unittest.TestCase):
     def test_a_row_that_got_clearly_worse_stops_a_release_that_still_leads(self):
         """Each change costs at most the row it is in, so counting best rows alone would publish all of them."""
         def slower_output(cases):
-            return {case: {**entry, "elapsed_ns": entry["elapsed_ns"] * 2} for case, entry in cases.items()}
+            return {case: {**entry, "writes_ns": [value * 2 for value in entry["writes_ns"]]} for case, entry in cases.items()}
 
         for row, changes in (
             ("Start to program running (ms)", {"startup_ms": lambda value: value * 1.5}),
@@ -565,7 +572,7 @@ class ReportTests(unittest.TestCase):
 
     def slower(self, factor):
         """A change that makes every output take `factor` times as long."""
-        return {"cases": lambda cases: {case: {**entry, "elapsed_ns": int(entry["elapsed_ns"] * factor)}
+        return {"cases": lambda cases: {case: {**entry, "writes_ns": [value * factor for value in entry["writes_ns"]]}
                                         for case, entry in cases.items()}}
 
     def test_ten_rounds_decide_and_spare_a_round_or_two(self):

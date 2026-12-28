@@ -39,8 +39,9 @@ def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
     cases = {}
     for case in compare.workload.CASES:
         size, digest = compare.payload_facts(case, 1)
+        elapsed_ns = int(size / 1048576 * 1e9 / speed_mib_s)
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
-                       "elapsed_ns": int(size / 1048576 * 1e9 / speed_mib_s)}
+                       "writes_ns": [elapsed_ns] * compare.workload.WRITES}
     return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
             "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}

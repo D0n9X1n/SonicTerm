@@ -78,7 +78,7 @@ the least CPU for it, gives the quickest answers, and has the lowest peak memory
   deletes small images. A terminal without kitty graphics only skips those images.
 - **CPU per MiB of output:** the work behind that speed, which costs battery.
 - **Idle CPU:** an open window with nothing happening.
-- **Memory:** what the app's own process holds after 80 MiB of output, and the most it ever held.
+- **Memory:** what the app's own process holds after the whole run, and the most it ever held.
 
 ## Why it is fast
 

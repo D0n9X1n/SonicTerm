@@ -13,6 +13,9 @@ CASES = ("plain", "color", "unicode", "wrapped", "screen",
          "fullscreen", "region", "controls", "combining", "strings", "images")
 # These send half as much as the others, so that a terminal that reads a few MiB/s still ends its run in time.
 HALVED = CASES[5:]
+# How often a case is sent, one directly after the other. A processor slows down during the pause between
+# two cases and needs part of a short write to speed up again, so the median of three is steady output.
+WRITES = 3
 # These draw over the screen, as an editor does, and leave the history alone.
 ALTERNATE = ("screen", "fullscreen", "region", "controls")
 WORDS = ("window", "of", "render", "queue", "a", "buffer", "session", "is", "parser", "glyph", "to", "panel",

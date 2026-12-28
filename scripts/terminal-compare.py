@@ -38,7 +38,7 @@ import tempfile
 import time
 from pathlib import Path
 
-SCHEMA = "terminal-compare-3"
+SCHEMA = "terminal-compare-4"
 SYSTEM = "macOS"
 PINS = Path(__file__).with_suffix(".json")
 RELEASES = "https://github.com/D0n9X1n/SonicTerm/releases/download"
@@ -248,13 +248,15 @@ def measure(args, console):
         data = workload.payload(case, workload.size_bytes(case, args.mib))
         console.write(workload.enter(case))
         queries.answered(workload.payload(case, 1))
-        console.write(b"\x1b[H")
         mark(args.out, f"{case}-start")
-        elapsed_ns = queries.answered(data)
+        writes_ns = []
+        for _ in range(workload.WRITES):
+            console.write(b"\x1b[H")
+            writes_ns.append(queries.answered(data))
         mark(args.out, f"{case}-end")
         console.write(workload.leave(case))
         check_grid(console)
-        cases[case] = {"bytes": len(data), "elapsed_ns": elapsed_ns,
+        cases[case] = {"bytes": len(data), "writes_ns": writes_ns,
                        "sha256": hashlib.sha256(data).hexdigest()}
         time.sleep(args.settle_s * 0.4)
     time.sleep(args.settle_s)
@@ -688,7 +690,9 @@ def check_record(record, samples, mib):
         for case, entry in record["cases"].items():
             if (entry["bytes"], entry["sha256"]) != payload_facts(case, mib):
                 problems.append(f"{case} sent other bytes")
-            if not number(entry["elapsed_ns"], 1) or not number(entry["cpu_s"]):
+            writes_ns = entry["writes_ns"]
+            if len(writes_ns) != workload.WRITES or not all(number(value, 1) for value in writes_ns) \
+                    or not number(entry["cpu_s"]):
                 problems.append(f"{case} has no valid time")
     except (KeyError, TypeError) as error:
         problems = [f"it lacks {error}"]

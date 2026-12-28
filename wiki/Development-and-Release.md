@@ -238,8 +238,10 @@ What the numbers mean:
   for a pull request; `Performance comparison` is.
 
 Every terminal gets the same bytes, and every output row counts for the lead. The last six cases send half as
-much as the first five, so that a slow terminal finishes in time. After each case the program resets styles,
-margins and the alternate screen:
+much as the first five, so that a slow terminal finishes in time. The program sends each case three times, one
+directly after the other, and the row shows the median. A processor slows down in the pause before a case and
+needs part of a short write to speed up again, so one write alone would mostly time the processor. After each
+case the program resets styles, margins and the alternate screen:
 
 | Case | What it sends |
 | --- | --- |

@@ -40,8 +40,9 @@ def figures(record):
         result[f"Idle query reply, p{percent} (ms)"] = (value, True)
     for case in core.workload.CASES:
         entry = record["cases"][case]
-        result[f"Output speed, {case} (MiB/s)"] = (entry["bytes"] / 1048576 * 1e9 / entry["elapsed_ns"], False)
-    total_mib = sum(entry["bytes"] for entry in record["cases"].values()) / 1048576
+        seconds = statistics.median(entry["writes_ns"]) / 1e9
+        result[f"Output speed, {case} (MiB/s)"] = (entry["bytes"] / 1048576 / seconds, False)
+    total_mib = core.workload.WRITES * sum(entry["bytes"] for entry in record["cases"].values()) / 1048576
     cpu_ms = 1000 * sum(entry["cpu_s"] for entry in record["cases"].values())
     result["CPU per MiB of output (ms)"] = (cpu_ms / total_mib, True)
     result["Idle CPU (%)"] = (record["idle_cpu_percent"], True)
@@ -83,7 +84,7 @@ def report(args):
         basis = "No block has a valid run of every terminal, so there is nothing to compare."
     print(f"{data['machine']}, {data.get('os', 'macOS')} {data['system']}, {setup['grid'][0]}x{setup['grid'][1]} cells, "
           f"{setup['font']}, {setup['mib']} MiB per output case and half of that for "
-          f"{', '.join(core.workload.HALVED)}. Each terminal was asked for "
+          f"{', '.join(core.workload.HALVED)}, each sent {core.workload.WRITES} times in a row. Each terminal was asked for "
           f"{setup['history_rows']} history rows{ghostty}. "
           f"{basis}\n")
     if shared:
