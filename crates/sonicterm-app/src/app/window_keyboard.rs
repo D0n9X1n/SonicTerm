@@ -367,6 +367,12 @@ impl App {
         if let Some(window) = self.registry.windows.get_mut(&win_id) {
             if focused {
                 window.ime_cursor_throttle.reset();
+                if std::mem::take(&mut window.attention_asked) {
+                    // The window was visited. X11 keeps the hint until it is withdrawn.
+                    if let Some(native) = window.window.as_ref() {
+                        native.request_user_attention(None);
+                    }
+                }
             }
             window.ime.cancel();
             if !focused {

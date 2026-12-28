@@ -1,5 +1,6 @@
 use super::*;
-use crate::tabs::{Tab, TabBar};
+use crate::tabs::{StatusMarker, Tab, TabBar, TabContent};
+use std::time::Instant;
 
 /// A bar of `count` tabs with the first active, so every later tab can take marks.
 fn bar_of(count: usize) -> TabBar {
@@ -126,4 +127,36 @@ fn every_new_mark_kind_is_stamped_and_a_visit_keeps_the_stamps() {
     assert!(!bar.tabs()[3].mark_stamps.since(since).is_marked(), "an unmarked tab has no stamp");
     let merged = rung.union(TabMarks { finished_secs: Some(2), ..TabMarks::default() });
     assert_eq!(merged, TabMarks { bell: true, notify: true, finished_secs: Some(2) });
+}
+
+/// A ring draws the bell on a tab the user is not looking at, before the command badge and after
+/// the program status, once; a visit takes it away. It is not an alert mark, so nothing that lists
+/// alerts sees it, and the active tab never shows it.
+#[test]
+fn a_ring_draws_a_bell_until_the_tab_is_visited() {
+    let mut bar = TabBar::new();
+    bar.push(Tab::new("#1 one"));
+    bar.push(Tab::new("#2 two"));
+    bar.activate(0);
+    let now = Instant::now();
+    let text = |bar: &TabBar, index: usize| {
+        let active = bar.active_index() == index;
+        TabContent::of(&bar.tabs()[index], now, active, false).display_text().into_owned()
+    };
+    assert!(!bar.ring(0), "the active tab is in view");
+    assert!(!bar.ring(9), "a missing tab cannot ring");
+    assert!(bar.ring(1));
+    assert!(!bar.ring(1), "the sign is already there");
+    assert_eq!(text(&bar, 0), "#1 one");
+    assert_eq!(text(&bar, 1), "\u{F49A} #2 two");
+    assert!(!bar.tabs()[1].marks.is_marked() && bar.current_marks().is_empty());
+    bar.set_status_marker(1, Some(StatusMarker::Working));
+    assert_eq!(text(&bar, 1), "\u{F4E3} \u{F49A} #2 two");
+    let content = TabContent::of(&bar.tabs()[1], now, false, false);
+    assert_eq!(content.status_slot(), Some((0, StatusMarker::Working)));
+    bar.set_status_marker(1, None);
+    bar.activate(1);
+    assert_eq!(text(&bar, 1), "#2 two");
+    bar.activate(0);
+    assert_eq!(text(&bar, 1), "#2 two", "a seen ring does not come back");
 }

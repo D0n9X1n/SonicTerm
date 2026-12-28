@@ -227,6 +227,18 @@ Tab** wins over both, and clearing the rename brings back the automatic or OSC 1
 The window title never shows an OSC 1 name. This follows WezTerm and is an intentional
 difference from kitty and Ghostty, which ignore OSC 1.
 
+### Bell
+
+When a program rings the bell in a tab you are not looking at, a bell icon appears
+before that tab's title until you visit the tab. The status line does not have to be
+on. A ring in the active tab adds no icon.
+
+When the window does not have focus, a ring also asks the system for attention. On
+macOS the Dock icon bounces once, but only while no SonicTerm window has focus. On
+Windows the taskbar button flashes. On Linux the window manager gets an attention
+request, which some ignore. This happens once, however often programs ring, until you
+focus the window. SonicTerm plays no sound.
+
 ### Program status marker
 
 A program can report what it is doing with OSC 7501, as Claude Code does (see

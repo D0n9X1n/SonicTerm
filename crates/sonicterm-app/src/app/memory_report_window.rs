@@ -969,6 +969,7 @@ fn report_window_state(
         sel_status: Default::default(),
         ime_discarded_at: None,
         alert_settings: None,
+        attention_asked: false,
         hover_detection: super::path_target::HoverDetectionCache::default(),
         notification: None,
         hidden: false,

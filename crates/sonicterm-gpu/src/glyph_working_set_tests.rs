@@ -430,7 +430,7 @@ fn the_tab_title_set_holds_every_program_icon_at_both_scales() {
                     && key.glyph_id != 0
             })
         };
-        for icon in ['\u{F4E3}', '\u{F442}', '\u{F52F}', '\u{F49E}'] {
+        for icon in ['\u{F4E3}', '\u{F442}', '\u{F52F}', '\u{F49E}', '\u{F49A}'] {
             assert!(
                 tab_title_real(icon),
                 "program-status glyph U+{:X} at {dpi} dpi",

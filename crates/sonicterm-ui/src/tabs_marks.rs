@@ -2,6 +2,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Octicon a tab draws after a program rang in it (oct-bell).
+pub const BELL_GLYPH: char = '\u{F49A}';
+
 /// Which kind of mark a tab newly got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MarkKind {
@@ -43,6 +46,15 @@ impl TabMarks {
 }
 
 impl super::TabBar {
+    /// Show that a program rang in the tab at `index`, unless it is the active tab. This sign needs
+    /// no one to list alerts, and a visit clears it. Returns whether the tab newly shows it.
+    pub fn ring(&mut self, index: usize) -> bool {
+        let hidden = index != self.active;
+        self.tabs
+            .get_mut(index)
+            .is_some_and(|tab| hidden && !std::mem::replace(&mut tab.rang, true))
+    }
+
     /// Current marks in display order, paired with one-based tab numbers for the strip and reader.
     /// Unlike reconnect summaries, a visit removes the tab from this list.
     #[doc(hidden)]

@@ -84,6 +84,8 @@ pub struct PaneState {
     pub(crate) bells: Arc<AtomicU64>,
     /// `bells` when this pane's tab was last visited; only an activation writes it.
     pub(crate) acked_bells: u64,
+    /// `bells` when the event loop last serviced this pane's output; more of them is a new ring.
+    pub(crate) heard_bells: u64,
     /// Capture progress seen at the previous retention sample.
     ///
     /// A media capture holds its staging buffer until its terminator arrives,
@@ -394,6 +396,7 @@ impl PaneState {
             output_outstanding: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             bells: Arc::new(AtomicU64::new(0)),
             acked_bells: 0,
+            heard_bells: 0,
             last_capture_progress: None,
             capture_stall_samples: 0,
             pty,

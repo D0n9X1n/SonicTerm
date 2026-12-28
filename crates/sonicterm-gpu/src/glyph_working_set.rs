@@ -299,6 +299,7 @@ fn measure_with_stacks(
         [StatusMarker::Working, StatusMarker::Blocked, StatusMarker::Error, StatusMarker::Done]
             .map(StatusMarker::glyph),
     );
+    tab_text.push(sonicterm_render_model::boundary::ui::tabs::BELL_GLYPH);
     tab_text.push_str(&chrome_texts.concat());
     let mut footer_text = printable_ascii();
     footer_text.push('…');

@@ -34,6 +34,7 @@ pub(super) fn tab_bar_hash_with_limits(
         tab.foreground_privileged.hash(&mut hash);
         // Different status glyphs can have the same advance; a state change still repaints the bar.
         tab.status.hash(&mut hash);
+        tab.rang.hash(&mut hash);
         command_status_hash(&tab.command, now, index == active_index).hash(&mut hash);
     }
     hash.finish()

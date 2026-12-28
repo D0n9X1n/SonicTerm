@@ -620,3 +620,19 @@ fn status_markers_use_their_own_theme_slots() {
     theme.colors.ansi.blue.0 = "#123456".to_owned();
     assert_eq!(status_color(StatusMarker::Working, &theme), ChromeColor::rgb(0x12, 0x34, 0x56));
 }
+
+/// A ring repaints the tab bar and makes room for the bell it draws.
+#[test]
+fn a_ring_changes_the_tab_bar_hash_and_the_tab_width() {
+    let mut tabs = TabBar::new();
+    tabs.push(sonicterm_render_model::boundary::ui::tabs::Tab::new("active"));
+    tabs.push(sonicterm_render_model::boundary::ui::tabs::Tab::new("rings"));
+    tabs.activate(0);
+    let now = Instant::now();
+    tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char);
+    let (hash, width) = (tab_bar_hash(&tabs, now), tabs.tabs()[1].content_width_px().unwrap());
+    assert!(tabs.ring(1));
+    assert_ne!(tab_bar_hash(&tabs, now), hash, "the bar repaints before it is measured again");
+    assert_eq!(tabs.refresh_content_widths(now, false, 1, false, ten_px_per_char).measured, 1);
+    assert_eq!(tabs.tabs()[1].content_width_px(), Some(width + 20.0));
+}
