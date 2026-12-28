@@ -102,6 +102,7 @@ impl Performer {
             theme_color_scheme: None,
             reported_theme: None,
             color_scheme_updates: false,
+            grapheme_clusters: false,
             cursor_request: None,
             cursor_visible: true,
             kitty_notifications: kitty_notify::KittyNotifications::default(),
@@ -326,7 +327,9 @@ impl Performer {
         while let Some(character) = text[offset..].chars().next() {
             if plain {
                 // When: plain holds, no cell needs rare attributes or the tap, so write in bulk.
-                if self.grid.pending_wrap()
+                let run = self.text_without_joins(&text[offset..]);
+                if !run.is_empty()
+                    && self.grid.pending_wrap()
                     && self.scroll_top.is_none()
                     && self.scroll_bottom.is_none()
                 {
@@ -334,7 +337,7 @@ impl Performer {
                     self.grid.wrap_pending_text(character, self.erase_fill_cell());
                 }
                 let (taken, last) =
-                    self.grid.put_text_run(&text[offset..], self.fg, self.bg, self.graphic_flags());
+                    self.grid.put_text_run(run, self.fg, self.bg, self.graphic_flags());
                 if let Some(last) = last {
                     // When: last is a character, the grid took text up to it; ask again after it.
                     self.last_printed_char = Some(last);
@@ -386,7 +389,45 @@ impl Performer {
         true
     }
 
+    /// The start of `text` that no cluster before it can go on with, or all of it while the program
+    /// does not count clusters.
+    fn text_without_joins<'text>(&self, text: &'text str) -> &'text str {
+        if !self.grapheme_clusters {
+            // When: grapheme_clusters is off, only a zero-width character joins a cell.
+            return text;
+        }
+        let end = text.find(Grid::may_join_cluster).unwrap_or(text.len());
+        &text[..end]
+    }
+
+    /// Join `character` to the cluster just printed, if mode 2027 is on and it goes on with it.
+    fn join_cluster(&mut self, character: char) -> bool {
+        if !self.grapheme_clusters
+            || self.last_printed_char.is_none()
+            || !Grid::may_join_cluster(character)
+        {
+            // When: grapheme_clusters is off, or a function ran since last_printed_char, nothing joins.
+            return false;
+        }
+        let region = (self.scroll_top.is_some() || self.scroll_bottom.is_some())
+            .then(|| self.effective_scroll_region());
+        if !self.grid.join_cluster(character, region, self.erase_fill_cell()) {
+            // When: join_cluster refuses, the character starts a cluster of its own.
+            return false;
+        }
+        self.last_printed_char = Some(character);
+        if let Some(tap) = self.tap.as_mut() {
+            // A stream reader armed the `tap`: the joined character is recorded too.
+            tap.push(character);
+        }
+        true
+    }
+
     pub(super) fn print_graphic(&mut self, character: char) {
+        if self.join_cluster(character) {
+            // When: join_cluster took the character, it has no cell of its own.
+            return;
+        }
         // The grid's widest Unicode scalar is U+17D8 (three columns). Leave the
         // exact width lookup to the grid, including combining marks at the margin.
         if !character.is_ascii()
@@ -566,6 +607,7 @@ impl Performer {
         self.mouse_tracking = MouseTracking::Off;
         self.focus_reporting = false;
         self.color_scheme_updates = false;
+        self.grapheme_clusters = false;
         // RIS resets the palette a program set, but not its foreground, background or cursor.
         if self.clear_palette_overrides() {
             // A removed palette entry drew another color, so the pane repaints once.

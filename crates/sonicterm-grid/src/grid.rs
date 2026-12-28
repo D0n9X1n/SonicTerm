@@ -871,6 +871,9 @@ mod grid_dirty;
 #[path = "grid_screens.rs"]
 mod grid_screens;
 
+#[path = "grid_graphemes.rs"]
+mod grid_graphemes;
+
 #[path = "grid_write.rs"]
 mod grid_write;
 pub(crate) use grid_write::append_mark;

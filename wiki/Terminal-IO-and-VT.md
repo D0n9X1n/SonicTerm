@@ -354,7 +354,8 @@ Current protocol support includes:
 - DSR, DA, XTVERSION, DECRQSS SGR, DECRQM, color-scheme (DSR 996, mode 2031), cell-size
   (`CSI 16 t`), palette, and kitty keyboard replies (see [Host reports](#host-reports));
 - iTerm2 and Sixel media events, and a kitty graphics subset with Unicode placeholders;
-- synchronized output (DEC 2026).
+- synchronized output (DEC 2026);
+- grapheme clusters (DEC 2027).
 
 A CSI or ESC sequence runs only when its intermediate and private-marker bytes match a supported
 form exactly. Any other combination does nothing: `ESC # 8` (DECALN) does not restore the cursor,
@@ -388,6 +389,12 @@ position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primar
 switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.
 Modes 47 and 1047 only switch. A hyperlink, the cursor shape and every other mode are not part of
 the save. RIS drops both saves, shows a hidden cursor and restores the configured cursor style.
+
+Grapheme clusters: while `CSI ? 2027 h` is on, the characters of one cluster share one cell, or one
+pair of cells when the cluster is wide. A family emoji, a flag and a character followed by U+FE0F
+each take two columns. A cluster that becomes wide in the last column moves to the next row. The mode
+is off by default and after RIS, because a program that counts single characters would lose its
+place; then only zero-width characters join the cell before them.
 
 Synchronized output: `CSI ? 2026 h` opens an update and `CSI ? 2026 l` ends it.
 RIS also ends it; leaving the alternate screen does not. A repeated `h` keeps the
@@ -733,7 +740,7 @@ SonicTerm answers:
 
 | Request | Reply |
 | --- | --- |
-| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
 | DSR 996 `CSI ? 996 n` | `CSI ? 997 ; 1 n` for a dark theme, `; 2 n` for a light one, from the theme's `appearance`. |
 | DEC mode 2031 | While a program has set it, every theme change that alters a readable color (foreground, background, cursor, selection background and foreground, cursor text, the 16 theme colors) or the scheme sends the same `CSI ? 997 ; Ps n` report, also when the scheme stays the same, so a program that re-reads colors on the report picks up the new palette. A reload, the theme picker's preview and its choice all count; the report goes through the pane's reply path. It fingerprints the theme defaults, so it fires even when a program's override hides the changed default from a query. SonicTerm does not follow the system's light or dark appearance, so the report fires only when the theme changes. |
 | `OSC 4 ; N ; ?` | `OSC 4 ; N ; rgb:rrrr/gggg/bbbb` with the request's terminator: the color the program set, else 0..=15 from the theme and 16..=255 from the xterm 6×6×6 cube and gray ramp, the same table the renderer draws with. |

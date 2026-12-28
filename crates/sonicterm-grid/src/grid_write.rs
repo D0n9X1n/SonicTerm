@@ -538,49 +538,42 @@ impl Grid {
         if width == 0 {
             // When: `width == 0`, extend the preceding grapheme without moving the cursor.
 
-            // It must NOT advance the cursor, but it IS part of the
-            // current cluster — the shaper needs to see it together
-            // with the lead char so ZWJ sequences like 👨‍👩‍👧 actually
-            // compose. Attach it to the previous lead cell on this row.
-            // If the cursor is at column 0 (no prior cell on this row)
-            // there is no cluster to attach to and the codepoint is
-            // dropped — matches every other terminal's behavior.
-            if self.cursor.col == 0 && !self.wrote_last_column {
-                // When: `self.cursor.col == 0` and nothing was written there, no preceding grapheme exists on this row.
-                return;
+            // The shaper has to see it together with the lead character, so it joins the lead cell
+            // before the cursor. Where the row has none it is dropped, as other terminals do.
+            if let Some(column) = self.previous_lead() {
+                self.append_to_lead(column, character);
             }
-            let row = self.cursor.row as usize;
-            // Walk back past any WIDE_CONT cells to find the lead.
-            let mut column = self.cursor.col as usize - usize::from(!self.wrote_last_column);
-            while column > 0
-                && self.visible[row].read()[column].flags.contains(CellFlags::WIDE_CONT)
-            {
-                column -= 1;
-            }
-            // Reaching column zero on a continuation means there is no lead
-            // cell to attach this codepoint to safely.
-            if self.visible[row].read()[column].flags.contains(CellFlags::WIDE_CONT) {
-                // When: `self.visible[row]` at `column` is still `WIDE_CONT`, no valid lead cell exists.
-                return;
-            }
-            let existing_len = self.visible[row].read()[column].extras_len();
-            if existing_len.saturating_add(character.len_utf8()) > MAX_CELL_EXTRAS_BYTES {
-                // When: `existing_len + character.len_utf8()` exceeds `MAX_CELL_EXTRAS_BYTES`, drop `character`.
-                return;
-            }
-            let lead = &mut self.visible[row].edit_cells()[column];
-            lead.push_extra(character);
-            // A wide lead cell also covers the column after `column`.
-            let lead_width = if lead.flags.contains(CellFlags::WIDE) { 2 } else { 1 };
-            self.mark_row(self.cursor.row);
-            self.content_changed_row(self.cursor.row);
-            // A changed glyph in the last column revokes the wrap this row passes to the next.
-            if column + lead_width >= usize::from(self.cols) {
-                self.revoke_successor_wrap(self.cursor.row);
-            }
-            self.bump();
             return;
         }
+        self.put_char_of_width(
+            character,
+            width,
+            fg,
+            bg,
+            flags,
+            hyperlink,
+            underline_style,
+            underline_color,
+            wrap_region,
+            wrap_fill,
+        );
+    }
+
+    /// Put a character that takes `width` columns, which its cluster can make wider than its own.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn put_char_of_width(
+        &mut self,
+        character: char,
+        width: u16,
+        fg: Color,
+        bg: Color,
+        flags: CellFlags,
+        hyperlink: Option<HyperlinkId>,
+        underline_style: UnderlineStyle,
+        underline_color: Option<Color>,
+        wrap_region: Option<(u16, u16)>,
+        wrap_fill: Cell,
+    ) {
         if self.pending_wrap {
             self.pending_wrap = false;
             if self.autowrap {

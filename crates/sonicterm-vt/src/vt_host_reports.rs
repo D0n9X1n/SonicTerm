@@ -92,6 +92,7 @@ impl Performer {
             1016 => Some(self.mouse_format == MouseFormat::SgrPixels),
             2004 => Some(self.bracketed_paste),
             2026 => Some(self.synchronized_output),
+            2027 => Some(self.grapheme_clusters),
             2031 => Some(self.color_scheme_updates),
             5522 => Some(self.paste_events),
             9001 => Some(self.win32_input),

@@ -789,6 +789,8 @@ struct Performer {
     /// The query-visible theme colors and scheme at the last finished theme update, which a later
     /// update compares against; `None` before the first, which is the pane's creation seed.
     reported_theme: Option<ThemeFingerprint>,
+    /// DEC mode 2027: the program counts grapheme clusters, so each takes one cell or pair.
+    grapheme_clusters: bool,
     /// DEC mode 2031: the program asked to be told when the color scheme or palette changes.
     color_scheme_updates: bool,
     /// The cursor shape and steadiness the program asked for with DECSCUSR; `None` draws the

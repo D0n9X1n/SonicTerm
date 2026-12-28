@@ -227,3 +227,43 @@ fn paste_events_snapshot_counts_each_reset() {
     parser.advance(b"\x1b[?5522l\x1bc");
     assert_eq!(parser.paste_events_snapshot(), after_ris, "no transition while reset");
 }
+
+/// DECSET 2027 joins a grapheme cluster into one cell pair, in bulk text too and across chunks, and
+/// DECRQM reports it. Without it, and after RIS, each character keeps a cell of its own.
+#[test]
+fn grapheme_clusters_join_only_while_the_program_asks() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let text = format!("中文{family}界\u{2764}\u{fe0f}x");
+    let mut parser = Parser::new(Grid::new(40, 4));
+    assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;2$y");
+    parser.advance(text.as_bytes());
+    assert_eq!(parser.grid().cursor.col, 14);
+    for reset in ["\x1b[?2027l", "\x1bc"] {
+        parser.advance(b"\r\n\x1b[?2027h");
+        assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;1$y");
+        for byte in text.as_bytes() {
+            parser.advance(std::slice::from_ref(byte));
+        }
+        assert_eq!(parser.grid().cursor.col, 11, "one byte at a time");
+        parser.advance(b"\r");
+        parser.advance(text.as_bytes());
+        let grid = parser.grid();
+        assert_eq!(grid.cursor.col, 11);
+        let row = grid.row(grid.cursor.row);
+        assert_eq!((row[4].ch, row[4].extras()), ('\u{1f468}', Some(&family[4..])));
+        assert_eq!((row[6].ch, row[8].ch, row[10].ch), ('界', '\u{2764}', 'x'));
+        parser.advance(reset.as_bytes());
+        assert_eq!(reply_to(&mut parser, b"\x1b[?2027$p"), b"\x1b[?2027;2$y");
+    }
+}
+
+/// A cluster that ends in the last column is still joined there, and a function between two
+/// characters keeps them apart.
+#[test]
+fn a_cluster_joins_at_the_margin_but_not_over_a_function() {
+    let mut parser = Parser::new(Grid::new(6, 2));
+    parser.advance("\x1b[?2027habcd\u{1f468}\u{200d}\u{1f469}".as_bytes());
+    assert_eq!((parser.grid().cursor.row, parser.grid().cursor.col), (0, 6));
+    parser.advance("\x1b[2;1H\u{1f1fa}\x1b[1m\u{1f1f8}".as_bytes());
+    assert_eq!(parser.grid().cursor.col, 2);
+}

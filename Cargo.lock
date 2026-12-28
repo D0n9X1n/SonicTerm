@@ -3770,6 +3770,7 @@ name = "sonicterm-grid"
 version = "1.6.6"
 dependencies = [
  "sonicterm-types",
+ "unicode-segmentation",
  "unicode-width",
 ]
 
