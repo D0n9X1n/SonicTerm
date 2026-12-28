@@ -102,15 +102,60 @@ fn complete_csi_len(bytes: &[u8]) -> Option<usize> {
 fn valid_text(bytes: &[u8]) -> &str {
     const MAX_TEXT_BYTES: usize = 256;
     let window = &bytes[..bytes.len().min(MAX_TEXT_BYTES)];
-    let end = window.iter().position(|byte| *byte < 0x20 || *byte == 0x7f);
-    let span = &window[..end.unwrap_or(window.len())];
+    let span = &window[..valid_text_len(window)];
     #[cfg(test)]
-    vt_stream_tests::note_examined(span.len());
-    match std::str::from_utf8(span) {
-        Ok(text) => text,
-        // Malformed or cut bytes end the text; vte owns them.
-        Err(error) => std::str::from_utf8(&span[..error.valid_up_to()]).unwrap_or_default(),
+    vt_stream_tests::note_examined((span.len() + 4).min(window.len()));
+    debug_assert!(std::str::from_utf8(span).is_ok());
+    // SAFETY: valid_text_len counts only whole characters in the encodings UTF-8 allows.
+    unsafe { std::str::from_utf8_unchecked(span) }
+}
+
+/// The length of the characters at the start of `bytes` that are whole, valid and no C0 control.
+/// Checking and looking for the end in one pass reads most text four bytes at a time.
+fn valid_text_len(bytes: &[u8]) -> usize {
+    let mut offset = 0;
+    while let Some(next) = bytes.get(offset..offset + 4) {
+        let word = u32::from_le_bytes([next[0], next[1], next[2], next[3]]);
+        let (lead, second) = (next[0], next[1]);
+        // A lead byte's own length, once every byte that must follow it has the `10` prefix. Where the
+        // first byte allows shorter or too large values, or a surrogate, the second byte rules them out.
+        let length = if (0x20..=0x7e).contains(&lead) {
+            1
+        } else if word & 0x00c0_c0f0 == 0x0080_80e0 {
+            // When: `word` starts with a three-byte lead and two bytes that go on.
+            let allowed = match lead {
+                0xe0 => second >= 0xa0,
+                0xed => second < 0xa0,
+                _ => true,
+            };
+            3 * usize::from(allowed)
+        } else if word & 0xc0e0 == 0x80c0 {
+            // When: `word` starts with a two-byte lead and one byte that goes on.
+            2 * usize::from(lead >= 0xc2)
+        } else if word & 0xc0c0_c0f8 == 0x8080_80f0 {
+            // When: `word` is a four-byte lead and three bytes that go on.
+            let allowed = match lead {
+                0xf0 => second >= 0x90,
+                0xf4 => second < 0x90,
+                _ => lead < 0xf4,
+            };
+            4 * usize::from(allowed)
+        } else {
+            // When: `word` starts no valid character and no text byte.
+            0
+        };
+        if length == 0 {
+            // When: length is zero, a control or malformed bytes end the text; vte owns them.
+            return offset;
+        }
+        offset += length;
     }
+    // Fewer than four bytes are left, so they are read as a character that could be cut.
+    let rest = &bytes[offset..];
+    let end = rest.iter().position(|byte| *byte < 0x20 || *byte == 0x7f).unwrap_or(rest.len());
+    let valid =
+        std::str::from_utf8(&rest[..end]).map_or_else(|error| error.valid_up_to(), str::len);
+    offset + valid
 }
 
 impl Parser {
@@ -164,7 +209,7 @@ impl Parser {
                 || self.apc_scratch.is_some()
                 || self.raw_osc.is_some()
             {
-                // When: a string can be open, its payload is taken in slices.
+                // When: escape_family, apc_scratch or raw_osc shows an open string, its payload is taken in slices.
                 let taken = self.consume_body(&bytes[offset..]);
                 if taken > 0 {
                     // When: taken is positive, a refusal may owe a reply before the next byte.

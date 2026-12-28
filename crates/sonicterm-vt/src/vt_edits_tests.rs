@@ -58,6 +58,10 @@ fn edits_and_repeats_match_the_general_parser() {
                         "long enough to wrap a narrow row",
                         "中文",
                         "e\u{301}",
+                        "\u{301}",
+                        "界面文字很长所以要换行",
+                        "a\u{300}\u{301}界\u{302}é─│🚀",
+                        "x\u{85}y",
                     ]);
                     bulk.advance(text.as_bytes());
                     print_scalars(&mut scalar, text.chars());

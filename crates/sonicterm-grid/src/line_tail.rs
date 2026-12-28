@@ -99,6 +99,12 @@ impl StampedStorage {
         self.stamp & UNBOXED != 0
     }
 
+    /// Record that no cell owns rare attributes, after a caller took every box.
+    pub(super) fn set_unboxed(&mut self) {
+        self.stamp |= UNBOXED;
+        debug_assert!(self.facts_hold());
+    }
+
     /// Replace the storage with another form of the same cells, none of which owns rare attributes.
     pub(super) fn set_unboxed_storage(&mut self, storage: LineStorage) {
         *self.storage_mut() = storage;

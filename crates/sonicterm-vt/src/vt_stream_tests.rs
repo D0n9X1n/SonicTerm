@@ -816,3 +816,46 @@ fn printable_stream_plain_rows_skip_scalar_dispatch() {
     assert_eq!(control, 64 * 127);
     assert_eq!(calls, 0, "scalar dispatches for {control} plain graphics");
 }
+
+/// The one-pass text check accepts exactly the leading bytes the standard library does, cut at the
+/// first C0 control or DEL, for every start of a character and every kind of byte after it.
+#[test]
+fn text_length_agrees_with_the_standard_library() {
+    let expected = |bytes: &[u8]| {
+        let end = bytes.iter().position(|byte| *byte < 0x20 || *byte == 0x7f);
+        let span = &bytes[..end.unwrap_or(bytes.len())];
+        std::str::from_utf8(span).map_or_else(|error| error.valid_up_to(), str::len)
+    };
+    let edges =
+        [0x00, 0x1f, 0x20, 0x41, 0x7e, 0x7f, 0x80, 0x8f, 0x90, 0x9f, 0xa0, 0xbf, 0xc0, 0xff];
+    for lead in 0..=255u8 {
+        for second in 0..=255u8 {
+            for third in edges {
+                for fourth in edges {
+                    let word = [lead, second, third, fourth];
+                    assert_eq!(valid_text_len(&word), expected(&word), "{word:x?}");
+                    for tail in [&b"ab"[..], "界é".as_bytes()] {
+                        let longer = [b"x", &word[..], tail].concat();
+                        assert_eq!(valid_text_len(&longer), expected(&longer), "{longer:x?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(valid_text_len(&[lead]), expected(&[lead]));
+    }
+}
+
+/// Wide text goes on over row ends in bulk: only a character that has to wrap by itself, because one
+/// column is left, needs the scalar writer.
+#[test]
+fn wide_text_wraps_in_bulk() {
+    use crate::vt::vt_performer::SCALAR_GRAPHICS;
+    let mut parser = Parser::new(Grid::new(20, 4));
+    SCALAR_GRAPHICS.set(0);
+    parser.advance("界".repeat(45).as_bytes());
+    assert_eq!(SCALAR_GRAPHICS.get(), 0);
+    assert_eq!(parser.grid().cursor.col, 10);
+    let mut odd = Parser::new(Grid::new(21, 4));
+    odd.advance("界".repeat(45).as_bytes());
+    assert_eq!(SCALAR_GRAPHICS.get(), 4, "one character for each row it could not end");
+}

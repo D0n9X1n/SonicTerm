@@ -33,6 +33,15 @@ impl ClusterText {
         }
     }
 
+    /// The length of the text in bytes, which is not read for it.
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        match &self.0 {
+            Repr::Inline { length, .. } => usize::from(*length),
+            Repr::Heap(text) => text.len(),
+        }
+    }
+
     /// Bytes this text holds on the heap: none while it fits inside.
     #[must_use]
     pub fn heap_bytes(&self) -> usize {

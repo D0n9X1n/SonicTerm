@@ -286,6 +286,7 @@ impl Performer {
         if action != b'm' {
             // When: action is not `m`, only a function without grouped values is run here.
             if grouped {
+                // When: grouped values belong to no function here, vte ignores the sequence.
                 return false;
             }
             let known = self.edit_screen(char::from(action), values[0], values[1]);
@@ -325,6 +326,13 @@ impl Performer {
         while let Some(character) = text[offset..].chars().next() {
             if plain {
                 // When: plain holds, no cell needs rare attributes or the tap, so write in bulk.
+                if self.grid.pending_wrap()
+                    && self.scroll_top.is_none()
+                    && self.scroll_bottom.is_none()
+                {
+                    // Without margins the wrap needs only the fill, and then the run goes on in bulk.
+                    self.grid.wrap_pending_text(character, self.erase_fill_cell());
+                }
                 let (taken, last) =
                     self.grid.put_text_run(&text[offset..], self.fg, self.bg, self.graphic_flags());
                 if let Some(last) = last {
@@ -353,6 +361,7 @@ impl Performer {
         let taken = if plain {
             self.grid.try_put_ascii_run(segment, self.fg, self.bg, flags)
         } else {
+            // When: `plain` is false, each cell carries the link or underline style.
             self.grid.try_put_linked_ascii_run(
                 segment,
                 self.fg,
@@ -364,7 +373,7 @@ impl Performer {
             )
         };
         if !taken {
-            // When: the row refuses the segment, the caller prints each character.
+            // When: `taken` is false, the row refused the segment and the caller prints each character.
             return false;
         }
         // REP repeats the segment's last character, and an armed tap observes every graphic in order.

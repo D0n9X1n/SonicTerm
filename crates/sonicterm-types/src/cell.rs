@@ -190,6 +190,13 @@ impl Cell {
         self.fat.as_ref().and_then(|fat| fat.extras.as_ref()).map(ClusterText::as_str)
     }
 
+    /// The length in bytes of the trailing zero-width cluster, zero for none.
+    #[inline]
+    pub fn extras_len(&self) -> usize {
+        let extras = self.fat.as_ref().and_then(|fat| fat.extras.as_ref());
+        extras.map_or(0, ClusterText::byte_len)
+    }
+
     /// Read this cell's underline style. Cells without a fat style use the
     /// terminal default: a single straight underline.
     #[inline]

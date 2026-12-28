@@ -19,6 +19,7 @@ impl Grid {
             self.budget_trimmed_rows.saturating_add(saved.budget_trimmed_rows);
         let content_seq = self.content_seq.max(saved.content_seq);
         self.visible = saved.visible;
+        self.row_buffers = saved.row_buffers;
         self.scrollback = saved.scrollback;
         self.prompts = saved.prompts;
         self.alt_semantic_floor = self.semantic.generation;

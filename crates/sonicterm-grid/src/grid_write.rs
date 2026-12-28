@@ -30,6 +30,94 @@ enum Overwrite {
     Copying,
 }
 
+/// The cells a run of text is written to, and how.
+struct CellRun<'cells> {
+    /// The row from the run's first column on, as far as the text can reach.
+    cells: &'cells mut [Cell],
+    /// Columns from the run's first to the end of the row.
+    room: usize,
+    /// A combining mark may join a character in the last column.
+    margin_marks: bool,
+    /// A blank in the run's colors and flags.
+    style: &'cells Cell,
+}
+
+/// What [`CellRun::write`] did.
+#[derive(Default)]
+struct WrittenRun {
+    /// Columns filled.
+    column: usize,
+    /// Bytes of the text taken.
+    taken: usize,
+    /// Characters taken, combining marks included.
+    writes: u64,
+    /// The last character taken.
+    last: Option<char>,
+    /// A cell got a combining mark, and so a box.
+    boxed: bool,
+}
+
+impl CellRun<'_> {
+    /// Write the leading characters of `text` that need neither a wrap nor another cell's help.
+    /// `DROPPING` says that a replaced cell can own rare attributes.
+    #[inline]
+    fn write<const DROPPING: bool>(self, text: &str, buffers: &mut RowBuffers) -> WrittenRun {
+        let Self { cells, room, margin_marks, style } = self;
+        let wide = |half| Cell::plain(' ', style.fg, style.bg, style.flags | half);
+        let (lead, follower) = (wide(CellFlags::WIDE), wide(CellFlags::WIDE_CONT));
+        let put = |buffers: &mut RowBuffers, slot: &mut Cell, template: &Cell| {
+            if DROPPING {
+                buffers.replace(slot, template.clone());
+            } else {
+                // When: DROPPING is false, the replaced cell owns nothing.
+                crate::line::stamp_cell(slot, template);
+            }
+        };
+        let mut run = WrittenRun::default();
+        for character in text.chars() {
+            let width = character_columns(character);
+            if width == 2 {
+                // When: `width` is two, a lead and its follower are written together.
+                let Some([first, second]) = cells.get_mut(run.column..run.column + 2) else {
+                    // When: get_mut finds no two columns, only the scalar writer may wrap or clip.
+                    break;
+                };
+                put(buffers, first, &lead);
+                first.ch = character;
+                put(buffers, second, &follower);
+            } else if width == 1 {
+                // When: `width` is one, the character fills one cell.
+                let Some(slot) = cells.get_mut(run.column) else {
+                    // When: get_mut finds no column, only the scalar writer may wrap.
+                    break;
+                };
+                put(buffers, slot, style);
+                slot.ch = character;
+            } else if width == 0 && run.column > 0 && (run.column < room || margin_marks) {
+                // When: `width` is zero, the mark joins the cell this run just wrote.
+                let mut index = run.column - 1;
+                if cells[index].flags.contains(CellFlags::WIDE_CONT) {
+                    index -= 1;
+                }
+                if !buffers.append_mark(&mut cells[index], character) {
+                    // When: append_mark finds the cluster full, the scalar writer drops the mark.
+                    break;
+                }
+                run.boxed = true;
+            } else {
+                // When: `width` is neither, or a mark would come after a newer stamp, only the scalar
+                // writer may combine, clip or keep the stamps in order.
+                break;
+            }
+            run.column += width;
+            run.taken += character.len_utf8();
+            run.writes += 1;
+            run.last = Some(character);
+        }
+        run
+    }
+}
+
 /// What columns `[start, end)` of a flat `line` allow. Columns in the row's known blank end repeat
 /// one cell, so only one of them is read.
 fn overwrite_kind(line: &Line, cells: &[Cell], start: usize, end: usize) -> Overwrite {
@@ -62,7 +150,7 @@ fn is_default_style(fg: Color, bg: Color, flags: CellFlags) -> bool {
 
 /// Append a zero-width character to the cluster of `cell`, or return false when it is full.
 pub(crate) fn append_mark(cell: &mut Cell, mark: char) -> bool {
-    let held = cell.extras().map_or(0, str::len);
+    let held = cell.extras_len();
     if held + mark.len_utf8() > MAX_CELL_EXTRAS_BYTES {
         // When: `held` leaves no room under MAX_CELL_EXTRAS_BYTES, the scalar writer drops the mark.
         return false;
@@ -178,7 +266,7 @@ impl Grid {
             return false;
         };
         if overwrite_kind(line, cells, start, end) == Overwrite::Repair {
-            // When: a wide pair is in the run, a neighboring column can need a repair.
+            // When: overwrite_kind is Repair, a wide pair in the run and a neighboring column can need a repair.
             return false;
         }
         let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);
@@ -198,14 +286,11 @@ impl Grid {
     }
 
     /// Whether `row` is written as text codes. The bottom row becomes one when it is blank and its
-    /// first run has the default style: it is about to scroll away.
+    /// first run is `plain`: it is about to scroll away.
     #[inline(always)]
-    fn holds_text(&mut self, row: u16, default_style: bool) -> bool {
+    fn holds_text(&mut self, row: u16, plain: bool) -> bool {
         self.visible[usize::from(row)].read().packed()
-            || (default_style
-                && self.cursor.col == 0
-                && row + 1 == self.rows
-                && self.start_text_row(row))
+            || (plain && self.cursor.col == 0 && row + 1 == self.rows && self.start_text_row(row))
     }
 
     /// Make a blank `row` an empty text row, or return false for any other row.
@@ -271,6 +356,14 @@ impl Grid {
         }
     }
 
+    /// [`Self::wrap_pending_line`] when `character` is one that starts the next row. A combining mark
+    /// still belongs to the row before it.
+    pub fn wrap_pending_text(&mut self, character: char, fill: Cell) {
+        if self.pending_wrap && (1..=2).contains(&character_columns(character)) {
+            self.wrap_pending_line(fill);
+        }
+    }
+
     /// Write the leading characters of `text` that fit on this row without wrapping, combining or
     /// wide-cell repair. Return the bytes taken and the last character written.
     pub fn put_text_run(
@@ -289,7 +382,8 @@ impl Grid {
         }
         let margin_marks = !self.owes_successor_stamp(row);
         let default_style = is_default_style(fg, bg, flags);
-        if self.holds_text(row as u16, default_style) {
+        // Text that does not start with ASCII seldom fits codes to its end, so it starts none.
+        if self.holds_text(row as u16, false) {
             // When: holds_text is true, the row is codes, and stays so only for text like it.
             let mut run = TextRun::default();
             if default_style && self.visible[row].read().takes_text_at(start) {
@@ -328,63 +422,14 @@ impl Grid {
         }
         let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);
         let line = self.visible[row].edit();
-        let narrow = Cell::plain(' ', fg, bg, flags);
-        let lead = Cell::plain(' ', fg, bg, flags | CellFlags::WIDE);
-        let follower = Cell::plain(' ', fg, bg, flags | CellFlags::WIDE_CONT);
         let (cells, facts) = line.run_cells_mut(start, reach);
-        let mut column = 0;
-        let write = |cell: &mut Cell, character: char, template: &Cell| {
-            if overwrite == Overwrite::Dropping {
-                // The replaced cell may own rare attributes.
-                *cell = template.clone();
-            } else {
-                // When: `overwrite` is not Dropping, the replaced cell owns nothing.
-                crate::line::stamp_cell(cell, template);
-            }
-            cell.ch = character;
+        let style = Cell::plain(' ', fg, bg, flags);
+        let run = CellRun { cells, room: cols - start, margin_marks, style: &style };
+        let written = match overwrite {
+            Overwrite::Dropping => run.write::<true>(text, &mut self.row_buffers),
+            _ => run.write::<false>(text, &mut self.row_buffers),
         };
-        let mut taken = 0;
-        let mut writes = 0u64;
-        let mut last = None;
-        let mut boxed = false;
-        for character in text.chars() {
-            let width = character_columns(character);
-            if width == 0 && column > 0 {
-                // When: `width` is zero, the mark joins the cell this run just wrote.
-                if start + column == cols && !margin_marks {
-                    // When: `margin_marks` is false, only the scalar writer keeps the stamps in order.
-                    break;
-                }
-                let mut lead = column - 1;
-                if cells[lead].flags.contains(CellFlags::WIDE_CONT) {
-                    lead -= 1;
-                }
-                if !append_mark(&mut cells[lead], character) {
-                    // When: append_mark finds the cluster full, the scalar writer drops the mark.
-                    break;
-                }
-                boxed = true;
-                taken += character.len_utf8();
-                writes += 1;
-                last = Some(character);
-                continue;
-            }
-            if !(1..=2).contains(&width) || column + width > cells.len() {
-                // When: `width` does not fit here, only the scalar writer may wrap, clip or combine.
-                break;
-            }
-            if width == 2 {
-                write(&mut cells[column], character, &lead);
-                write(&mut cells[column + 1], ' ', &follower);
-            } else {
-                // When: `width` is one, the character takes a single cell.
-                write(&mut cells[column], character, &narrow);
-            }
-            column += width;
-            taken += character.len_utf8();
-            writes += 1;
-            last = Some(character);
-        }
+        let WrittenRun { column, taken, writes, last, boxed } = written;
         let facts = facts.boxed_if(boxed);
         line.restore_facts(facts, start, start + column, false);
         if writes == 0 {
@@ -518,7 +563,7 @@ impl Grid {
                 // When: `self.visible[row]` at `column` is still `WIDE_CONT`, no valid lead cell exists.
                 return;
             }
-            let existing_len = self.visible[row].read()[column].extras().map_or(0, str::len);
+            let existing_len = self.visible[row].read()[column].extras_len();
             if existing_len.saturating_add(character.len_utf8()) > MAX_CELL_EXTRAS_BYTES {
                 // When: `existing_len + character.len_utf8()` exceeds `MAX_CELL_EXTRAS_BYTES`, drop `character`.
                 return;

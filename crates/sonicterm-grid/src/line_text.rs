@@ -63,6 +63,22 @@ impl RowBuffers {
         }
     }
 
+    /// Join a combining `mark` to `cell`, in a kept box when it needs one. Returns false when its
+    /// cluster is full.
+    #[inline]
+    pub(crate) fn append_mark(&mut self, cell: &mut Cell, mark: char) -> bool {
+        if !cell.has_fat() {
+            // When: has_fat is false, the mark needs a box this cell does not own yet.
+            if let Some(mut boxed) = self.marked.pop() {
+                // When: marked had a box, it holds the mark and nothing is allocated.
+                boxed.reuse_with_mark(cell, mark);
+                *cell = boxed;
+                return true;
+            }
+        }
+        crate::grid::append_mark(cell, mark)
+    }
+
     /// Make `slot` a copy of `template`, which owns a box, without allocating one when either `slot`
     /// has a box or one is kept here.
     #[inline]
@@ -142,6 +158,7 @@ impl Line {
         for slot in self.as_vec_mut().iter_mut().filter(|slot| slot.has_fat()) {
             buffers.replace(slot, Cell::default());
         }
+        self.row.set_unboxed();
     }
 
     /// Whether this is a flat row of default blanks that can become a text row.
