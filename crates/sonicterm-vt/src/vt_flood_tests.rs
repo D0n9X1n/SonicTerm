@@ -12,7 +12,7 @@ impl Random {
         (self.0 >> 11) as usize % limit
     }
 
-    fn pick<'item>(&mut self, items: &[&'item str]) -> &'item str {
+    fn pick<'item>(&mut self, items: &[&'item [u8]]) -> &'item [u8] {
         items[self.below(items.len())]
     }
 }
@@ -26,11 +26,18 @@ fn parser(columns: u16, rows: u16, history: usize) -> Parser {
 
 /// Feed `stream` whole to one parser and byte by byte to another, which can never look ahead, and
 /// compare everything a caller can see. Returns how many bytes the first one did not write.
-fn check(columns: u16, rows: u16, history: usize, stream: &str, context: &str) -> usize {
+fn check(
+    columns: u16,
+    rows: u16,
+    history: usize,
+    stream: impl AsRef<[u8]>,
+    context: &str,
+) -> usize {
+    let stream = stream.as_ref();
     let mut whole = parser(columns, rows, history);
     let mut cut = parser(columns, rows, history);
-    whole.advance(stream.as_bytes());
-    for byte in stream.as_bytes() {
+    whole.advance(stream);
+    for byte in stream {
         cut.advance(std::slice::from_ref(byte));
     }
     assert_eq!(cut.performer.unseen_bytes, 0, "{context}: one byte is no screen");
@@ -48,7 +55,7 @@ fn lines(count: usize) -> String {
 #[test]
 fn a_flood_of_lines_reaches_history_unwritten() {
     for history in [1, 7, 40, 10_000] {
-        let taken = check(20, 6, history, &lines(300), &format!("history {history}"));
+        let taken = check(20, 6, history, lines(300), &format!("history {history}"));
         assert!(taken > 2_500, "{taken} bytes with history {history}");
     }
 }
@@ -63,7 +70,7 @@ fn a_flood_that_no_history_keeps_is_skipped() {
         ("region without history", 0, "\x1b[3;6r\x1b[6;1H"),
     ];
     for (context, history, setup) in cases {
-        let taken = check(20, 6, history, &format!("{setup}{}after", lines(300)), context);
+        let taken = check(20, 6, history, format!("{setup}{}after", lines(300)), context);
         assert!(taken > 2_500, "{taken} bytes: {context}");
     }
 }
@@ -123,70 +130,133 @@ fn text_that_is_not_plain_or_covers_old_text_is_written() {
         "\x1b[6;1Hold text on the row\x1b[5;1H\r\n",
         "\x1b[4h",
         "\x1b(0",
+        "\x1b[20h",
+        "\x1b[58;5;44m\u{e9}\r\n",
+        "\x1b[4:3m\x1b[24m\u{e9}\r\n",
     ];
     for setup in setups {
         for screen in ["", "\x1b[?1049h"] {
             let stream = format!("{screen}{setup}{}\x1b]133;D;0\x1b\\", lines(200));
-            check(20, 6, 40, &stream, &format!("{screen:?} {setup:?}"));
+            check(20, 6, 40, stream, &format!("{screen:?} {setup:?}"));
         }
     }
 }
 
-/// Random mixes of everything above, on screens and histories of many sizes.
+/// A byte that opens a string swallows the line feeds behind it, so they push nothing off the screen.
+#[test]
+fn line_feeds_inside_a_string_are_not_counted() {
+    for string in [
+        &b"\x9fignored;\n\n\n\n\n\n\n\n\x9c"[..],
+        b"\xc2\x9f\n\n\n\n\n\n\n\n",
+        b"\xff\n\n\n\n\n\n\n",
+    ] {
+        for setup in ["", "\x1b[?1049h"] {
+            let stream = [setup.as_bytes(), b"A\r\nB\r\nC\r\nD\r\n", string].concat();
+            check(8, 3, 40, stream, &format!("{setup:?} {:?}", string.escape_ascii().to_string()));
+        }
+    }
+}
+
+/// A row that said that the one above it ends in padding holds none of that once other text is in it.
+#[test]
+fn a_reused_history_row_forgets_the_wrap_it_had() {
+    let mut whole = parser(4, 2, 4);
+    let mut cut = parser(4, 2, 4);
+    let pieces = [
+        "abc\u{4e2d}\rxyzz",
+        "\r\n",
+        "\r\n",
+        "\r\nABCDEFGH\r\nx\r\ny\r\nz\r\n",
+        "1\r\n2\r\n3\r\n4\r\n",
+    ];
+    for piece in pieces {
+        whole.advance(piece.as_bytes());
+        for byte in piece.as_bytes() {
+            cut.advance(std::slice::from_ref(byte));
+        }
+        assert_same_output(&whole, &cut, piece);
+    }
+    assert!(whole.performer.unseen_bytes > 0);
+}
+
+/// Random mixes of everything above, on screens and histories of many sizes, in several pieces.
 #[test]
 fn random_floods_match_the_writer() {
-    let pieces = [
-        "y\r\n",
-        "\r\n",
-        "\n",
-        "\r",
-        "\t",
-        "word ",
-        "a longer piece of text ",
-        "\u{4e2d}",
-        "\u{6587}\u{5b57}",
-        "e\u{301}",
-        "\u{1f600}",
-        "\u{2500}\u{2502}",
-        "\r\n",
-        "\r\n",
-        "\r\n",
-        "text\r\n",
-        "text\r\n",
+    let pieces: [&[u8]; 22] = [
+        b"y\r\n",
+        b"\r\n",
+        b"\n",
+        b"\r",
+        b"\t",
+        b"word ",
+        b"a longer piece of text ",
+        "\u{4e2d}".as_bytes(),
+        "\u{6587}\u{5b57}".as_bytes(),
+        "e\u{301}".as_bytes(),
+        "\u{1f600}".as_bytes(),
+        "\u{2500}\u{2502}".as_bytes(),
+        b"\r\n",
+        b"\r\n",
+        b"\r\n",
+        b"text\r\n",
+        b"text\r\n",
+        b"\r\r\n",
+        b"abcdefghijklmnopqrstuvwxyz\r\n",
+        "\u{4e2d}\u{6587}\r\n".as_bytes(),
+        b"tab\tbed\r\n",
+        b"\r\n\r\n",
     ];
-    let functions = [
-        "\x1b[31m",
-        "\x1b[m",
-        "\x1b[2A",
-        "\x1b[H",
-        "\x1b[2;4r",
-        "\x1b[r",
-        "\x1b[J",
-        "\x1b[?1049h",
-        "\x1b[?1049l",
-        "\x1b[?7l",
-        "\x1b[?7h",
-        "\x1bH",
-        "\x1b[S",
-        "\x1b]133;A\x07",
-        "\x1b]133;B\x07",
-        "\x1b]133;C\x07",
-        "\u{8}",
+    let functions: [&[u8]; 27] = [
+        b"\x1b[31m",
+        b"\x1b[m",
+        b"\x1b[2A",
+        b"\x1b[H",
+        b"\x1b[2;4r",
+        b"\x1b[r",
+        b"\x1b[J",
+        b"\x1b[?1049h",
+        b"\x1b[?1049l",
+        b"\x1b[?7l",
+        b"\x1b[?7h",
+        b"\x1bH",
+        b"\x1b[S",
+        b"\x1b]133;A\x07",
+        b"\x1b]133;B\x07",
+        b"\x1b]133;C\x07",
+        b"\x08",
+        b"\x1b[20h",
+        b"\x1b[20l",
+        b"\x1b[58;5;44m",
+        b"\x1b[59m",
+        b"\x9f\n\n\n\n\x9c",
+        b"\xc2\x85",
+        b"\xe4\xb8",
+        b"\xff",
+        b"\x1b[?2027h",
+        b"\x1b[?2027l",
     ];
     let mut taken = 0;
     for seed in 1..=400u64 {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let mut stream = String::new();
-        for _ in 0..random.below(12) + 1 {
-            stream.push_str(random.pick(&functions));
-            for _ in 0..random.below(200) {
-                stream.push_str(random.pick(&pieces));
-            }
-        }
         let (columns, rows) = (random.below(24) as u16 + 1, random.below(8) as u16 + 1);
         let history = [0, 1, 5, 50, 1000][random.below(5)];
-        let context = format!("seed {seed}, {columns}x{rows}, history {history}");
-        taken += check(columns, rows, history, &stream, &context);
+        let mut whole = parser(columns, rows, history);
+        let mut cut = parser(columns, rows, history);
+        for step in 0..random.below(12) + 1 {
+            let mut stream = random.pick(&functions).to_vec();
+            for _ in 0..random.below(200) {
+                stream.extend_from_slice(random.pick(&pieces));
+            }
+            whole.advance(&stream);
+            for byte in &stream {
+                cut.advance(std::slice::from_ref(byte));
+            }
+            let context = format!("seed {seed} step {step}, {columns}x{rows}, history {history}");
+            assert_same_output(&whole, &cut, &context);
+            let evicted = [&whole, &cut].map(|parser| parser.grid().scrollback_evicted());
+            assert_eq!(evicted[0], evicted[1], "{context}: evicted");
+        }
+        taken += whole.performer.unseen_bytes;
     }
     assert!(taken > 20_000, "only {taken} bytes were taken");
 }

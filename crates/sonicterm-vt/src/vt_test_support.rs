@@ -68,6 +68,11 @@ pub(super) fn assert_same_output(actual: &Parser, expected: &Parser, context: &s
         }
         // Line equality covers every cell, its flags and the incoming soft-wrap mark.
         assert_eq!(&line, other_line, "{context}: row {row}");
+        assert_eq!(
+            line.wrap_padded(),
+            other_line.wrap_padded(),
+            "{context}: padding above row {row}"
+        );
     }
 }
 

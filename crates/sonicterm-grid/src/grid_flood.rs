@@ -7,7 +7,8 @@
 use super::*;
 use crate::line::{character_columns, LineStorage};
 
-/// The length of the start of `bytes` that is text, tabs and line ends. Text beyond ASCII is not checked here.
+/// The length of the start of `bytes` that is valid text, tabs and line ends. Every line feed in it is one: a byte
+/// that opens a string, which would swallow those behind it, is no valid text.
 #[must_use]
 pub fn flowing_text_len(bytes: &[u8]) -> usize {
     let stops = |byte: u8| {
@@ -24,7 +25,8 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
         length += block.len();
     }
     let rest = &bytes[length..];
-    length + rest.iter().position(|byte| stops(*byte)).unwrap_or(rest.len())
+    length += rest.iter().position(|byte| stops(*byte)).unwrap_or(rest.len());
+    std::str::from_utf8(&bytes[..length]).map_or_else(|error| error.valid_up_to(), str::len)
 }
 
 /// The offset in `text` behind the newest line feed that `line_count` others follow.

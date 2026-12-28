@@ -39,8 +39,8 @@ impl Performer {
             let length = flowing_text_len(&bytes[offset..]);
             *ahead = TextAhead { end: offset + length, last_screen: offset, refused: 0 };
         }
-        if self.tap.is_some() || self.charsets.graphics_active() {
-            // When: a tap or a character set needs each character, all of it is written.
+        if self.tap.is_some() || self.charsets.graphics_active() || self.newline_mode {
+            // When: a tap, a character set or newline_mode changes what a character does, all of it is written.
             return 0;
         }
         // With mode 2027 on, only the writer knows which characters share a cell.
@@ -79,6 +79,8 @@ impl Performer {
             && self.bg == Color::Default
             && self.graphic_flags().is_empty()
             && self.current_hyperlink.is_none()
+            && self.underline_style == UnderlineStyle::Single
+            && self.underline_color.is_none()
     }
 }
 

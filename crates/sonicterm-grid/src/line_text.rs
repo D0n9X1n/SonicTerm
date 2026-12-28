@@ -229,6 +229,8 @@ impl Line {
             && row.cells.capacity() == 0
             && PackedRow::fits(row.codes.capacity(), kept.len() + 1));
         if fits {
+            // What was known about the old text, such as a wrap before a wide character, is not true of the new.
+            self.row.reset_stamp_keeping_unboxed();
             if let LineStorage::Packed { row, .. } = self.row.storage_mut() {
                 row.codes.clear();
                 row.codes.extend_from_slice(kept);
