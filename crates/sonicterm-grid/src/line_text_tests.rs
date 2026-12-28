@@ -325,3 +325,39 @@ fn a_budget_gives_up_the_same_lines_however_output_is_split() {
         assert_eq!(retained[0], retained[1], "{views:?} with {tail} more characters");
     }
 }
+
+/// A full history evicts one row for each new one, so text of marked letters must not free every
+/// letter's box and allocate it again. The boxes of an evicted row are kept in every form it can
+/// have, and never more of them than one row needs.
+#[test]
+fn an_evicted_row_lends_the_boxes_of_its_marks() {
+    let letters = |count: usize| {
+        Line::from_flat({
+            let mut cells = vec![Cell::default(); 120];
+            for (index, cell) in cells[..count].iter_mut().enumerate() {
+                cell.ch = char::from(b'a' + index as u8 % 26);
+                cell.push_extra('\u{301}');
+            }
+            cells
+        })
+    };
+    for (count, compact, kept) in [
+        (40, true, 40), // packed as it left the screen
+        (80, true, 80), // trimmed: more letters than a palette holds
+        (119, false, 119),
+    ] {
+        let mut line = letters(count);
+        if compact {
+            line.compact_for_history(&mut None).expect("the row has blanks to give up");
+        }
+        let mut buffers = RowBuffers::default();
+        line.take_emptied(&mut buffers);
+        assert_eq!(buffers.marked.len(), kept);
+        letters(119).take_emptied(&mut buffers);
+        assert_eq!(buffers.marked.len(), MAX_MARKED_CELLS);
+        let mut cell = Cell::plain('x', Color::Default, Color::Default, CellFlags::empty());
+        assert!(buffers.append_mark(&mut cell, '\u{302}'));
+        assert_eq!((cell.ch, cell.extras()), ('x', Some("\u{302}")));
+        assert_eq!(buffers.marked.len(), MAX_MARKED_CELLS - 1);
+    }
+}

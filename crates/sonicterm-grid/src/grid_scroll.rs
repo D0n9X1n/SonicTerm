@@ -86,7 +86,9 @@ impl Grid {
             if self.scrollback.len() >= self.scrollback_limit {
                 let oldest = self.evict_oldest_row();
                 // A row a view still reads keeps its buffers.
-                spare = oldest.and_then(|mut slot| slot.unique().map(Line::take_emptied));
+                let buffers = &mut self.row_buffers;
+                spare = oldest
+                    .and_then(|mut slot| slot.unique().map(|line| line.take_emptied(buffers)));
             }
             let buffers = &mut self.row_buffers;
             let packed =

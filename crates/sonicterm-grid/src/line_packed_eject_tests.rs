@@ -155,7 +155,7 @@ fn an_eject_reuses_only_buffers_that_fit_and_keeps_nothing_in_them() {
         } else {
             assert!(line.pack_for_history(&mut None).is_some());
         }
-        let storage = line.take_emptied();
+        let storage = line.take_emptied(&mut RowBuffers::default());
         assert!(line.is_empty() && line.storage().is_flat());
         storage
     };
@@ -213,7 +213,7 @@ fn an_eject_leaves_other_evicted_forms_to_the_caller() {
         for colored in [false, true] {
             let mut evicted = Line::from_flat(padded((0..4).map(|index| rich(index, true)), 80));
             shape(&mut evicted);
-            let mut spare = Some(evicted.take_emptied());
+            let mut spare = Some(evicted.take_emptied(&mut RowBuffers::default()));
             let mut source = padded([plain('b')], 80);
             if colored {
                 source[0].fg = Color::Rgb(1, 2, 3);

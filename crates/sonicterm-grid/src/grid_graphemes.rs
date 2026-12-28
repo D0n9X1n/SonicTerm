@@ -96,8 +96,9 @@ impl Grid {
             // When: `length` leaves no room in MAX_CELL_EXTRAS_BYTES, drop `character`.
             return;
         }
+        self.expand_text_row(self.cursor.row);
         let lead = &mut self.visible[row].edit_cells()[column];
-        lead.push_extra(character);
+        self.row_buffers.append_mark(lead, character);
         // A wide lead cell also covers the column after `column`.
         let lead_width = if lead.flags.contains(CellFlags::WIDE) { 2 } else { 1 };
         self.mark_row(self.cursor.row);

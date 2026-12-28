@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::hyperlink::HyperlinkId;
+use crate::line::RowBuffers;
 
 fn styled(character: char, color: Color, flags: CellFlags) -> Cell {
     Cell::plain(character, color, Color::Default, flags)
@@ -146,7 +147,7 @@ fn a_colored_row_reads_as_before_and_returns_its_buffer_blank() {
 fn an_evicted_colored_row_lends_its_buffer_to_one_of_similar_length() {
     let mut oldest = Line::from_flat(log_line(WORDS, 20, 120));
     oldest.compact_for_history(&mut None).unwrap();
-    let mut spare = Some(oldest.take_emptied());
+    let mut spare = Some(oldest.take_emptied(&mut RowBuffers::default()));
     let mut line = Line::from_flat(log_line(&WORDS[5..], 90, 120));
     assert!(!line.compact_for_history(&mut spare).unwrap().allocated);
     assert!(spare.is_none());
@@ -154,7 +155,7 @@ fn an_evicted_colored_row_lends_its_buffer_to_one_of_similar_length() {
 
     let mut wide = Line::from_flat(log_line(&WORDS.repeat(9), 20, 500));
     wide.compact_for_history(&mut None).unwrap();
-    let mut spare = Some(wide.take_emptied());
+    let mut spare = Some(wide.take_emptied(&mut RowBuffers::default()));
     assert!(line_after(&mut spare).allocated && spare.is_some());
 }
 

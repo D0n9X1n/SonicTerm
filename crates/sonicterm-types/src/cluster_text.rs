@@ -33,6 +33,14 @@ impl ClusterText {
         }
     }
 
+    /// The bytes of the characters, which comparing needs no check of.
+    fn as_bytes(&self) -> &[u8] {
+        match &self.0 {
+            Repr::Inline { length, bytes } => &bytes[..usize::from(*length)],
+            Repr::Heap(text) => text.as_bytes(),
+        }
+    }
+
     /// The length of the text in bytes, which is not read for it.
     #[must_use]
     pub fn byte_len(&self) -> usize {
@@ -99,7 +107,7 @@ impl std::fmt::Debug for ClusterText {
 
 impl PartialEq for ClusterText {
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -107,7 +115,7 @@ impl Eq for ClusterText {}
 
 impl Hash for ClusterText {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state);
+        self.as_bytes().hash(state);
     }
 }
 

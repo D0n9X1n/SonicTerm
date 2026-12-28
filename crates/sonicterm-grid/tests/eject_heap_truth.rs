@@ -208,7 +208,8 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
     grid.scroll_up(1);
     // The full-width span is uniformly rich. The blank scroll fill needs none of those
     // payloads, so only the single cluster buffer may allocate.
-    for span in [1, 10, 20, 40, 80] {
+    // The first evicted row with rare attributes also makes the pool that keeps their boxes.
+    for (round, span) in [1, 1, 1, 1, 10, 20, 40, 80].into_iter().enumerate() {
         let row = grid.row_mut(0);
         for (column, cell) in row.iter_mut().enumerate() {
             if column < 40 || span == 80 {
@@ -225,7 +226,7 @@ fn cold_history_eject_allocates_only_the_final_row_buffer() {
         let storage = grid.row_storage_allocs();
         let before = alloc_events();
         grid.scroll_up(1);
-        assert_eq!(alloc_events() - before, 1, "span {span}");
+        assert_eq!(alloc_events() - before, 1 + usize::from(round == 2), "span {span}");
         assert_eq!(grid.row_storage_allocs() - storage, 1);
         let reads = alloc_events();
         let stored = grid.scrollback_row(1).unwrap();

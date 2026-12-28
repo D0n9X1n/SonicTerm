@@ -34,23 +34,20 @@ pub(crate) struct RowBuffers {
 const MAX_MARKED_CELLS: usize = 128;
 
 impl RowBuffers {
-    /// Keep the boxes of an evicted packed row, whose buffers the arriving row takes next.
-    fn keep_marks(&mut self, evicted: &mut Option<LineStorage>) {
-        let Some(LineStorage::Packed { row, .. }) = evicted else {
-            // When: `evicted` is not Packed, its cells are dropped with it.
-            return;
-        };
-        if row.fat == 0 {
-            // When: `fat` is zero, no cell owns a box.
-            return;
+    /// Drop the cells of an evicted row, whose buffer another row takes next, and keep their boxes.
+    pub(crate) fn empty(&mut self, cells: &mut Vec<Cell>) {
+        for cell in cells.drain(..) {
+            self.keep(cell);
         }
-        // A palette holds at most half of what is kept, which leaves boxes of other rows alone.
-        let limit = self.marked.len().max(MAX_PALETTE_CELLS);
-        for index in (0..row.cells.len()).rev() {
-            if self.marked.len() < limit && row.cells[index].rare_heap_bytes() == MARK_BOX_BYTES {
-                self.marked.push(row.cells.swap_remove(index));
-                row.fat -= MARK_BOX_BYTES as u32;
-            }
+    }
+
+    /// Keep `cell` for its box when it owns only one and there is room, else drop it.
+    #[inline]
+    fn keep(&mut self, cell: Cell) {
+        if self.marked.len() < MAX_MARKED_CELLS && cell.rare_heap_bytes() == MARK_BOX_BYTES {
+            // One allocation serves the grid's whole life.
+            self.marked.reserve_exact(MAX_MARKED_CELLS - self.marked.len());
+            self.marked.push(cell);
         }
     }
 
@@ -58,9 +55,7 @@ impl RowBuffers {
     #[inline]
     pub(crate) fn replace(&mut self, slot: &mut Cell, cell: Cell) {
         let old = std::mem::replace(slot, cell);
-        if self.marked.len() < MAX_MARKED_CELLS && old.rare_heap_bytes() == MARK_BOX_BYTES {
-            self.marked.push(old);
-        }
+        self.keep(old);
     }
 
     /// Join a combining `mark` to `cell`, in a kept box when it needs one. Returns false when its
@@ -414,7 +409,6 @@ impl Line {
             return None;
         }
         let len = *len;
-        buffers.keep_marks(evicted);
         let (packed, allocated) = row.copy_for_history(evicted);
         let packed = LineStorage::Packed { row: packed, len };
         if let LineStorage::Packed { mut row, .. } =

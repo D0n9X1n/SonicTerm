@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use super::{
     count_comparison, line_storage::cell_fat_bytes, refill_prefix, same_as_fill, Cell, CellFlags,
-    Ejected, Line, LineStorage,
+    Ejected, Line, LineStorage, RowBuffers,
 };
 use crate::grid::MAX_GRID_AXIS;
 use sonicterm_types::cell::Color;
@@ -113,6 +113,12 @@ impl PackedRow {
     pub(super) fn fat_bytes(&self) -> usize {
         debug_assert_eq!(self.fat as usize, self.cells.iter().map(cell_fat_bytes).sum::<usize>());
         self.fat as usize
+    }
+
+    /// Drop the palette, and keep the boxes its cells owned in `buffers`.
+    pub(super) fn empty_palette(&mut self, buffers: &mut RowBuffers) {
+        buffers.empty(&mut self.cells);
+        self.fat = 0;
     }
 
     /// Read what the palette owns after a change to it.

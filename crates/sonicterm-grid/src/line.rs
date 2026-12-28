@@ -338,8 +338,8 @@ impl Line {
     }
 
     /// See [`StampedStorage::take_emptied`].
-    pub(crate) fn take_emptied(&mut self) -> LineStorage {
-        self.row.take_emptied()
+    pub(crate) fn take_emptied(&mut self, buffers: &mut RowBuffers) -> LineStorage {
+        self.row.take_emptied(buffers)
     }
 
     fn trim_releasing(&mut self, allow_runs: bool) -> Option<Vec<Cell>> {

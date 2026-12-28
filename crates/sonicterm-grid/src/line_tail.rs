@@ -8,7 +8,7 @@
 //! wrong: a caller gets either named columns, which move the column past them, or the whole
 //! storage, which forgets it.
 
-use super::{line_packed::plain_ascii, same_as_fill, Cell, LineStorage};
+use super::{line_packed::plain_ascii, same_as_fill, Cell, LineStorage, RowBuffers};
 
 const SOFT_WRAPPED_FROM_PREVIOUS: u64 = 1 << 63;
 const TAIL_SHIFT: u32 = 55;
@@ -207,20 +207,24 @@ impl StampedStorage {
         }
     }
 
-    /// Take the storage out with its cells dropped but its buffers kept, leaving an empty row.
-    pub(super) fn take_emptied(&mut self) -> LineStorage {
+    /// Take the storage out with its cells dropped, leaving an empty row. Its buffers stay, and
+    /// `buffers` keeps the boxes the cells owned.
+    pub(super) fn take_emptied(&mut self, buffers: &mut RowBuffers) -> LineStorage {
         let unboxed = self.unboxed();
         let mut storage = std::mem::replace(self.storage_mut(), LineStorage::Flat(Vec::new()));
-        if let LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } = &mut storage {
-            // When: the storage is Flat or Trimmed, its cell buffer can become another row's.
-            if unboxed {
-                // When: `unboxed` is known, forgetting the cells leaks nothing.
+        match &mut storage {
+            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } if unboxed => {
                 // SAFETY: zero is within capacity, and UNBOXED cells own no box that would leak.
                 unsafe { cells.set_len(0) };
-            } else {
-                // When: `unboxed` is not known, the vector drops whatever the cells own.
-                cells.clear();
             }
+            LineStorage::Flat(cells) | LineStorage::Trimmed { cells, .. } => buffers.empty(cells),
+            LineStorage::Packed { row, .. } => {
+                // Dropping a palette that owns nothing is left to the row that takes its buffer.
+                if row.fat_bytes() > 0 {
+                    row.empty_palette(buffers);
+                }
+            }
+            LineStorage::Cluster(_) | LineStorage::Colored(_) => {}
         }
         storage
     }
