@@ -22,6 +22,23 @@ fn program_osc_number(prefix: &[u8]) -> Option<u16> {
     is_program_osc(u16::try_from(value).ok()?).then_some(value as u16)
 }
 
+/// Whether `prefix` is a whole OSC number that no part of SonicTerm acts on, in any spelling.
+fn is_unknown_osc(prefix: &[u8]) -> bool {
+    let Some(digits) = prefix.strip_suffix(b";").filter(|digits| !digits.is_empty()) else {
+        // When: strip_suffix finds no `;` behind a digit, the number is not complete.
+        return false;
+    };
+    let value = digits.iter().try_fold(0u16, |value, digit| {
+        let digit = digit.is_ascii_digit().then(|| u16::from(digit - b'0'))?;
+        value.checked_mul(10)?.checked_add(digit)
+    });
+    // Media, clipboard and program families are listed in every spelling vte may still see.
+    value.is_some_and(|code| {
+        !matches!(code, 0..=2 | 7..=9 | 22 | 52 | 99 | 133 | 777 | 1337 | 5522 | 7501)
+            && !vt_color::is_color_osc(code)
+    })
+}
+
 /// The raw capture's whole-payload bound for `code`; a longer payload is refused whole.
 pub(super) fn raw_osc_cap(code: u16) -> usize {
     if is_program_osc(code) {
@@ -238,6 +255,13 @@ impl Parser {
                     self.pending_esc = false;
                     self.raw_osc =
                         Some(RawOsc::Semantic { code, content: Vec::new(), pending_esc: false });
+                    return true;
+                }
+                if is_unknown_osc(prefix) {
+                    // When: is_unknown_osc holds, nothing will read the payload, so none of it is kept.
+                    self.inner = vte::Parser::new();
+                    self.pending_esc = false;
+                    self.raw_osc = Some(RawOsc::Refused { pending_esc: false });
                     return true;
                 }
                 // A digit run, optionally signed `+`, with room left in the probe may still become

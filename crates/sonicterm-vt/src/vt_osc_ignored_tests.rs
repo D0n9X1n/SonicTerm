@@ -504,3 +504,26 @@ fn ignores_sun_osc_l() {
 fn ignores_sun_osc_upper_l() {
     assert_ignored(b"Lsun icon");
 }
+
+/// A number nothing acts on is swallowed as it comes: no byte of it is kept or printed, however long it is
+/// and wherever it is cut, and BEL, ST, CAN or another escape sequence ends it.
+#[test]
+fn an_unknown_number_keeps_nothing_of_its_payload() {
+    let payload = "x;\u{4e2d}\n".repeat(40_000);
+    for number in ["3", "6", "006", "50", "9999", "65535"] {
+        for end in ["\x07", "\x1b\\", "\x18", "\x1b[1m", "\x1b7"] {
+            let mut parser =
+                Parser::new_with_staging_pool(Grid::new(20, 3), None, CaptureStagingPool::new());
+            let before = parser.retained_amount().bytes;
+            let stream = format!("\x1b]{number};{payload}").into_bytes();
+            for piece in stream.chunks(7_001) {
+                assert!(parser.advance(piece).is_empty());
+                assert!(parser.retained_amount().bytes <= before, "OSC {number} is kept");
+            }
+
+            assert!(parser.advance(format!("{end}ok").as_bytes()).is_empty());
+            let row: String = parser.grid().row(0).iter().map(|cell| cell.ch).collect();
+            assert_eq!(row.trim_end(), "ok", "OSC {number} before {end:?}");
+        }
+    }
+}

@@ -365,7 +365,7 @@ enum RawOsc {
     Clipboard(Box<vt_clipboard::ClipboardCollector>),
     /// Collecting one whole OSC 5522 packet, held until its terminator.
     KittyClipboard(Box<vt_kitty_clipboard::KittyClipboardCollector>),
-    /// Swallowing the rest of a refused over-cap `Semantic` payload through the same terminators
+    /// Swallowing an OSC nothing acts on, or the rest of a refused over-cap `Semantic` payload, through the same terminators
     /// an accepted one ends on, retaining nothing; `pending_esc` holds an ESC that may start ST.
     Refused { pending_esc: bool },
 }
