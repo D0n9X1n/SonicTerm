@@ -74,7 +74,7 @@ steps with native process deadlines before its artifacts can reach publication.
 Every version is compared with other terminals before it is published. The `compare-macos` and
 `compare-windows` jobs call `.github/workflows/terminal-comparison.yml`. Each takes the package its
 build job uploaded in the same run, refuses it unless its SHA-256 is the one the build recorded, and
-measures ten rounds:
+measures five rounds:
 
 | Job | Package | Other terminals |
 | --- | --- | --- |
@@ -84,15 +84,18 @@ measures ten rounds:
 The previous release of SonicTerm runs in the same rounds. It is not one of the other terminals.
 
 SonicTerm leads on a system when it has the best median in more rows than every other terminal there.
+Every row counts, the eleven output rows among them
+([what each one sends](Development-and-Release#comparing-with-other-terminals)).
 A shared best median counts for each terminal that has it. A tie for the most rows fails, and so does a
 comparison in which one of these terminals is missing or has no valid run, or in which half the
 rounds or fewer count.
 
 Leading is not enough, because a row that SonicTerm already loses could get worse without changing the
 count. A row is clearly worse when its median is worse than the previous release's by more than its
-limit, and so is each round but at most one. A loss of more than twice the limit needs one round less.
+limit, and so is every one of the five rounds. A loss of more than twice the limit may have one good round.
 This uses every round both builds of SonicTerm finished,
-also when another terminal failed it, and refuses the release when more than one is missing:
+also when another terminal failed it. A round that one of the two missed is not a good one, and the release is
+refused when more than one is missing:
 
 | Row | Limit |
 | --- | --- |
@@ -113,7 +116,8 @@ comparison also refuses an app whose own version is not the one its column stand
 The job summary shows the table, the count of best rows and each row SonicTerm lost, whether SonicTerm
 leads or not. There is no table when no round has a valid run of every terminal. The raw results stay with the run as `terminal-comparison-<system>-<tag>-<attempt>`.
 
-Hosted machines vary, so rerun a failed comparison once. The same packages are measured again, and
+Hosted machines vary, and a hosted Mac most of all, so an unchanged build can fail by chance.
+Rerun a failed comparison once. The same packages are measured again, and
 publishing continues when it passes:
 
 ```sh

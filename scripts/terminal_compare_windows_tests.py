@@ -37,7 +37,7 @@ windows_only = unittest.skipUnless(os.name == "nt", "it calls Windows")
 def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
     """A valid record of `terminal` that read every case at `speed_mib_s`."""
     cases = {}
-    for case in compare.CASES:
+    for case in compare.workload.CASES:
         size, digest = compare.payload_facts(case, 1)
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
                        "elapsed_ns": int(size / 1048576 * 1e9 / speed_mib_s)}
@@ -200,12 +200,12 @@ class WindowsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as printed:
             path = Path(folder, "out.json")
             path.write_text(json.dumps(data))
-            compare.report(types.SimpleNamespace(file=path, require_lead=False))
+            compare.table().report(types.SimpleNamespace(file=path, require_lead=False))
             self.assertIn("test, Windows 1, 120x32 cells, Consolas 14 px", printed.getvalue())
             self.assertNotIn("Ghostty", printed.getvalue())
             path.write_text(json.dumps({**data, "os": "macOS"}))
             with self.assertRaisesRegex(compare.Failed, "another setup"):
-                compare.report(types.SimpleNamespace(file=path, require_lead=False))
+                compare.table().report(types.SimpleNamespace(file=path, require_lead=False))
 
     @windows_only
     def test_a_programs_version_is_the_text_it_states(self):

@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -139,8 +139,8 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 `scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
-每一轮的先后顺序都会轮换，每个终端都领先过一次后，顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
-它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。这需要十轮，
+每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
+它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。这需要五轮，
 以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
 ```bash
@@ -167,7 +167,7 @@ python3 scripts/terminal-compare.py report /tmp/terminals.json
 人也可以为已发布的版本启动它，这里是在 Mac 上：
 
 ```bash
-gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=5
 ```
 
 该哈希是此版本 `mac-aarch64` DMG 的哈希，取自其 `SHA256SUMS.txt`。下载内容不符时会被拒绝。
@@ -198,6 +198,50 @@ Metal 绘制（`--wezterm-front-end WebGpu`）。报告中会注明这两点。�
   它可以保留更多行。
 - `screen` 场景在备用屏幕上原地重写各行，不统计帧数。
 - 结果只对该机器、这些版本和该设置成立。它不能作为 pull request 的证据；`Performance comparison` 才是。
+
+每个终端收到的数据完全相同，每个输出行都计入领先的统计。后六个场景发送的数据量是前五个的一半，让较慢的终端也能按时完成。
+每个场景之后，程序都会重置样式、滚动边界和备用屏幕：
+
+| 场景 | 发送的内容 |
+| --- | --- |
+| `plain` | 短文本行 |
+| `color` | 同样的行，每个词一种颜色 |
+| `unicode` | 同样的行，加上多种文字、宽字符和一个 emoji |
+| `wrapped` | 比窗口更宽的行 |
+| `screen` | 在备用屏幕上原地重写各行 |
+| `fullscreen` | 长度不一的行，使备用屏幕滚动 |
+| `region` | 同样的行，位于边界不断变化的滚动区域内 |
+| `controls` | 光标移动、擦除、带样式的文本段和次数不同的字符重复（`CSI Ps b`） |
+| `combining` | 带一到三个组合符号的字母 |
+| `strings` | 长度不一、任何终端都不显示的 OSC 字符串 |
+| `images` | 多种尺寸的小图片，用 kitty 图形协议上传后再删除，并关闭回复 |
+
+得到回答的查询证明终端已经处理完该场景，不证明它已经绘制出来。不支持 kitty 图形的终端只是跳过 `images` 的数据，因此它在这一行的
+数字表示跳过的速度。
+
+### 运行其他项目的基准测试
+
+`Upstream benchmarks` 工作流（`.github/workflows/upstream-benchmarks.yml`）在已发布的 SonicTerm 和其他终端中原样运行 kitty 的
+`kitten __benchmark__` 和 Alacritty 的 `vtebench`。只有人能启动它。它不作为任何门槛，其数字也不是上面那个对比的数字：
+
+```bash
+gh workflow run upstream-benchmarks.yml -f release=v<version> -f sha256=<hash> -f system=macos
+```
+
+| `system` | 取自 `SHA256SUMS.txt` 的哈希 | 其他终端 |
+| --- | --- | --- |
+| `macos` | `mac-aarch64` DMG | Ghostty、Alacritty 和 WezTerm |
+| `windows` | MSI | Windows Terminal、WezTerm 和 Rio；两个基准测试都在 WSL 1 中运行 |
+| `linux` | `.deb` | 虚拟显示器上的 kitty、Alacritty 和 WezTerm |
+
+工作由 `scripts/upstream-bench.py` 完成。`fetch` 下载 `scripts/upstream-bench.json` 与对比的固定信息中列出的文件，SHA-256 不符就拒绝。
+工作流从固定的 commit 构建 `vtebench`，并从固定的 crate 构建 Linux 版 Alacritty。`run` 为每个基准测试把每个终端各打开一次，
+使用与对比相同的网格和请求的历史行数。三轮同时运行，每轮在各自的机器上。
+
+- job summary 为每个基准测试显示一张表：各轮的中位数和范围。kitty 的单位是 MB/s，越大越好；`vtebench` 的单位是毫秒，越小越好。
+- 失败、漏掉场景、网格不符或超过时间限制的基准测试会列出原因，只失去它自己的结果。某个终端在所有轮次中都没有某个基准测试的结果时，工作流失败。
+- 原始结果包含每个终端的 CPU 时间和峰值内存，以 `upstream-benchmarks-<system>-<tag>-round-<number>-<attempt>` 保留在该次运行中。
+- 经过 WSL 的输出对每个终端都更慢，因此只能在同一张表内比较数字。
 
 ### 运行对比
 

@@ -38,9 +38,14 @@ fi
   "$ROOT/scripts/terminal-compare.py" \
   "$ROOT/scripts/terminal-compare_tests.py" \
   "$ROOT/scripts/terminal_compare_release.py" \
+  "$ROOT/scripts/terminal_compare_report.py" \
   "$ROOT/scripts/terminal_compare_windows.py" \
   "$ROOT/scripts/terminal_compare_windows_tests.py" \
   "$ROOT/scripts/terminal_compare_workflow_tests.py" \
+  "$ROOT/scripts/terminal_compare_workload.py" \
+  "$ROOT/scripts/terminal_compare_workload_tests.py" \
+  "$ROOT/scripts/upstream-bench.py" \
+  "$ROOT/scripts/upstream-bench_tests.py" \
   "$ROOT/scripts/perf-critical-path.py" \
   "$ROOT/scripts/perf-critical-path_tests.py" \
   "$ROOT/scripts/perf-flags.py" \
@@ -68,6 +73,8 @@ fi
   "$PY" terminal-compare_tests.py
   "$PY" terminal_compare_windows_tests.py
   "$PY" terminal_compare_workflow_tests.py
+  "$PY" terminal_compare_workload_tests.py
+  "$PY" upstream-bench_tests.py
   "$PY" perf-flags_tests.py
   "$PY" install-pinned-tool_tests.py
   "$PY" -I setup-windows-conpty_tests.py
@@ -80,7 +87,7 @@ fi
 # available locally or on another host, without requiring a second platform-specific installer.
 if command -v actionlint >/dev/null 2>&1; then
   actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml" \
-    "$ROOT/.github/workflows/terminal-comparison.yml"
+    "$ROOT/.github/workflows/terminal-comparison.yml" "$ROOT/.github/workflows/upstream-benchmarks.yml"
 fi
 
 exec "$PY" "$ROOT/scripts/check-workflow-supply-chain.py" --root "$ROOT"

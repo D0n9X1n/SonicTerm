@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -155,11 +155,12 @@ comparison ([Windows comparisons](#windows-comparisons)).
 WezTerm on one Mac. `fetch` downloads the builds pinned in
 `scripts/terminal-compare.json`, refuses one whose SHA-256 differs, and unpacks them
 into an empty folder without installing them. `run` opens each terminal in turn with the
-same grid, font and requested history and runs a small program in it. The order rotates
-from round to round, and turns around once every terminal has gone first. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
+same grid, font and requested history and runs a small program in it. The order changes
+from round to round: after as many rounds as terminals, each had every place once and each two of them ran next
+to each other twice. The next rounds turn that back to front. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
 has more best rows than every other terminal and no row is clearly worse than in the previous release
-([Release Process](Release-Process#comparison-with-other-terminals)). That needs the ten rounds and every terminal a release is
+([Release Process](Release-Process#comparison-with-other-terminals)). That needs the five rounds and every terminal a release is
 compared with, so a shorter comparison never shows a lead.
 
 ```bash
@@ -193,7 +194,7 @@ README and the [Performance](Performance-History) page show the numbers of the r
 A person can also start it for a published release, here on a Mac:
 
 ```bash
-gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=10
+gh workflow run terminal-comparison.yml -f release=v<version> -f sha256=<hash> -f blocks=5
 ```
 
 The hash is that of the release's `mac-aarch64` DMG, from its `SHA256SUMS.txt`. The download
@@ -235,6 +236,56 @@ What the numbers mean:
 - The `screen` case rewrites rows in place on the alternate screen. It counts no frames.
 - A result holds for that machine, those versions and that setup only. It is no evidence
   for a pull request; `Performance comparison` is.
+
+Every terminal gets the same bytes, and every output row counts for the lead. The last six cases send half as
+much as the first five, so that a slow terminal finishes in time. After each case the program resets styles,
+margins and the alternate screen:
+
+| Case | What it sends |
+| --- | --- |
+| `plain` | short lines of text |
+| `color` | the same with a color for every word |
+| `unicode` | the same with several scripts, wide characters and an emoji |
+| `wrapped` | lines wider than the window |
+| `screen` | rows rewritten in place on the alternate screen |
+| `fullscreen` | lines of mixed length that scroll the alternate screen |
+| `region` | the same lines inside a scroll region whose margins change |
+| `controls` | cursor moves, erases, styled runs and repeated characters (`CSI Ps b`) with varied counts |
+| `combining` | letters with one to three combining marks |
+| `strings` | OSC strings of varied length that no terminal shows |
+| `images` | small images in several sizes, uploaded with the kitty graphics protocol and deleted again, with replies turned off |
+
+The answered query proves that the terminal consumed a case, not that it drew it. A terminal without kitty
+graphics only skips the bytes of `images`, so its row there shows how fast it skips them.
+
+### Running other projects' benchmarks
+
+The `Upstream benchmarks` workflow (`.github/workflows/upstream-benchmarks.yml`) runs kitty's
+`kitten __benchmark__` and Alacritty's `vtebench`, unchanged, in a published SonicTerm and in other terminals.
+Only a person starts it. It gates nothing, and its numbers are not those of the comparison above:
+
+```bash
+gh workflow run upstream-benchmarks.yml -f release=v<version> -f sha256=<hash> -f system=macos
+```
+
+| `system` | Hash from `SHA256SUMS.txt` | Other terminals |
+| --- | --- | --- |
+| `macos` | the `mac-aarch64` DMG | Ghostty, Alacritty and WezTerm |
+| `windows` | the MSI | Windows Terminal, WezTerm and Rio; both benchmarks run in WSL 1 |
+| `linux` | the `.deb` | kitty, Alacritty and WezTerm on a virtual display |
+
+`scripts/upstream-bench.py` does the work. `fetch` downloads what `scripts/upstream-bench.json` and the pins of the
+comparison name and refuses a file with another SHA-256. The workflow builds `vtebench` from a pinned commit, and
+Alacritty for Linux from its pinned crate. `run` opens every terminal once for each benchmark, with the grid
+and requested history of the comparison. Three rounds run at the same time, each on a machine of its own.
+
+- The job summary shows one table for each benchmark: the median of the rounds with the range. kitty's counts MB/s, so
+  more is better; `vtebench` counts milliseconds, so less is better.
+- A benchmark that fails, skips a case, meets another grid or passes its time limit is listed with the reason
+  and costs only its own result. The workflow fails when a terminal has no result of a benchmark in any round.
+- The raw results, with each terminal's CPU time and peak memory, stay with the run as
+  `upstream-benchmarks-<system>-<tag>-round-<number>-<attempt>`.
+- A path through WSL is slower for every terminal, so compare numbers within one table only.
 
 ### Running a comparison
 

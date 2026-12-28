@@ -1,0 +1,51 @@
+{
+  "tools": {
+    "macos": {
+      "kitten": {
+        "version": "0.51.1",
+        "url": "https://github.com/kovidgoyal/kitty/releases/download/v0.51.1/kitten-darwin-arm64",
+        "sha256": "23ab050dd0143da094c01f1fcbb777ce470b53ce96c05e3798c94a90fca9d447"
+      }
+    },
+    "windows": {
+      "kitten": {
+        "version": "0.51.1",
+        "url": "https://github.com/kovidgoyal/kitty/releases/download/v0.51.1/kitten-linux-amd64",
+        "sha256": "086a767464c1cbbbe93ed0fcd656047d9771fb6b79d30cd00f5a81f8d2525d1d"
+      }
+    },
+    "linux": {
+      "kitten": {
+        "version": "0.51.1",
+        "url": "https://github.com/kovidgoyal/kitty/releases/download/v0.51.1/kitten-linux-amd64",
+        "sha256": "086a767464c1cbbbe93ed0fcd656047d9771fb6b79d30cd00f5a81f8d2525d1d"
+      },
+      "alacritty.crate": {
+        "version": "0.17.0",
+        "url": "https://static.crates.io/crates/alacritty/alacritty-0.17.0.crate",
+        "sha256": "7071586605718f8b93d55e3057da6d0e863b9237a5fb7face7a72770d3dd02bd"
+      }
+    }
+  },
+  "terminals": {
+    "windows": {
+      "wsl.tar.gz": {
+        "version": "24.04",
+        "url": "https://cloud-images.ubuntu.com/wsl/releases/24.04/20240423/ubuntu-noble-wsl-amd64-24.04lts.rootfs.tar.gz",
+        "sha256": "2a790896740b14d637dbdc583cce1ba081ac53b9e9cdb46dc09a2f73abbd9934"
+      }
+    },
+    "linux": {
+      "kitty.txz": {
+        "version": "0.51.1",
+        "url": "https://github.com/kovidgoyal/kitty/releases/download/v0.51.1/kitty-0.51.1-x86_64.txz",
+        "sha256": "d309be978f017dbdcccae175d281092fefe7c8bc64478fa620581604ab0b53c0"
+      },
+      "wezterm.deb": {
+        "version": "20240203",
+        "url": "https://github.com/wezterm/wezterm/releases/download/20240203-110809-5046fc22/wezterm-20240203-110809-5046fc22.Ubuntu22.04.deb",
+        "sha256": "86358dab5794a4fb63f7c91dd68d4fdc3da58faad648a58fc77d2bd51c7b0686"
+      }
+    }
+  }
+}

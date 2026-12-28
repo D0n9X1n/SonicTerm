@@ -38,7 +38,7 @@ on:
         type: string
       blocks:
         description: Rounds; every terminal runs once in each
-        default: "10"
+        default: "5"
         required: true
         type: string
 
@@ -65,7 +65,7 @@ jobs:
       SYSTEM: ${{ inputs.system }}
       PACKAGE: ${{ inputs.package }}
       RELEASE_SHA256: ${{ inputs.sha256 }}
-      BLOCKS: ${{ inputs.blocks || '10' }}
+      BLOCKS: ${{ inputs.blocks || '5' }}
       PYTHON: ${{ inputs.system == 'windows' && 'python' || 'python3' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

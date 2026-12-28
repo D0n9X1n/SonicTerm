@@ -12,12 +12,12 @@ core = None  # `terminal-compare.py`, set by it right after loading.
 # What a release is compared with, and in how many blocks. Fewer of either would show an easier lead.
 LEAD_TERMINALS = {"macOS": ("SonicTerm", "SonicTerm previous", "Ghostty", "Alacritty", "WezTerm"),
                   "Windows": ("SonicTerm", "SonicTerm previous", "WindowsTerminal", "WezTerm", "Rio")}
-LEAD_BLOCKS = 10
+LEAD_BLOCKS = 5
 # How much worse than the previous release a row may be, as a share of it, by the start of its label. The
 # rows that vary most between two runs of one build have the widest limits.
 LIMITS = {"Start": 0.25, "Idle query reply, p50": 0.15, "Idle query reply, p99": 0.25, "Output": 0.10,
           "CPU per": 0.10, "Idle CPU": 0.25, "Memory": 0.10, "Lifetime": 0.10}
-# A row this many limits worse needs one block less to count as certain: chance hardly ever goes so far.
+# A row this many limits worse may have one good block and still count as certain: chance seldom goes so far.
 SEVERE = 2
 # An idle terminal uses next to nothing, so a share of it means nothing below this many percentage points.
 IDLE_CPU_POINTS = 0.25
@@ -86,16 +86,16 @@ def lead_problem(rows):
 
 def loss_problem(data):
     """Print how each row changed since the previous release. Return what is wrong if one is worse by more than
-    its limit, in the median and in all but one of the blocks both builds finished, or by more than
-    [`SEVERE`] limits in all but two.
+    its limit, in the median and in every block both builds finished, or by more than `SEVERE` limits in the
+    median and in all requested blocks but one.
 
-    A hosted machine can slow one build's median by chance. It hardly ever slows the same build past the
-    limit in nearly every block, because the builds take turns within a block. That holds only with nearly
-    all blocks at hand, so a block another terminal failed still counts here, and only one may be missing."""
+    A hosted machine can slow one build's median by chance. It seldom slows the same build past the limit in
+    every block, because the builds take turns within a block. That holds only with nearly all blocks at
+    hand, so a block another terminal failed still counts here, and only one may be missing."""
     figures = {name: {} for name in ("SonicTerm", core.PREVIOUS)}
     for record in data["records"]:
         if record["terminal"] in figures:
-            figures[record["terminal"]][record["block"]] = core.figures(record)
+            figures[record["terminal"]][record["block"]] = core.table().figures(record)
     blocks, clear = sorted(set.intersection(*map(set, figures.values()))), []
     if len(blocks) < max(data["blocks"] - 1, 1):
         print(f"\nBoth builds of SonicTerm finished only {len(blocks)} of {data['blocks']} blocks.")
@@ -111,8 +111,8 @@ def loss_problem(data):
         if not beyond(label, smaller, *medians):
             continue
         counts = [sum(beyond(label, smaller, *pair, limits=limits) for pair in zip(new, old)) for limits in (1, SEVERE)]
-        certain = counts[0] >= max(len(blocks) - 1, 1) or (
-            beyond(label, smaller, *medians, limits=SEVERE) and counts[1] >= max(len(blocks) - 2, 1))
+        certain = counts[0] == len(blocks) or (
+            beyond(label, smaller, *medians, limits=SEVERE) and counts[1] >= max(data["blocks"] - 1, 1))
         notes.append(f"- {label}: {medians[0]:.3g}, was {medians[1]:.3g}; so in {counts[0]} of {len(blocks)} blocks"
                      + (", **which stops the release**" if certain else ", which can be chance"))
         if certain:

@@ -35,7 +35,7 @@ class RepositoryTests(unittest.TestCase):
         # rule above would still pass while that file went unchecked.
         found = {path.name for path in workflow_test_fixture.checker.workflow_paths(workflow_test_fixture._HERE.parent)}
         self.assertEqual(found, {"ci.yml", "perf.yml", "publish-wiki.yml", "release.yml",
-                                 "terminal-comparison.yml"})
+                                 "terminal-comparison.yml", "upstream-benchmarks.yml"})
 
     def test_every_repository_uses_is_pinned_to_a_sha(self):
         # Independent of the checker's own parser: re-derives the refs with a
@@ -320,7 +320,7 @@ jobs:
         # The mandatory syntax step must cover the opt-in comparison even when its PR label is absent.
         syntax = ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
                   ".github/workflows/perf.yml", ".github/workflows/release.yml",
-                  ".github/workflows/terminal-comparison.yml")
+                  ".github/workflows/terminal-comparison.yml", ".github/workflows/upstream-benchmarks.yml")
         gate = workflow_test_fixture.load_local_gate()
         with self.subTest(source="catalog"):
             self.assertEqual([step.argv for step in gate.STEPS if step.id == "workflow-syntax"], [syntax])
