@@ -3,14 +3,17 @@
 use std::sync::Arc;
 
 use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
-use sonicterm_grid::grid::Grid;
+use sonicterm_grid::grid::{CellFlags, Grid, ResizeHost};
 use sonicterm_render_model::InlineImage;
 use sonicterm_ui::copy_mode::{CopyModeState, QuickSelectState};
 use sonicterm_ui::pane::Rect;
 use sonicterm_ui::search::SearchState;
-use sonicterm_ui::selection::Selection;
+use sonicterm_ui::selection::{plain_text_from_grid_range, Selection};
+use sonicterm_vt::vt::Parser;
 
-use crate::app::{resize_panes_to_rects, App, WindowState};
+use super::CellHolders;
+use crate::app::window_keyboard::copy_mode_selected_text;
+use crate::app::{resize_panes_to_rects, App, PaneState, WindowState};
 
 /// A window with one pane of `cols` × `rows` cells that printed `text`.
 fn window_with(app: &mut App, cols: u16, rows: u16, text: &str) -> u64 {
@@ -377,13 +380,14 @@ fn a_selection_in_the_blank_end_of_a_line_takes_no_text() {
 }
 
 /// The prompt a shell draws again is cut at the new width. A selection that ends in the part that was cut
-/// goes, for no other cell has that text.
+/// goes, for no other cell has that text. A console wraps the prompt, and the selection stays.
 #[test]
 fn a_selection_in_the_cut_part_of_a_prompt_goes() {
     let text = "\x1b]133;A\x07$ \x1b]133;B\x07echo one two";
     let kept = selected_after(20, text, drag((0, 2), (0, 5)), &[(8, 6)]);
     assert_eq!(kept, [Some(("echo".into(), (0, 2), (0, 5)))]);
-    assert_eq!(selected_after(20, text, drag((0, 7), (0, 13)), &[(8, 6)]), [None]);
+    let wrapped = cfg!(windows).then(|| ("one two".into(), (0, 7), (1, 5)));
+    assert_eq!(selected_after(20, text, drag((0, 7), (0, 13)), &[(8, 6)]), [wrapped]);
 }
 
 /// A quick-select label copies its whole match, so it stays only while the screen shows all of it: neither
@@ -403,15 +407,327 @@ fn a_label_goes_when_part_of_its_text_is_cut() {
         let left = window.copy_mode.as_ref().and_then(|mode| mode.quick_select.as_ref());
         (count, left.map_or(0, |state| state.hints.len()))
     };
-    let path = "/home/user/project/file.txt";
-    let covering = format!("\x1b[?1049h{path}\n/tmp/ab");
+    let link = "http://example.com/file.txt";
+    let covering = format!("\x1b[?1049h{link}\nhttp://ab");
     assert_eq!(labels(30, &covering, (10, 6)), (2, 1), "clipped at ten columns");
     assert_eq!(labels(30, &covering, (40, 3)), (2, 2));
-    // The path wraps onto a second row, and the cursor is above it.
-    let wrapped = format!("/tmp/ab\n{path}\x1b[H");
+    // The address wraps onto a second row, and the cursor is above it.
+    let wrapped = format!("http://ab\n{link}\x1b[H");
     assert_eq!(labels(20, &wrapped, (20, 2)), (2, 1), "its second row was cut");
     assert_eq!(labels(20, &wrapped, (9, 6)), (2, 2), "wrapped again, and all of it shown");
-    // A prompt that the shell draws again is clipped on the primary screen too.
-    let typed = format!("\x1b]133;A\x07$ \x1b]133;B\x07{path}");
-    assert_eq!(labels(30, &typed, (10, 6)), (1, 0));
+    // A prompt that the shell draws again is clipped on the primary screen too, but not in a console.
+    let typed = format!("\x1b]133;A\x07$ \x1b]133;B\x07{link}");
+    assert_eq!(labels(30, &typed, (10, 6)), (1, usize::from(cfg!(windows))));
+}
+
+/// A pane of `cols` × 12 cells that printed `text`, with a selection, search and copy mode of its own.
+struct Held {
+    pane: PaneState,
+    selection: Option<Selection>,
+    select_anchor: (u64, u16),
+    search: Option<SearchState>,
+    copy_mode: Option<CopyModeState>,
+}
+
+impl Held {
+    fn new(cols: u16, text: &str) -> Self {
+        let mut parser = Parser::new(Grid::new(cols, 12));
+        parser.advance(text.replace('\n', "\r\n").as_bytes());
+        let pane = PaneState::new(Arc::new(parking_lot::Mutex::new(parser)), None);
+        Self { pane, selection: None, select_anchor: (0, 0), search: None, copy_mode: None }
+    }
+
+    /// Select the cells from `start` to `end` with the mouse, and as text in copy mode too.
+    fn select(&mut self, start: (u64, u16), end: (u64, u16), block: bool) {
+        let mut selection = Selection::new(start.0, start.1);
+        selection.extend(end.0, end.1);
+        (selection.block, selection.anchored) = (block, true);
+        let parser = self.pane.parser.lock();
+        let grid = parser.grid();
+        let bound = selection.with_content_state(1, grid.content_seq(), false, 0);
+        self.selection = Some(bound.with_content_fingerprint(grid));
+        self.select_anchor = start;
+        let mut mode = CopyModeState::new_at((end.1.into(), end.0 as usize));
+        mode.start_select();
+        mode.anchor = Some((start.1.into(), start.0 as usize));
+        self.copy_mode = Some(mode);
+    }
+
+    /// Resize to `cols` columns where `host` is behind the pane.
+    fn resize(&mut self, host: ResizeHost, cols: u16) {
+        self.resize_to(host, cols, 12);
+    }
+
+    fn resize_to(&mut self, host: ResizeHost, cols: u16, rows: u16) {
+        CellHolders {
+            pane_id: 1,
+            viewport: (&mut Default::default(), &mut None),
+            selection: &mut self.selection,
+            select_anchor: &mut self.select_anchor,
+            search: self.search.as_mut(),
+            copy_mode: &mut self.copy_mode,
+            images: &self.pane.inline_images,
+            image_charge: &self.pane.inline_media_charge,
+        }
+        .resize_for(host, &mut self.pane.parser.lock(), cols, rows);
+    }
+
+    /// The selected text, without the blanks at its end.
+    fn selected(&self) -> Option<String> {
+        let text = self.selection?.as_text(self.pane.parser.lock().grid());
+        Some(text.trim_end().to_owned())
+    }
+
+    /// The text of the range in copy mode, without the blanks at its end. The cursor is in view.
+    fn copied(&self) -> Option<String> {
+        let mode = self.copy_mode.as_ref().unwrap();
+        let parser = self.pane.parser.lock();
+        assert!(mode.cursor.0 < usize::from(parser.grid().cols), "{mode:?}");
+        let ((start, top), (end, bottom)) = mode.selected_range()?;
+        let (start, end) = ((start, top as u64), (end, bottom as u64));
+        Some(plain_text_from_grid_range(parser.grid(), start, end).trim_end().to_owned())
+    }
+
+    fn has(&self, (row, col): (u64, u16), flag: CellFlags) -> bool {
+        let parser = self.pane.parser.lock();
+        parser.grid().row_at_abs(row).unwrap()[usize::from(col)].flags.contains(flag)
+    }
+
+    /// Whether the cell is the blank before a wide character that did not fit.
+    fn is_padding(&self, (row, col): (u64, u16)) -> bool {
+        let parser = self.pane.parser.lock();
+        let below = parser.grid().row_at_abs(row + 1);
+        col + 1 == parser.grid().cols && below.is_some_and(|below| below.wrap_padded())
+    }
+}
+
+/// Lines with each kind of place at four columns: text, the padding before a wide character that wrapped,
+/// blanks inside and behind the text, full rows and an empty one.
+const PLACES: &str = "abc中de\nf  g文\n\nabcdef\nxy";
+
+/// Every pair of cells of the text above. The rows below it are cut when it needs their room.
+fn pairs_of_places() -> impl Iterator<Item = ((u64, u16), (u64, u16))> {
+    let cells = || (0..8_u64).flat_map(|row| (0..4_u16).map(move |col| (row, col)));
+    cells().flat_map(move |start| cells().map(move |end| (start, end)))
+}
+
+/// Every selection of the text above copies the same at every width and back at the first one, whichever
+/// places its ends are on, and so does a range in copy mode. Only one that covers no text at all may go.
+/// A block may go, but never copies anything else, and so may a range whose cursor has no place in view.
+#[test]
+fn a_selection_copies_the_same_text_from_any_place_to_any_other() {
+    for (start, end) in pairs_of_places() {
+        for (block, cols) in
+            [1, 2, 3, 5, 6, 8, 11].map(|cols| [(false, cols), (true, cols)]).concat()
+        {
+            let mut held = Held::new(4, PLACES);
+            held.select(start, end, block);
+            if cols == 1 && held.has(start.min(end), CellFlags::WIDE_CONT) {
+                // The half that a selection starts with is the whole character in one column.
+                continue;
+            }
+            let wide = [start, end].iter().any(|&cell| {
+                held.has(cell, CellFlags::WIDE) || held.has(cell, CellFlags::WIDE_CONT)
+            });
+            let exact = (cols > 1 || !wide) && !held.is_padding(start) && !held.is_padding(end);
+            let (selected, copied) = (held.selected().unwrap(), held.copied().unwrap());
+            let context = format!("{start:?}..{end:?}, block {block}, {cols} columns");
+            for width in [cols, 4] {
+                held.resize(ResizeHost::Pty, width);
+                match held.selected() {
+                    Some(text) => assert_eq!(text, selected, "{context}, now {width}"),
+                    None => assert!(block || selected.trim().is_empty(), "{context}, now {width}"),
+                }
+                if let Some(now) = held.selection.filter(|_| !block && cols > 1) {
+                    assert_eq!(held.select_anchor, now.start, "{context}: the drag's first cell");
+                }
+                let range = held.copied();
+                assert!(range.as_ref().is_none_or(|text| *text == copied), "{context}: {range:?}");
+                let at_blank = |parser: &PaneState, cell: (u64, u16)| {
+                    text_at(parser.parser.lock().grid(), cell, 1) == " "
+                };
+                let blank = at_blank(&Held::new(4, PLACES).pane, end);
+                assert!(range.is_some() || copied.trim().is_empty() || blank, "{context}");
+            }
+            if let Some(selection) = held.selection.filter(|_| exact) {
+                // A block has the same cells whichever of its corners is named first.
+                let ends =
+                    if block { selection.normalized() } else { (selection.start, selection.end) };
+                let mut drawn = Selection::new(start.0, start.1);
+                drawn.extend(end.0, end.1);
+                drawn.block = block;
+                let expected = if block { drawn.normalized() } else { (start, end) };
+                assert_eq!(ends, expected, "{context} and back");
+            }
+        }
+    }
+}
+
+/// A selection of any part of a prompt that is clipped for its shell copies the same or goes, also when only
+/// the text between its two ends was cut.
+#[test]
+fn a_selection_of_a_clipped_prompt_copies_the_same_or_goes() {
+    let text = "out\n\x1b]133;A\x07$ \x1b]133;B\x07echo one";
+    for (start, end) in (0..16).flat_map(|start| (start..16).map(move |end| (start, end))) {
+        for (block, top) in [(false, 1), (false, 0), (true, 1), (true, 0)] {
+            let mut held = Held::new(16, text);
+            held.select((top, start), (1, end), block);
+            let (selected, copied) = (held.selected().unwrap(), held.copied().unwrap());
+            let context = format!("{start}..{end} from row {top}, block {block}");
+            held.resize(ResizeHost::Pty, 6);
+            // The prompt has ten columns of text, of which six are left.
+            let cut = end >= 6 && (start < 10 || (!block && top == 0));
+            assert_eq!(held.selection.is_none(), cut, "{context}");
+            for cols in [6, 16] {
+                held.resize(ResizeHost::Pty, cols);
+                assert!(held.selected().is_none_or(|text| text == selected), "{context}");
+                assert!(held.copied().is_none_or(|text| text == copied), "{context}");
+            }
+            if let Some(selection) = held.selection {
+                assert_eq!((selection.start, selection.end), ((top, start), (1, end)));
+            }
+        }
+    }
+}
+
+/// The copy-mode cursor stays on the character it is on. Where there is none it stays in view.
+#[test]
+fn the_copy_mode_cursor_stays_on_its_character_or_in_view() {
+    let character = |held: &Held| {
+        let (col, row) = held.copy_mode.as_ref().unwrap().cursor;
+        let cell = (row as u64, col as u16);
+        let lead = cell.1 - u16::from(held.has(cell, CellFlags::WIDE_CONT));
+        text_at(held.pane.parser.lock().grid(), (cell.0, lead), 1)
+    };
+    for (row, col) in (0..9).flat_map(|row| (0..4).map(move |col| (row, col))) {
+        for cols in 1..12 {
+            let mut held = Held::new(4, PLACES);
+            held.copy_mode = Some(CopyModeState::new_at((col, row)));
+            let before = character(&held);
+            held.resize(ResizeHost::Pty, cols);
+            assert_eq!(held.copied(), None);
+            if before != " " {
+                assert_eq!(character(&held), before, "({row}, {col}) at {cols} columns");
+            }
+        }
+    }
+}
+
+/// Both cells of a wide character are one cell in a pane of one column. A range over them in copy mode still
+/// copies the character, and covers both again when there is room.
+#[test]
+fn a_copy_range_keeps_a_wide_character_in_one_column() {
+    let mut held = Held::new(8, "中");
+    held.select((0, 0), (0, 1), false);
+    let copied = |held: &Held| {
+        let mode = held.copy_mode.as_ref().unwrap();
+        copy_mode_selected_text(mode, held.pane.parser.lock().grid())
+    };
+    for cols in [1, 8] {
+        held.resize(ResizeHost::Pty, cols);
+        assert_eq!(copied(&held).as_deref(), Some("中"), "{cols} columns");
+    }
+    assert_eq!(held.copy_mode.unwrap().selected_range(), Some(((0, 0), (1, 0))));
+}
+
+/// Rows of a prompt that its shell draws again, and rows of the alternate screen, no longer continue each
+/// other at a new width. A range that takes such a row to its end copies the same or goes.
+#[test]
+fn a_range_over_rows_that_are_clipped_copies_the_same_or_goes() {
+    let prompt = "\x1b]133;A\x07$ \x1b]133;B\x07echo one two";
+    let covering = "\x1b[?1049h$ echo one two";
+    for (text, cols) in
+        [prompt, covering].iter().flat_map(|text| [3, 5, 12, 20].map(|cols| (*text, cols)))
+    {
+        for (start, end) in (0..24_u16).flat_map(|start| (start..24).map(move |end| (start, end))) {
+            let mut held = Held::new(8, text);
+            let cell = |place: u16| (u64::from(place / 8), place % 8);
+            held.select(cell(start), cell(end), false);
+            if text == covering {
+                // A selection there is checked against the screen by its content, not moved.
+                held.selection = None;
+            }
+            let (selected, copied) = (held.selected(), held.copied().unwrap());
+            for width in [cols, 8] {
+                held.resize(ResizeHost::Pty, width);
+                let context = format!("{start}..{end} at {cols} columns, now {width}: {text:?}");
+                let now = held.selected();
+                assert!(now.is_none() || now == selected, "{context}: {now:?}");
+                let now = held.copied();
+                assert!(now.as_ref().is_none_or(|text| *text == copied), "{context}: {now:?}");
+                let whole = start / 8 == end / 8 && end % 8 < cols;
+                assert!(now.is_some() || !whole || copied.is_empty(), "{context} is still there");
+            }
+        }
+    }
+}
+
+/// Only another width moves a place within its row. A lower or higher pane leaves the ends of a selection
+/// where they are, also on padding.
+#[test]
+fn a_new_height_leaves_every_place_in_its_column() {
+    for (start, end) in pairs_of_places() {
+        let mut held = Held::new(4, PLACES);
+        held.select(start, end, false);
+        let before = (held.selection.unwrap().start, held.selection.unwrap().end);
+        held.resize_to(ResizeHost::Pty, 4, 10);
+        let after = held.selection.map(|selection| (selection.start, selection.end));
+        assert_eq!(after, Some(before));
+    }
+}
+
+/// The focused match stays the focused one at every width, also when it goes on behind padding or in the
+/// next row, and with either host.
+#[test]
+fn the_focused_match_stays_focused_at_every_width() {
+    for (query, focused) in [("c中", 0), ("e", 0), ("e", 1), ("文", 0), ("def", 0), ("y", 0)] {
+        for (host, cols) in [ResizeHost::Pty, ResizeHost::Console]
+            .iter()
+            .flat_map(|host| (1..12).map(move |cols| (*host, cols)))
+        {
+            let mut held = Held::new(4, PLACES);
+            let mut search = SearchState::new();
+            search.query = query.into();
+            search.refresh(held.pane.parser.lock().grid());
+            (0..=focused).for_each(|_| search.next());
+            let count = search.matches.len();
+            assert_eq!(search.current, Some(focused), "{query}");
+            held.search = Some(search);
+            for width in [cols, 4] {
+                held.resize(host, width);
+                let search = held.search.as_mut().unwrap();
+                search.maybe_refresh_for_revision(held.pane.parser.lock().grid());
+                let now = (search.matches.len(), search.current);
+                assert_eq!(now, (count, Some(focused)), "{query} at {cols} on {host:?}");
+            }
+        }
+    }
+}
+
+/// Narrowing can fill history and drop its oldest rows. A range that started there goes, and one below them
+/// copies the same.
+#[test]
+fn a_range_that_started_in_a_dropped_row_goes() {
+    let text = "first\nabcdefgh\nijklmnop\nqrstuvwx\nlast";
+    for (row, kept) in [(0, false), (3, true)] {
+        let mut held = Held::new(8, text);
+        held.pane.parser.lock().grid_mut().set_scrollback_limit(1);
+        held.resize_to(ResizeHost::Pty, 8, 4);
+        held.select((row, 1), (4, 3), false);
+        let copied = held.copied();
+        held.resize_to(ResizeHost::Pty, 4, 4);
+        assert_eq!(held.selection.is_some(), kept, "row {row}");
+        assert_eq!(held.copied(), copied.filter(|_| kept), "row {row}");
+    }
+}
+
+/// A prompt higher than the screen starts in history. Text cut from it there ends a range over it too.
+#[test]
+fn a_range_over_a_clipped_prompt_in_history_goes() {
+    let mut held = Held::new(8, "\x1b]133;A\x07one long\ntwo long\n$ \x1b]133;B\x07echo");
+    held.resize_to(ResizeHost::Pty, 8, 1);
+    assert_eq!(held.pane.parser.lock().grid().scrollback_len(), 2);
+    held.select((0, 0), (2, 1), false);
+    held.resize_to(ResizeHost::Pty, 5, 1);
+    assert_eq!((held.selection, held.copied()), (None, None));
 }

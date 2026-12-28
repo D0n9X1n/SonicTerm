@@ -3,7 +3,9 @@
 
 use base64::Engine;
 
-use super::super::super::resize_anchors::CellHolders;
+use sonicterm_grid::grid::ResizeHost;
+
+use super::super::super::resize_anchors::{CellHolders, HOST};
 use super::super::spawn_pane_tests::pane_and_worker_handles;
 use super::spawn_pane_media_tests::{png, run};
 use super::*;
@@ -18,6 +20,11 @@ fn pane_with_text() -> (super::super::PaneState, PaneVtHandles) {
 
 /// Resize `pane` as its window does.
 fn resize(pane: &super::super::PaneState, cols: u16, rows: u16) {
+    resize_on(HOST, pane, (cols, rows));
+}
+
+/// Resize `pane` to `size` as its window does where `host` is behind it.
+fn resize_on(host: ResizeHost, pane: &super::super::PaneState, size: (u16, u16)) {
     CellHolders {
         pane_id: 1,
         viewport: (&mut Default::default(), &mut None),
@@ -28,7 +35,7 @@ fn resize(pane: &super::super::PaneState, cols: u16, rows: u16) {
         images: &pane.inline_images,
         image_charge: &pane.inline_media_charge,
     }
-    .resize(&mut pane.parser.lock(), cols, rows);
+    .resize_for(host, &mut pane.parser.lock(), size.0, size.1);
 }
 
 /// Feed `bytes`, and resize the pane to `size` while the image numbered `during` decodes.
@@ -39,6 +46,18 @@ fn run_resized(
     during: usize,
     size: (u16, u16),
 ) {
+    run_resized_on(HOST, pane, handles, bytes, during, &[size]);
+}
+
+/// [`run_resized`] where `host` is behind the pane, to each of `sizes` in turn.
+fn run_resized_on(
+    host: ResizeHost,
+    pane: &super::super::PaneState,
+    handles: &PaneVtHandles,
+    bytes: &str,
+    during: usize,
+    sizes: &[(u16, u16)],
+) {
     let mut decoded = 0;
     process_pane_vt_batch_with(
         handles,
@@ -48,7 +67,7 @@ fn run_resized(
         &mut SyncLatch::default(),
         |event| {
             if decoded == during {
-                resize(pane, size.0, size.1);
+                sizes.iter().for_each(|&size| resize_on(host, pane, size));
             }
             decoded += 1;
             crate::app::media::decode_inline_image(event)
@@ -197,4 +216,106 @@ fn an_image_right_of_the_text_returns_to_its_column() {
     assert_eq!(drawn(&pane), [(1, 30), (3, 60)]);
     resize(&pane, 80, 24);
     assert_eq!(drawn(&pane), [(0, 70), (2, 60)]);
+}
+
+/// Every image `pane` holds, by its kitty id, and the cell it is drawn at or `None` for data alone.
+fn stored(pane: &super::super::PaneState) -> Vec<(u32, Option<(u64, u16)>)> {
+    let images = pane.inline_images.lock();
+    let mut stored: Vec<_> = images
+        .iter()
+        .map(|image| {
+            let cell = (image.scroll_mark.wrapping_add(image.row.into()), image.col);
+            (image.kitty.unwrap().image_id, image.draws_at_anchor().then_some(cell))
+        })
+        .collect();
+    stored.sort_unstable();
+    stored
+}
+
+/// Screens of `cols` columns with each kind of place a cell can be: in text, on the padding before a wide
+/// character that wrapped, in a blank end, on a row that a line continues on, in a prompt that its shell
+/// draws again, and on the alternate screen. Four rows each.
+const SCREENS: [(u16, &str); 5] = [
+    (8, "\x1b[?1049habcdefghij\r\nx"),
+    (4, "abc中de\r\nx"),
+    (8, "\r\nabcdefghijk\r\n z"),
+    (4, "abcd\r\nef\r\n中文"),
+    (8, "out\r\n\x1b]133;A\x07$ \x1b]133;B\x07echo"),
+];
+
+const SIZES: [(u16, u16); 7] = [(1, 9), (2, 6), (3, 3), (4, 2), (6, 4), (8, 5), (20, 4)];
+
+/// What is left after `bytes`, whose last image decodes during the resize, is what is left when all of it was
+/// stored first. So it never matters how long an image takes to decode.
+fn assert_decode_time_does_not_matter(before: &str, bytes: &str, during: usize) {
+    for ((cols, text), size) in SCREENS.iter().flat_map(|screen| SIZES.map(|size| (*screen, size)))
+    {
+        for host in [ResizeHost::Pty, ResizeHost::Console] {
+            let bytes = format!("{bytes}\x1b8");
+            let sizes = [size, (cols, 4)];
+            // Stored first, during the first resize, and during both.
+            let [early, late, latest] = [0, 1, 2].map(|in_flight| {
+                let (pane, handles) = pane_and_worker_handles();
+                pane.parser.lock().set_cell_pixel_size(10.0, 5.0);
+                resize(&pane, cols, 4);
+                run(&handles, format!("{text}\x1b7{before}\x1b8").as_bytes());
+                if in_flight == 0 {
+                    run(&handles, bytes.as_bytes());
+                } else {
+                    run_resized_on(host, &pane, &handles, &bytes, during, &sizes[..in_flight]);
+                }
+                let mut seen = vec![stored(&pane)];
+                for &size in &sizes[in_flight..] {
+                    resize_on(host, &pane, size);
+                    seen.push(stored(&pane));
+                }
+                seen
+            });
+            let context = format!("{text:?} {cols} -> {size:?} on {host:?}: {bytes:?}");
+            assert_eq!(late, early[1..], "{context}");
+            assert_eq!(latest, early[2..], "{context}");
+        }
+    }
+}
+
+/// An image lands at the same cell, or loses its place to the same cut, whenever it is decoded.
+#[test]
+fn an_image_lands_at_the_same_cell_whenever_it_is_decoded() {
+    for (row, col) in (0..4).flat_map(|row| (0..8).map(move |col| (row, col))) {
+        assert_decode_time_does_not_matter("", &kitty_at(row, col, "i=1"), 0);
+    }
+}
+
+/// An erase that waits for an image removes the images it would have removed at once, with an image on each
+/// cell of the screen and the erase from and up to each of them.
+#[test]
+fn an_erase_removes_the_same_images_whenever_it_is_applied() {
+    let cells = || (0..4_u16).flat_map(|row| (0..8_u16).map(move |col| (row, col)));
+    let images: String =
+        cells().map(|(row, col)| kitty_at(row, col, &format!("i={}", 1 + row * 8 + col))).collect();
+    let last = kitty_at(2, 1, "i=99");
+    for erase in ["\x1b[2J", "\x1b_Ga=d,d=A\x1b\\", "\x1b_Ga=d,d=a\x1b\\"] {
+        assert_decode_time_does_not_matter(&images, &format!("{erase}{last}"), 0);
+        // The image before the erase decodes during the resize and goes with the others.
+        let both = kitty_at(1, 1, "i=98") + erase + &last;
+        assert_decode_time_does_not_matter(&images, &both, 0);
+    }
+    for (row, col) in cells() {
+        for mode in [0, 1] {
+            let erase = format!("\x1b[{};{}H\x1b[{mode}J{last}", row + 1, col + 1);
+            assert_decode_time_does_not_matter(&images, &erase, 0);
+        }
+    }
+}
+
+/// The last line that a waiting erase is about goes on in a second row, and so does the image on it.
+#[test]
+fn an_erase_takes_an_image_that_moved_to_the_next_row() {
+    let (pane, handles) = pane_and_worker_handles();
+    pane.parser.lock().set_cell_pixel_size(10.0, 5.0);
+    resize(&pane, 8, 2);
+    run(&handles, (kitty_at(1, 6, "i=1") + "\x1b[2;1Habcdefgh").as_bytes());
+    let erase = "\x1b_Ga=d,d=A\x1b\\".to_owned() + &kitty_at(0, 0, "i=2") + "\x1b[H";
+    run_resized(&pane, &handles, &erase, 0, (4, 4));
+    assert_eq!(stored(&pane), [(2, Some((0, 0)))]);
 }

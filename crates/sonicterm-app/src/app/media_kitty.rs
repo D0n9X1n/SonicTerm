@@ -12,8 +12,8 @@ use sonicterm_vt::vt::{
 };
 
 use super::{
-    decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra, ImageList,
-    NOWHERE,
+    decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra,
+    ImageAnchor, ImageList, NOWHERE,
 };
 
 /// Wire errors contain fixed text only. Never include an OS error or the transmitted path.
@@ -397,10 +397,11 @@ fn into_upload(mut entry: InlineImage) -> InlineImage {
 /// Remove the images `erase` covers, returning the entries for the caller to drop after it releases
 /// the image lock. Uploads are not on the screen, and a virtual placement draws only through the
 /// placeholder cells, which the erase already cleared, so both stay. A list with no covered image is
-/// only read.
+/// only read. `anchor` tells where an image is, counted as the erase counts.
 pub(in crate::app) fn erase_images(
     images: &mut impl ImageList,
     erase: &ImageErase,
+    anchor: impl Fn(&InlineImage) -> ImageAnchor,
 ) -> Vec<InlineImage> {
     let text = erase.scope() == EraseScope::Text;
     let keeps_data = erase.scope() == EraseScope::KittyPlacements;
@@ -415,14 +416,14 @@ pub(in crate::app) fn erase_images(
                 return false;
             }
         };
-        erase.covers((entry.row, entry.col, entry.scroll_mark), boxed, source_px)
+        erase.covers(anchor(entry), boxed, source_px)
     })
 }
 
-/// Remove the images whose row a resize cut, which it moved to [`NOWHERE`]. A kitty image keeps its data,
+/// Remove the images whose cell a resize cut, which it moved to [`NOWHERE`]. A kitty image keeps its data,
 /// since its program was told that the terminal has it.
 pub(in crate::app) fn take_unplaced(images: &mut impl ImageList) -> Vec<InlineImage> {
-    take_placements(images, true, |entry| entry.scroll_mark == NOWHERE.2)
+    take_placements(images, true, |entry| entry.scroll_mark == NOWHERE)
 }
 
 /// Move the entries matching `gone` out of `images`. With `keeps_data`, an image that a kitty command can

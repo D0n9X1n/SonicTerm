@@ -31,7 +31,8 @@ pub struct CellAnchor {
     pub row: Option<u64>,
     /// The column.
     pub col: u16,
-    /// Whether `col` is the column after some text, which may be the one past a full row.
+    /// Whether `col` is the column after some text, which may be the one past a full row. It is further out
+    /// where that text was cut, on a prompt row that its shell draws again.
     pub past_end: bool,
 }
 
@@ -105,6 +106,11 @@ impl Anchors {
             let CellAnchor { col, past_end, .. } = self.old[index];
             if clipped && !past_end && col >= self.cols && index != CURSOR {
                 // When: `col` is cut off, no cell has that text; only the cursor needs a place still.
+                continue;
+            }
+            if clipped && index != CURSOR {
+                // When: the row is `clipped`, its columns stay, and one past the last tells that text was cut.
+                self.new[index] = CellAnchor { row: Some(row), col, past_end };
                 continue;
             }
             self.place(index, row, usize::from(self.old[index].col));
@@ -368,8 +374,9 @@ impl Grid {
             let token = |anchor: &CellAnchor| {
                 anchor.row.map(|row| RowToken { line: first_line + row, alt: false })
             };
-            (run.output_start, run.output_start_col) = (token(output_start), output_start.col);
-            (run.end, run.end_col) = (token(end), end.col);
+            (run.output_start, run.output_start_col) =
+                (token(output_start), output_start.col.min(cols));
+            (run.end, run.end_col) = (token(end), end.col.min(cols));
         }
         self.take_saved_evictions();
         self.enforce_retained_capacity_budget();
@@ -531,8 +538,9 @@ impl Grid {
         for (prompt, places) in self.prompts.iter_mut().zip(prompts.as_chunks::<4>().0) {
             prompt.start_row = places[0].row;
             prompt.input_start = places[1].row.map(|row| (row, places[1].col));
-            (prompt.output_start_row, prompt.output_start_col) = (places[2].row, places[2].col);
-            (prompt.end_row, prompt.end_col) = (places[3].row, places[3].col);
+            (prompt.output_start_row, prompt.output_start_col) =
+                (places[2].row, places[2].col.min(moved.cols));
+            (prompt.end_row, prompt.end_col) = (places[3].row, places[3].col.min(moved.cols));
         }
         self.semantic.anchor = semantic[0].row;
         self.semantic.last_secondary_row = semantic[1].row;

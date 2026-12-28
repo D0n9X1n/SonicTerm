@@ -1,13 +1,14 @@
-//! The cells that one section of terminal output names in its images and erases.
+//! Where images are that one section of terminal output is about, when the pane is resized before the VT
+//! worker has stored and erased them.
 //!
-//! The VT worker decodes images outside every lock, so the pane can be resized before it stores them.
-//! The worker keeps the numbers the section used. Here a resize notes where each of those cells went,
-//! under the parser lock, and the worker asks for them before it changes the pane's image store.
+//! The worker decodes images outside every lock. A resize in between moves the stored images and the cells
+//! that the section names for new ones. An erase stays in the numbers the section used: which images it
+//! covers cannot be told from the cells of a screen that wrapped its lines again. So this keeps, for every
+//! image, where it was in those numbers. A resize updates both under the parser lock.
 
 use std::collections::HashMap;
 
-use sonicterm_render_model::InlineImage;
-use sonicterm_vt::vt::ImageErase;
+use sonicterm_render_model::{InlineImage, KittyTag};
 
 use super::KittyOp;
 
@@ -17,8 +18,8 @@ pub(in crate::app) type NamedCell = (u64, u16);
 /// Where an image is anchored: its row, its column and the scroll count that row is counted from.
 pub(in crate::app) type ImageAnchor = (u16, u16, u64);
 
-/// The anchor of an image whose row is gone. No scroll count comes near it, so it is never drawn.
-pub(in crate::app) const NOWHERE: ImageAnchor = (0, 0, u64::MAX);
+/// The scroll count of an image whose cell is gone. No screen comes near it, so the image is never drawn.
+pub(in crate::app) const NOWHERE: u64 = u64::MAX;
 
 /// The anchor of `cell` on a screen that has scrolled `lines_scrolled` lines.
 pub(in crate::app) fn anchor_at((line, col): NamedCell, lines_scrolled: u64) -> ImageAnchor {
@@ -26,31 +27,39 @@ pub(in crate::app) fn anchor_at((line, col): NamedCell, lines_scrolled: u64) -> 
     (u16::try_from(line - mark).unwrap_or(u16::MAX), col, mark)
 }
 
-/// Where a cell in flight is.
-#[derive(Clone, Copy, Debug)]
-pub(in crate::app) struct FlightCell {
-    /// The cell, or the end of its screen's last row once it is cut.
-    pub(in crate::app) at: ImageAnchor,
-    /// A resize cut the cell off, for good.
-    pub(in crate::app) cut: bool,
+/// The anchor of `image`.
+pub(in crate::app) fn anchor_of(image: &InlineImage) -> ImageAnchor {
+    (image.row, image.col, image.scroll_mark)
 }
 
-/// The cells in flight, and where a resize moved them.
+/// What tells one image of a pane from the others: its pixels, its kitty names and where it is now.
+// shortcut: two unnamed placements of one image on both halves of a wide character share a key in one column,
+// so an erase of only one half treats them alike.
+pub(in crate::app) type ImageKey = (u64, Option<KittyTag>, ImageAnchor);
+
+/// The [`ImageKey`] of `image`.
+pub(in crate::app) fn key_of(image: &InlineImage) -> ImageKey {
+    (image.id, image.kitty, anchor_of(image))
+}
+
+/// The section in flight, and what a resize moved since it was parsed.
 #[derive(Debug, Default)]
 pub(in crate::app) struct FlightCells {
-    /// By the name the section used.
-    cells: HashMap<NamedCell, FlightCell>,
-    /// The screen's last column after a resize; `None` while every cell is where it was named.
-    last_col: Option<u16>,
+    /// The worker is not done with the section.
+    in_flight: bool,
+    /// Where each cell that an image of the section names is now, by its name.
+    cells: HashMap<NamedCell, ImageAnchor>,
+    /// Where each stored image was when the section was parsed; `None` while nothing moved.
+    parsed_at: Option<HashMap<ImageKey, ImageAnchor>>,
 }
 
 impl FlightCells {
-    /// Name the cells of a new section, all of them where they are now.
+    /// Start a section whose images name `cells`, all of them where they are now.
     pub(in crate::app) fn name(&mut self, cells: impl Iterator<Item = NamedCell>) {
-        self.last_col = None;
+        self.in_flight = true;
+        self.parsed_at = None;
         self.cells.clear();
-        let unmoved = |cell: NamedCell| FlightCell { at: (0, cell.1, cell.0), cut: false };
-        self.cells.extend(cells.map(|cell| (cell, unmoved(cell))));
+        self.cells.extend(cells.map(|cell| (cell, (0, cell.1, cell.0))));
     }
 
     /// Forget all cells and their storage.
@@ -58,71 +67,72 @@ impl FlightCells {
         *self = Self::default();
     }
 
+    /// Whether the worker still has a section to store and erase.
+    pub(in crate::app) fn in_flight(&self) -> bool {
+        self.in_flight
+    }
+
     /// Whether a resize moved the screen since the section was parsed.
     pub(in crate::app) fn moved(&self) -> bool {
-        self.last_col.is_some()
+        self.parsed_at.is_some()
     }
 
     /// Every cell where it is now, for a resize to replace; the order is the same at each call.
-    pub(in crate::app) fn cells(&mut self) -> impl Iterator<Item = &mut FlightCell> {
+    pub(in crate::app) fn cells(&mut self) -> impl Iterator<Item = &mut ImageAnchor> {
         self.cells.values_mut()
     }
 
-    /// Note that the screen was resized and its last column is `last_col` now.
-    pub(in crate::app) fn note_resize(&mut self, last_col: u16) {
-        self.last_col = Some(last_col);
+    /// Note a resize, with where each stored image is now and was when the section was parsed.
+    pub(in crate::app) fn note_resize(
+        &mut self,
+        images: impl Iterator<Item = (ImageKey, ImageAnchor)>,
+    ) {
+        if self.in_flight {
+            self.parsed_at = Some(images.collect());
+        }
+    }
+
+    /// Where `image` was when the section was parsed, in the numbers its erases use.
+    pub(in crate::app) fn parsed_at(&self, image: &InlineImage) -> ImageAnchor {
+        let known = self.parsed_at.as_ref().and_then(|images| images.get(&key_of(image)));
+        known.copied().unwrap_or_else(|| anchor_of(image))
+    }
+
+    /// Note that the section stored the image `stored`, which it anchored at `named`.
+    pub(in crate::app) fn note_stored(&mut self, stored: ImageKey, named: ImageAnchor) {
+        if let Some(images) = &mut self.parsed_at {
+            images.insert(stored, named);
+        }
     }
 
     /// Where the anchor `named` by the section is now.
-    fn now(&self, named: ImageAnchor) -> FlightCell {
+    fn now(&self, named: ImageAnchor) -> ImageAnchor {
         let (row, col, mark) = named;
         let moved = self.cells.get(&(mark.saturating_add(u64::from(row)), col));
-        let moved = moved.filter(|_| self.moved()).copied();
-        moved.unwrap_or(FlightCell { at: named, cut: false })
-    }
-
-    /// Where an image goes that the section anchored at `named`.
-    fn image_now(&self, named: ImageAnchor) -> ImageAnchor {
-        let cell = self.now(named);
-        if cell.cut {
-            NOWHERE
-        } else {
-            // When: `cut` is clear, the image is drawn where its cell is.
-            cell.at
-        }
+        moved.filter(|_| self.moved()).copied().unwrap_or(named)
     }
 
     /// Move an image from the cell the section named to where that cell is now.
-    pub(in crate::app) fn move_image(&self, image: &mut InlineImage) {
-        (image.row, image.col, image.scroll_mark) =
-            self.image_now((image.row, image.col, image.scroll_mark));
+    pub(in crate::app) fn move_image(&mut self, image: &mut InlineImage) {
+        let named = anchor_of(image);
+        (image.row, image.col, image.scroll_mark) = self.now(named);
+        self.note_stored(key_of(image), named);
     }
 
-    /// Move the cell a kitty command draws at.
-    pub(in crate::app) fn move_kitty(&self, operation: &mut KittyOp) {
-        match operation {
-            KittyOp::Transmit(_, image, _) => self.move_image(image),
-            KittyOp::Place(_, row, col, mark) => {
-                (*row, *col, *mark) = self.image_now((*row, *col, *mark));
+    /// Move the cell a kitty command draws at, returning where the section named it. A delete names none.
+    pub(in crate::app) fn move_kitty(&self, operation: &mut KittyOp) -> Option<ImageAnchor> {
+        let (row, col, mark) = match operation {
+            KittyOp::Transmit(_, image, _) => {
+                (&mut image.row, &mut image.col, &mut image.scroll_mark)
             }
+            KittyOp::Place(_, row, col, mark) => (row, col, mark),
             KittyOp::Delete(_) => {
                 // When: operation is Delete, it names an image and no cell.
+                return None;
             }
-        }
-    }
-
-    /// `erase` with its cells where they are now. `None` when its first row was cut, and with it every
-    /// image it could cover. One whose last rows were cut ends with the last row of its own screen, so it
-    /// never reaches the lines of the other one.
-    pub(in crate::app) fn move_erase(&self, erase: ImageErase) -> Option<ImageErase> {
-        let Some(last_col) = self.last_col else {
-            // When: last_col is None, no resize moved a cell.
-            return Some(erase);
         };
-        let [first, last, top, bottom] =
-            erase.corners().map(|(line, col)| self.now((0, col, line)));
-        let corners = [first, last, top, bottom]
-            .map(|FlightCell { at: (row, col, mark), .. }| (mark.saturating_add(row.into()), col));
-        (!first.cut && !top.cut).then(|| erase.moved(corners, last_col))
+        let named = (*row, *col, *mark);
+        (*row, *col, *mark) = self.now(named);
+        Some(named)
     }
 }

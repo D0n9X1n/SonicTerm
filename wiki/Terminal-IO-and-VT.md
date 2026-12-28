@@ -1183,17 +1183,19 @@ quick-select labels, and images. The app gives those to the grid as `CellAnchor`
 reads them back under the same parser lock (`resize_anchors.rs`). A selection drag still ends.
 A block selection stays only if its cells are still one rectangle, with each row's part on a row of
 its own in the same columns; otherwise it is cleared.
-A selection, image or erase in the blank end of a line, or just past a full row, keeps its distance to the
+A selection or image in the blank end of a line, or just past a full row, keeps its distance to the
 text. A narrower screen can hide it, and it is back at its column when the screen is wider. A selected
-wide character stays selected in a grid of one column.
+wide character stays selected in a grid of one column. A selection that ends on the blank column before a
+wide character that wrapped ends with the text before that column.
 The worker decodes images outside the parser lock, so it gives the image store the cells that
-its section's images and erases name (`media_flight.rs`). A resize moves those too, and an image or an
-erase is applied where its cells are then. If the last rows of an erase were cut, it ends with the last
-row of its own screen.
+its section's images name (`media_flight.rs`), and a resize moves those too. An erase still counts the screen
+as it was when it was parsed, and the store knows where each image was then. So it removes the same images
+as if there had been no resize, and it does not matter how long an image takes to decode.
 What names a row that was cut goes with it, on either screen: a selection, an image and a
 quick-select label. A kitty image keeps its data, so a program can place it again. The copy-mode
 cursor moves to the last row, and quick select ends when no label is left. A quick-select label also goes
-when a part of its text is cut, and a selection when one of its ends is clipped with a shell's prompt.
+when a part of its text is cut, and so does a selection or a range in copy mode, for example over a shell's
+prompt that is clipped.
 A `size_generation` that advanced tells any other holder of a row and column that they may name
 different text.
 

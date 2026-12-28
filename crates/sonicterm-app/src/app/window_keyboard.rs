@@ -3,7 +3,7 @@
 
 use sonicterm_cfg::keymap::Action;
 use sonicterm_gpu::core::GpuRenderer;
-use sonicterm_grid::grid::Grid;
+use sonicterm_grid::grid::{CellFlags, Grid};
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::selection::plain_text_from_grid_range;
 use winit::{
@@ -591,10 +591,11 @@ impl App {
     }
 }
 
-fn copy_mode_selected_text(state: &CopyModeState, grid: &Grid) -> Option<String> {
+pub(super) fn copy_mode_selected_text(state: &CopyModeState, grid: &Grid) -> Option<String> {
     let (start, end) = state.selected_range()?;
-    if start == end {
-        // When: start equals end, the copy-mode range contains no text.
+    let narrowed = grid.row_at_abs(start.1 as u64).and_then(|row| row.get(start.0));
+    if start == end && !narrowed.is_some_and(|cell| cell.flags.contains(CellFlags::NARROWED)) {
+        // When: start equals end, the range has no text, unless the cell is all of a wide character.
         return None;
     }
     let out = plain_text_from_grid_range(grid, (start.0, start.1 as u64), (end.0, end.1 as u64));

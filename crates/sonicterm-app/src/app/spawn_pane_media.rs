@@ -4,7 +4,8 @@
 use sonicterm_vt::vt::{ImageErase, KittyAction, KittyCommand, MediaProtocol};
 
 use super::super::media::{
-    apply_kitty, erase_images, take_unplaced, InlineImagesGuard, KittyOp, MediaBatch,
+    anchor_of, apply_kitty, erase_images, key_of, take_unplaced, InlineImagesGuard, KittyOp,
+    MediaBatch,
 };
 use super::super::media_decode_stats::{DecodeOutcome, DecodeTimer};
 use super::*;
@@ -59,26 +60,56 @@ pub(super) struct PendingErases {
     erases: Vec<ImageErase>,
     /// The parser's state at the last erase, for the batch's end.
     batch: Option<MediaBatch>,
-    /// The image store holds cells of this batch.
+    /// The image store knows of a section of this batch.
     in_flight: bool,
 }
 
 impl PendingErases {
-    /// Give the image store the cells that `events` and the waiting erases name, so a resize that comes
-    /// before they are applied moves them. The caller holds the parser, so none comes in between.
+    /// Give the image store the cells that the images of `events` name, so a resize that comes before they
+    /// are stored moves them. Erases that waited through a resize are applied first, since they count the
+    /// screen as it was before. The caller holds the parser, so no resize comes in between.
     pub(super) fn begin_section(&mut self, handles: &PaneVtHandles, events: &[VtEvent]) {
         let mut images = handles.inline_images.lock();
-        let flight = images.flight();
-        self.erases = self.erases.drain(..).filter_map(|erase| flight.move_erase(erase)).collect();
-        let named = events.iter().filter_map(|event| match event {
+        let removed = if images.flight().moved() {
+            self.settle(handles, &mut images)
+        } else {
+            // When: no resize `moved` anything, the erases count this section's screen and wait on.
+            Vec::new()
+        };
+        images.flight().name(events.iter().filter_map(|event| match event {
             VtEvent::Media(media) => {
-                Some([(media.scroll_mark.saturating_add(u64::from(media.row)), media.col); 4])
+                Some((media.scroll_mark.saturating_add(u64::from(media.row)), media.col))
             }
-            VtEvent::ImagesErased(erase) => Some(erase.corners()),
             _ => None,
-        });
-        flight.name(named.chain(self.erases.iter().map(ImageErase::corners)).flatten());
+        }));
         self.in_flight = true;
+        drop(images);
+        drop(removed);
+    }
+
+    /// End the section in flight: apply what waits, and take the place of the images whose rows a resize
+    /// cut. Until here those keep their entries, as an erase may still free their data. Returns the entries
+    /// to drop after the lock.
+    fn settle(
+        &mut self,
+        handles: &PaneVtHandles,
+        images: &mut InlineImagesGuard<'_>,
+    ) -> Vec<InlineImage> {
+        let previous = images.revision();
+        let mut removed = self.apply(images);
+        if images.flight().moved() {
+            removed.extend(take_unplaced(images));
+        }
+        if images.revision() != previous {
+            removed.extend(super::super::media::trim_inline_images_charged(
+                images,
+                &handles.inline_media_charge,
+            ));
+            if let Some(batch) = self.batch {
+                images.record_batch(previous, batch);
+            }
+        }
+        removed
     }
 
     /// Note `erase`. Images decoded but not stored yet were drawn before it, so it applies to them now.
@@ -89,7 +120,7 @@ impl PendingErases {
         erase: ImageErase,
         batch: MediaBatch,
     ) {
-        drop(erase_images(staged, &erase));
+        drop(erase_images(staged, &erase, anchor_of));
         if handles.inline_images.has_images() {
             // This worker alone stores images, so an empty store has none that the erase could cover.
             self.erases.push(erase);
@@ -100,22 +131,24 @@ impl PendingErases {
     /// Apply the waiting erases to `images` in order, returning the entries to drop after its lock.
     fn apply(&mut self, images: &mut InlineImagesGuard<'_>) -> Vec<InlineImage> {
         let mut removed = Vec::new();
+        // Out of the store meanwhile, so its list can change.
+        let flight = std::mem::take(images.flight());
         for erase in self.erases.drain(..) {
-            if let Some(erase) = images.flight().move_erase(erase) {
-                removed.extend(erase_images(images, &erase));
-            }
+            removed.extend(erase_images(images, &erase, |image| flight.parsed_at(image)));
         }
+        *images.flight() = flight;
         removed
     }
 
     /// Apply what waits at the end of the batch and give the freed bytes back to the pane's charge.
     pub(super) fn finish(mut self, handles: &PaneVtHandles) {
-        if let Some(batch) = self.batch.filter(|_| !self.erases.is_empty()) {
-            store_staged(handles, &mut Vec::new(), &mut self, batch);
-        }
         if self.in_flight {
             // A batch without images or erases takes no lock.
-            handles.inline_images.lock().flight().clear();
+            let mut images = handles.inline_images.lock();
+            let removed = self.settle(handles, &mut images);
+            images.flight().clear();
+            drop(images);
+            drop(removed);
         }
     }
 }
@@ -258,7 +291,7 @@ where
             let locked_at = handles.frame_counters.as_ref().map(|_| Instant::now());
             let previous = images.revision();
             let mut removed = erases.apply(&mut images);
-            images.flight().move_kitty(&mut operation);
+            let named = images.flight().move_kitty(&mut operation);
             let (message, replaced) = apply_kitty(&mut images, operation);
             removed.extend(replaced);
             // Only a stored or placed image moves the cursor; a refusal leaves it where it is. The
@@ -268,6 +301,10 @@ where
                 if let Some(tag) = images.last().and_then(|image| image.kitty) {
                     command.image_id = tag.image_id;
                 }
+            }
+            let stored = images.last().filter(|_| message == Some("OK")).map(key_of);
+            if let (Some(stored), Some(named)) = (stored, named) {
+                images.flight().note_stored(stored, named);
             }
             let held = message == Some("OK") && command.moves_cursor();
             if let Some(tag) = images.last().and_then(|entry| entry.kitty).filter(|_| held) {
@@ -279,9 +316,6 @@ where
                         source_px: (width, height),
                     });
                 }
-            }
-            if images.flight().moved() {
-                removed.extend(take_unplaced(&mut images));
             }
             removed.extend(super::super::media::trim_inline_images_charged(
                 &mut images,
@@ -342,9 +376,6 @@ fn store_staged(
             let flight = images.flight();
             staged.iter_mut().for_each(|image| flight.move_image(image));
             images.append(staged);
-        }
-        if images.flight().moved() {
-            removed.extend(take_unplaced(&mut images));
         }
         removed.extend(super::super::media::trim_inline_images_charged(
             &mut images,

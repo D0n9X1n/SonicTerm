@@ -600,7 +600,7 @@ pub(super) use media_kitty_file::filesystem_allowed;
 pub(super) use media_kitty_file::{file_location_allowed, open_canonical, read_with_roots};
 #[path = "media_store.rs"]
 mod media_store;
-pub(super) use media_flight::{anchor_at, FlightCell, NOWHERE};
+pub(super) use media_flight::{anchor_at, anchor_of, key_of, ImageAnchor, NOWHERE};
 #[cfg(test)]
 pub(super) use media_kitty::INFLATE_CALLS;
 #[cfg(test)]

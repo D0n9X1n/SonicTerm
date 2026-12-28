@@ -160,7 +160,8 @@ impl App {
         drop(parser);
         if let Some(erase) = erase {
             let mut images = pane.inline_images.lock();
-            let mut removed = super::media::erase_images(&mut images, &erase);
+            let mut removed =
+                super::media::erase_images(&mut images, &erase, super::media::anchor_of);
             // The trim also returns the freed bytes to the pane's charge.
             removed.extend(super::media::trim_inline_images_charged(
                 &mut images,
