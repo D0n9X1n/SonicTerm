@@ -74,16 +74,14 @@ impl RowBuffers {
         crate::grid::append_mark(cell, mark)
     }
 
-    /// Make `slot` a copy of `template`, which owns a box, without allocating one when either `slot`
-    /// has a box or one is kept here.
+    /// Give `slot`, which is about to be written with rare attributes, a kept box if it has none.
     #[inline]
-    pub(crate) fn copy_boxed(&mut self, slot: &mut Cell, template: &Cell) {
+    pub(crate) fn lend_box(&mut self, slot: &mut Cell) {
         if !slot.has_fat() {
             if let Some(kept) = self.marked.pop() {
                 *slot = kept;
             }
         }
-        slot.reuse_with(template);
     }
 
     /// Keep `cells`, a whole row of default blanks, unless one is already waiting.

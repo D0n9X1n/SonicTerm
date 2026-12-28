@@ -123,8 +123,11 @@ fn a_repeat_is_written_by_rows() {
 #[test]
 fn replaced_links_hand_their_boxes_on() {
     let mut parser = Parser::new(Grid::new(40, 3));
-    let screen = "\x1b[H\x1b[58;5;44mcurly\x1b[m plain \x1b[4:3mcurly\x1b[m\x1b[2K";
+    let screen = "\x1b[H\x1b[4;58;5;44mcurly\x1b[m plain \x1b[4:3mcurly\x1b[m\x1b[2K";
     for _ in 0..3 {
+        parser.advance(screen.as_bytes());
+    }
+    for _ in 0..50 {
         parser.advance(screen.as_bytes());
     }
     let retained = parser.grid().retained_amount();

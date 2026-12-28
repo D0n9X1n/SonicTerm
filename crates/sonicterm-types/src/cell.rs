@@ -335,6 +335,24 @@ impl Cell {
         (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
     }
 
+    /// Become `plain` with a link and an underline of its own, in the box this cell already owns.
+    #[doc(hidden)]
+    pub fn reuse_with_link(
+        &mut self,
+        plain: &Self,
+        hyperlink: Option<HyperlinkId>,
+        style: UnderlineStyle,
+        underline_color: Option<Color>,
+    ) {
+        let underline_style = (style != UnderlineStyle::Single).then_some(style);
+        let own = FatAttributes { hyperlink, extras: None, underline_style, underline_color };
+        match &mut self.fat {
+            Some(fat) if !own.is_empty() => **fat = own,
+            fat => *fat = (!own.is_empty()).then(|| Box::new(own)),
+        }
+        (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
+    }
+
     /// Become a copy of `template`, in the box this cell already owns when both have one. A run of
     /// linked or underlined text over other such text then allocates nothing.
     #[doc(hidden)]

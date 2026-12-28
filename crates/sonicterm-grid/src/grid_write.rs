@@ -270,16 +270,23 @@ impl Grid {
             return false;
         }
         let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);
-        let mut template = Cell::plain(' ', fg, bg, flags);
-        Self::apply_rare_attrs(&mut template, hyperlink, underline_style, underline_color);
+        let plain = Cell::plain(char::from(bytes[0]), fg, bg, flags);
         let stamp = self.stamp_after(bytes.len() as u64);
         let line = self.visible[usize::from(row)].edit();
         let (cells, facts) = line.run_cells_mut(start, end);
-        for (cell, &byte) in cells.iter_mut().zip(bytes) {
-            self.row_buffers.copy_boxed(cell, &template);
-            cell.ch = char::from(byte);
+        let mut boxed = false;
+        if let Some((first, rest)) = cells.split_first_mut() {
+            // The others copy the first cell, so a run allocates only the boxes its cells own.
+            self.row_buffers.lend_box(first);
+            first.reuse_with_link(&plain, hyperlink, underline_style, underline_color);
+            for (cell, &byte) in rest.iter_mut().zip(&bytes[1..]) {
+                self.row_buffers.lend_box(cell);
+                cell.reuse_with(first);
+                cell.ch = char::from(byte);
+            }
+            boxed = first.has_fat();
         }
-        line.restore_facts(facts.boxed_if(template.has_fat()), start, end, false);
+        line.restore_facts(facts.boxed_if(boxed), start, end, false);
         line.set_content_seq(stamp);
         self.finish_run(row, end, bytes.len() as u64);
         true
