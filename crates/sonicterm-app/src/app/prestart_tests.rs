@@ -345,6 +345,13 @@ fn a_new_panes_program_reads_its_pixel_size() {
         std::thread::sleep(Duration::from_millis(5));
     };
     assert_eq!(size, "800x480");
+    // Under coverage the program writes its profile as it exits, and closing the pane would stop it
+    // halfway, which leaves a profile no tool can merge. So it ends on its own first.
+    let probe = pane.pty.as_ref().unwrap().child_exit_probe();
+    while !probe.has_exited().unwrap() {
+        assert!(Instant::now() < deadline, "the program did not exit in time");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     drop((pane, app));
     directory.close().unwrap();
 }
