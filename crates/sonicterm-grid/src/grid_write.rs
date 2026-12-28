@@ -596,6 +596,11 @@ impl Grid {
         let (row, column) = (self.cursor.row as usize, self.cursor.col as usize);
         let mut clean_flags = flags;
         clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT);
+        if self.insert_mode {
+            // The character takes room of its own; the cells it moves past the margin are dropped.
+            let blank = Cell::plain(' ', fg, bg, clean_flags);
+            self.insert_cells_with(row as u16, column as u16, effective_width.into(), blank);
+        }
         let (repair_start, repair_end) =
             self.wide_expanded_range(row, column, usize::from(effective_width));
         self.expand_text_row(row as u16);
@@ -770,16 +775,6 @@ impl Grid {
     /// Move the cursor one column to the left (does not erase).
     pub fn backspace(&mut self) {
         self.cursor.col = self.settle_cursor().col.saturating_sub(1);
-        let row = self.cursor.row;
-        self.mark_row(row);
-        self.bump();
-    }
-
-    /// Advance the cursor to the next tab stop (8-column tabs).
-    pub fn tab(&mut self) {
-        self.clear_pending_wrap();
-        let next = ((self.cursor.col / 8) + 1) * 8;
-        self.cursor.col = next.min(self.cols.saturating_sub(1));
         let row = self.cursor.row;
         self.mark_row(row);
         self.bump();

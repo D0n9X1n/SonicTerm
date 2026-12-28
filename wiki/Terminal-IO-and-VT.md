@@ -333,8 +333,8 @@ to the next row.
 
 Current protocol support includes:
 
-- cursor movement, save/restore, insert/delete character and line, erase,
-  DECSTBM, reverse index, autowrap, cursor visibility, and DECSCUSR cursor shape and
+- cursor movement, save/restore, tab stops, insert/delete character and line, erase,
+  DECSTBM, origin mode, reverse index, autowrap, insert mode, soft reset, cursor visibility, and DECSCUSR cursor shape and
   steadiness (`CSI Ps SP q`: 1/2 block, 3/4 underline, 5/6 bar, odd blinking and even steady;
   0 or RIS restore the configured cursor; the active pane's request is drawn);
 - the character sets G0 and G1 with DEC special graphics (line drawing);
@@ -371,6 +371,26 @@ CUB, the screen edge is the limit, whatever the count. For DECSTBM an omitted or
 margin is the screen edge, and a bottom margin past the screen is the last row. A pair whose top is
 still not above its bottom resets the region to the full screen. Every DECSTBM moves the cursor home.
 
+Origin mode (`CSI ? 6 h`, DECOM) counts the rows of CUP, HVP and VPA from the region's top margin
+and keeps them inside the region, and `CSI 6 n` reports the row the same way. Setting or resetting
+the mode moves the cursor home: the top margin's first column while it is set, else the screen's.
+
+A tab stops at every eighth column until a program changes the stops. `ESC H` sets a stop in the
+cursor's column, `CSI g` clears it, and `CSI 3 g` clears all, so `tabs -4` works. HT and
+`CSI Ps I` move forward by stops and end in the last column when none is left; `CSI Ps Z` moves
+back and ends in the first. The stops belong to both screens and survive a resize. RIS restores the
+default ones.
+
+While insert mode (`CSI 4 h`) is set, each printed character first moves the rest of its row right,
+and cells pushed past the right edge are lost. A pending wrap is taken first, and a combining mark
+moves nothing. `CSI 4 l` resets it, and text returns to the whole-run path.
+
+The soft reset (`CSI ! p`, DECSTR) repairs what a crashed program leaves behind: it resets the
+text attributes, an open hyperlink, the character sets, insert mode, origin mode, the scroll region,
+application cursor keys and keypad, turns autowrap on, shows the cursor, and makes the saved cursor
+of the screen shown the home position. The text, the cursor's place, tab stops, the screen shown, the
+cursor style and every other mode stay.
+
 A scroll region confines autowrap as it confines LF, IND and NEL. A wrap on the bottom margin
 scrolls only the region. A wrap on the last row below the region scrolls nothing: the text restarts
 at column 0 of that same row, which is not marked as a continuation.
@@ -393,8 +413,9 @@ such as `ESC ( B`, prints ASCII. RIS selects G0 and makes both sets ASCII. G2 an
 supported. ASCII text keeps its whole-run path unless special graphics is selected.
 
 Each screen owns one saved cursor. `ESC 7` and `CSI ? 1048 h` save the position, the text
-attributes (foreground, background, SGR flags, and underline style and color) and the character
-sets with their SO/SI state. `ESC 8` and
+attributes (foreground, background, SGR flags, and underline style and color), the character
+sets with their SO/SI state, and origin mode. `CSI s` and `CSI u` without a prefix do the same as
+`ESC 7` and `ESC 8`; `CSI u` with a prefix is the kitty keyboard protocol. `ESC 8` and
 `CSI ? 1048 l` restore them, as often as asked; a screen that saved nothing changes nothing, and a
 position outside a smaller screen is clamped. `CSI ? 1049 h` saves on the primary screen before it
 switches, and `CSI ? 1049 l` restores that save after it switches back; repeating either is a no-op.
@@ -751,7 +772,8 @@ SonicTerm answers:
 
 | Request | Reply |
 | --- | --- |
-| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI ? Ps $ p` | `CSI ? Ps ; Pm $ y`: `Pm` 1 set, 2 reset, for modes 1, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1005, 1006, 1015, 1016, 1047, 1049, 2004, 2026, 2027, 2031, 5522 and 9001 (each of 1000/1002/1003 reads set only while it is the selected tracking mode, and each of 1005/1006/1015/1016 only while it is the selected report format); 0 (not recognized) for every other mode, including 25, so a program that probes them falls back at once. A request naming several modes gets no reply. |
+| DECRQM `CSI Ps $ p` | `CSI Ps ; Pm $ y` for the ANSI modes 4 (insert) and 20 (newline), with the same `Pm`; 0 for every other mode. |
 | DSR 996 `CSI ? 996 n` | `CSI ? 997 ; 1 n` for a dark theme, `; 2 n` for a light one, from the theme's `appearance`. |
 | DEC mode 2031 | While a program has set it, every theme change that alters a readable color (foreground, background, cursor, selection background and foreground, cursor text, the 16 theme colors) or the scheme sends the same `CSI ? 997 ; Ps n` report, also when the scheme stays the same, so a program that re-reads colors on the report picks up the new palette. A reload, the theme picker's preview and its choice all count; the report goes through the pane's reply path. It fingerprints the theme defaults, so it fires even when a program's override hides the changed default from a query. SonicTerm does not follow the system's light or dark appearance, so the report fires only when the theme changes. |
 | `OSC 4 ; N ; ?` | `OSC 4 ; N ; rgb:rrrr/gggg/bbbb` with the request's terminator: the color the program set, else 0..=15 from the theme and 16..=255 from the xterm 6×6×6 cube and gray ramp, the same table the renderer draws with. |

@@ -23,7 +23,8 @@ fn reply_to(parser: &mut Parser, query: &[u8]) -> Vec<u8> {
 /// stores, checked across a set then a reset of the mode itself.
 #[test]
 fn decrqm_reports_every_stored_private_mode() {
-    for mode in [1u16, 7, 47, 67, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026, 2031, 9001]
+    for mode in
+        [1u16, 6, 7, 47, 67, 1000, 1002, 1003, 1004, 1006, 1047, 1049, 2004, 2026, 2031, 9001]
     {
         let mut parser = Parser::new(Grid::new(8, 2));
         parser.advance(format!("\x1b[?{mode}h").as_bytes());
@@ -80,7 +81,7 @@ fn decrqm_reports_the_active_mouse_encoding() {
 #[test]
 fn decrqm_answers_zero_for_modes_it_does_not_store() {
     let mut parser = Parser::new(Grid::new(8, 2));
-    for mode in [6u16, 12, 25, 66, 1048, 2048, 4242] {
+    for mode in [12u16, 25, 66, 1048, 2048, 4242] {
         let query = format!("\x1b[?{mode}$p");
         assert_eq!(reply_to(&mut parser, query.as_bytes()), format!("\x1b[?{mode};0$y").as_bytes());
     }

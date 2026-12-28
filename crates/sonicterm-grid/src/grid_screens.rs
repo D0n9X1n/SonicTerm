@@ -63,6 +63,9 @@ impl Grid {
             semantic: std::mem::take(&mut self.semantic),
             alt_semantic_floor: 0,
             autowrap: self.autowrap,
+            // Insert mode and the tab stops stay on the outer grid, for both screens.
+            insert_mode: false,
+            tab_stops: Default::default(),
             pending_wrap: false,
             wrote_last_column: false,
         };

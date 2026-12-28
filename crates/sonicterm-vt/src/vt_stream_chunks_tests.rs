@@ -32,7 +32,7 @@ const TEXT: &[&str] = &[
 ];
 
 /// Whole sequences: the ones a chunk may take directly, the ones it must hand over, and the mode
-/// changes that alter what the text after them does, the character sets included.
+/// changes that alter what the text after them does, insert mode and the character sets included.
 const SEQUENCES: &[&str] = &[
     "\x1b[m",
     "\x1b[0;1;31;44m",
@@ -79,6 +79,15 @@ const SEQUENCES: &[&str] = &[
     "\x1b[?7h",
     "\x1b[4h",
     "\x1b[4l",
+    "\x1b[4$p",
+    "\x1b[s",
+    "\x1b[u",
+    "\x1b[2I",
+    "\x1b[Z",
+    "\x1b[g",
+    "\x1b[3g",
+    "\x1bH",
+    "\x1b[!p",
     "\x1b[20h",
     "\x1b[20l",
     "\x1b[?25l",

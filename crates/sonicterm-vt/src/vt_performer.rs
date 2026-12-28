@@ -79,6 +79,7 @@ impl Performer {
             app_keypad: false,
             backarrow_key: false,
             newline_mode: false,
+            origin_mode: false,
             modify_other_keys: 0,
             win32_input: false,
             keyboard_protocol_epoch: 0,
@@ -232,8 +233,8 @@ impl Performer {
     /// only the character that triggers a wrap is printed alone, because only a wrap can consume
     /// the scroll region and the styled erase cell.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
-        if self.charsets.graphics_active() {
-            // When: graphics_active is true, letters print as glyphs, each through the mapping.
+        if self.charsets.graphics_active() || self.grid.insert_mode() {
+            // When: graphics_active or insert_mode is true, each character is mapped or makes room.
             for &byte in bytes {
                 self.print_graphic(char::from(byte));
             }
@@ -331,7 +332,8 @@ impl Performer {
             && self.underline_style == UnderlineStyle::Single
             && self.underline_color.is_none()
             && self.tap.is_none()
-            && !self.charsets.graphics_active();
+            && !self.charsets.graphics_active()
+            && !self.grid.insert_mode();
         let mut offset = 0;
         while let Some(character) = text[offset..].chars().next() {
             if plain {
@@ -586,12 +588,21 @@ impl Performer {
         self.reply(reply.as_bytes());
     }
 
-    fn reset_attrs(&mut self) {
+    pub(super) fn reset_attrs(&mut self) {
         self.fg = Color::Default;
         self.bg = Color::Default;
         self.flags = CellFlags::empty();
         self.underline_style = UnderlineStyle::Single;
         self.underline_color = None;
+    }
+
+    /// Show a hidden cursor. The host shows or hides it from events alone, so a reset says so.
+    pub(super) fn show_cursor(&mut self) {
+        if !self.cursor_visible {
+            // The host still hides the cursor.
+            self.cursor_visible = true;
+            self.events.push(VtEvent::CursorVisibility(true));
+        }
     }
 
     pub(super) fn reset_terminal(&mut self) {
@@ -613,6 +624,7 @@ impl Performer {
         self.app_keypad = false;
         self.backarrow_key = false;
         self.newline_mode = false;
+        self.origin_mode = false;
         self.modify_other_keys = 0;
         self.mouse_tracking = MouseTracking::Off;
         self.focus_reporting = false;
@@ -628,11 +640,7 @@ impl Performer {
         if self.cursor_request.take().is_some() {
             self.events.push(VtEvent::CursorStyle(None));
         }
-        if !self.cursor_visible {
-            // The host shows or hides the cursor from events alone, so a reset that shows it says so.
-            self.cursor_visible = true;
-            self.events.push(VtEvent::CursorVisibility(true));
-        }
+        self.show_cursor();
         self.set_synchronized_output(false);
         self.current_hyperlink = None;
         self.charsets = Default::default();
@@ -646,6 +654,8 @@ impl Performer {
         }
         self.clear_pointer_shapes();
         self.grid.set_autowrap(true);
+        self.grid.set_insert_mode(false);
+        self.grid.reset_tab_stops();
         if self.grid.is_alt() {
             self.grid.leave_alt_screen();
         }

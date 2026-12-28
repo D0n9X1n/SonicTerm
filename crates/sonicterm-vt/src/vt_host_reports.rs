@@ -79,6 +79,7 @@ impl Performer {
     pub(super) fn private_mode_state(&self, mode: u16) -> u8 {
         let stored = match mode {
             1 => Some(self.app_cursor_keys),
+            6 => Some(self.origin_mode),
             7 => Some(self.grid.autowrap()),
             47 | 1047 | 1049 => Some(self.grid.is_alt()),
             67 => Some(self.backarrow_key),

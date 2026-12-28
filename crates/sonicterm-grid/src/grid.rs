@@ -557,6 +557,9 @@ pub struct Grid {
     /// The last alternate screen's final semantic generation, so the next one starts past it.
     alt_semantic_floor: u64,
     autowrap: bool,
+    /// IRM: a printed character moves the cells from the cursor on to the right.
+    insert_mode: bool,
+    tab_stops: grid_tabs::TabStops,
     pending_wrap: bool,
     /// With wrapping off, the last write filled the last column and left the cursor on it, so a
     /// combining mark belongs to that cell and not to the one before the cursor.
@@ -628,6 +631,8 @@ impl Grid {
             semantic: SemanticState::default(),
             alt_semantic_floor: 0,
             autowrap: true,
+            insert_mode: false,
+            tab_stops: Default::default(),
             pending_wrap: false,
             wrote_last_column: false,
         }
@@ -647,6 +652,17 @@ impl Grid {
     /// Return whether automatic wrapping at the right grid edge is enabled.
     pub fn autowrap(&self) -> bool {
         self.autowrap
+    }
+
+    /// Set or reset insert mode (IRM). Bulk writes ignore it, so a caller that sets it must print
+    /// each character with [`Self::put_char_styled_in_region`].
+    pub fn set_insert_mode(&mut self, enabled: bool) {
+        self.insert_mode = enabled;
+    }
+
+    /// Return whether a printed character moves the rest of its row right.
+    pub fn insert_mode(&self) -> bool {
+        self.insert_mode
     }
 
     /// Return whether the next printable character must first wrap to a new row.
@@ -878,6 +894,9 @@ mod grid_graphemes;
 mod grid_write;
 pub(crate) use grid_write::append_mark;
 pub use grid_write::printable_ascii_len;
+
+#[path = "grid_tabs.rs"]
+mod grid_tabs;
 
 #[path = "grid_scroll.rs"]
 mod grid_scroll;

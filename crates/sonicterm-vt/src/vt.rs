@@ -645,6 +645,8 @@ struct Performer {
     backarrow_key: bool,
     /// ANSI mode 20 — Return sends CR LF while set.
     newline_mode: bool,
+    /// DECOM: rows are addressed from the scroll region's top margin, and only inside the region.
+    origin_mode: bool,
     /// xterm `modifyOtherKeys` level selected by `CSI > 4 ; Ps m`.
     modify_other_keys: u8,
     /// DEC9001 is pane-global even though Kitty flags belong to each screen.

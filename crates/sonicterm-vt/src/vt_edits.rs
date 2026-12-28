@@ -47,7 +47,7 @@ impl Performer {
             'H' | 'f' => {
                 let row = first.saturating_sub(1);
                 let col = second.saturating_sub(1);
-                self.grid.goto(row, col);
+                self.goto_addressed(row, col);
             }
             'J' => {
                 let mode = first;
@@ -172,7 +172,7 @@ impl Performer {
                 // VPA — Cursor to row `first` (1-based), column unchanged.
                 let row_1 = first.max(1);
                 let col = self.grid.cursor.col;
-                self.grid.goto(row_1.saturating_sub(1), col);
+                self.goto_addressed(row_1.saturating_sub(1), col);
             }
             'b' => {
                 // REP — Repeat last printable character `first` times at cursor.

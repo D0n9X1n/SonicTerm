@@ -190,6 +190,20 @@ impl Perform for Performer {
             }
             return;
         }
+        if inter == b"$" && action == 'p' {
+            // When: inter is `$` for DECRQM, one ANSI mode is answered; several stay silent.
+            let mut modes = params.iter();
+            if let (Some([mode]), None) = (modes.next(), modes.next()) {
+                let state = self.ansi_mode_state(*mode);
+                self.reply(format!("\x1b[{mode};{state}$y").as_bytes());
+            }
+            return;
+        }
+        if inter == b"!" && action == 'p' {
+            // When: inter is `!` for DECSTR, the soft reset is the whole sequence.
+            self.soft_reset();
+            return;
+        }
         if !inter.is_empty() {
             // When: inter still holds bytes, they name a function this terminal lacks. The plain
             // action with the same final byte is a different function, so nothing runs.
@@ -203,21 +217,27 @@ impl Perform for Performer {
             'h' | 'l' => {
                 let set = action == 'h';
                 for slice in params.iter() {
-                    if slice.first().copied().unwrap_or(0) == 20 {
-                        self.newline_mode = set;
+                    match slice.first() {
+                        Some(4) => self.grid.set_insert_mode(set),
+                        Some(20) => self.newline_mode = set,
+                        _ => {
+                            // When: slice names an ANSI mode this terminal lacks, nothing changes.
+                        }
                     }
                 }
             }
+            'I' => self.grid.tab_forward(first_param()),
+            'Z' => self.grid.tab_back(first_param()),
+            'g' => self.clear_tab_stops(first_param()),
+            // SCOSC and SCORC. A `CSI u` with a prefix is the kitty keyboard protocol, handled above.
+            's' => self.save_cursor(),
+            'u' => self.restore_cursor(),
             'm' => self.apply_sgr(params.iter()),
             'n' => {
                 // When: action requests DSR, answer only supported first_param() queries so no terminal status is fabricated.
                 match first_param() {
                     5 => self.reply(b"\x1b[0n"),
-                    6 => {
-                        let row = self.grid.cursor.row.saturating_add(1);
-                        let col = self.grid.physical_cursor_col().saturating_add(1);
-                        self.reply(format!("\x1b[{row};{col}R").as_bytes());
-                    }
+                    6 => self.report_cursor_position(),
                     _ => {}
                 }
             }
@@ -256,7 +276,7 @@ impl Perform for Performer {
                 // An omitted or 0 margin is the screen edge and a bottom past the
                 // screen is its last row, so a program may send a large number for
                 // "to the end". A pair still not in order resets to the full screen.
-                // Cursor moves to home as per spec.
+                // Cursor moves to home, which is the new top margin in origin mode.
                 let rows = self.grid.rows;
                 let top_p = first_param();
                 let bot_p = second_param();
@@ -284,11 +304,12 @@ impl Perform for Performer {
                     self.scroll_bottom = None;
                     (0, last_row)
                 };
-                self.grid.goto(0, 0);
+                self.goto_addressed(0, 0);
                 tracing::debug!(
                     target: "sonicterm_vt::stbm",
-                    "CSI {top_p};{bot_p}r DECSTBM: parsed=({new_top},{new_bot}), applied=({applied_top},{applied_bot}), grid_rows={rows}, cursor {:?}→(0,0)",
-                    cur_before
+                    "CSI {top_p};{bot_p}r DECSTBM: parsed=({new_top},{new_bot}), applied=({applied_top},{applied_bot}), grid_rows={rows}, cursor {:?}→({},0)",
+                    cur_before,
+                    self.grid.cursor.row
                 );
             }
             _ => {
@@ -567,6 +588,7 @@ impl Perform for Performer {
             b'>' => {
                 self.app_keypad = false;
             }
+            b'H' => self.grid.set_tab_stop(true),
             b'D' => self.advance_hard_line(Cell::default(), false),
             b'M' => {
                 // RI — Reverse Index. Move cursor up; if at top
@@ -603,6 +625,9 @@ fn join_osc_params(params: &[&[u8]]) -> String {
 #[path = "vt_charset.rs"]
 mod vt_charset;
 pub(super) use vt_charset::Charsets;
+
+#[path = "vt_cursor_modes.rs"]
+mod vt_cursor_modes;
 
 #[cfg(test)]
 #[path = "vt_dispatch_tests.rs"]

@@ -274,7 +274,8 @@ impl Parser {
     }
 }
 
-/// What DECSC keeps for DECRC: the cursor position, every SGR field and the character sets.
+/// What DECSC keeps for DECRC: the cursor position, every SGR field, the character
+/// sets and origin mode.
 #[derive(Clone, Copy)]
 pub(super) struct SavedCursor {
     position: Pos,
@@ -284,6 +285,7 @@ pub(super) struct SavedCursor {
     underline_style: UnderlineStyle,
     underline_color: Option<Color>,
     charsets: vt_dispatch::Charsets,
+    origin_mode: bool,
 }
 
 impl Performer {
@@ -297,12 +299,21 @@ impl Performer {
             underline_style: self.underline_style,
             underline_color: self.underline_color,
             charsets: self.charsets,
+            origin_mode: self.origin_mode,
         });
+    }
+
+    /// Save the home position with the current attributes for the screen now shown.
+    pub(super) fn save_home_cursor(&mut self) {
+        self.save_cursor();
+        if let Some(saved) = &mut self.saved_cursors[usize::from(self.grid.is_alt())] {
+            saved.position = Pos::default();
+        }
     }
 
     /// Restore what this screen last saved, keeping the save for a later restore (DECRC, `?1048l`).
     /// A screen that saved nothing keeps its cursor and attributes; a position outside a smaller
-    /// screen is clamped.
+    /// screen, or outside the region in origin mode, is clamped.
     pub(super) fn restore_cursor(&mut self) {
         if let Some(saved) = self.saved_cursors[usize::from(self.grid.is_alt())] {
             self.fg = saved.fg;
@@ -311,7 +322,8 @@ impl Performer {
             self.underline_style = saved.underline_style;
             self.underline_color = saved.underline_color;
             self.charsets = saved.charsets;
-            self.grid.goto(saved.position.row, saved.position.col);
+            self.origin_mode = saved.origin_mode;
+            self.goto_saved(saved.position.row, saved.position.col);
         }
     }
 
@@ -397,6 +409,7 @@ impl Performer {
             let code = slice.first().copied().unwrap_or(0);
             match code {
                 1 => self.app_cursor_keys = set,
+                6 => self.set_origin_mode(set),
                 7 => self.grid.set_autowrap(set),
                 67 => self.backarrow_key = set,
                 25 => {
