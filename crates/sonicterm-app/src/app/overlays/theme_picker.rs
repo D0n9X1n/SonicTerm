@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use sonicterm_cfg::theme::{Appearance, Theme};
+use sonicterm_cfg::theme_choice::ThemeChoice;
 use sonicterm_ui::command_palette::{PickerKind, PickerRow};
 
 use crate::app::{App, FrontmostKind};
@@ -22,8 +23,10 @@ pub(super) const LABEL_KEYS: [&str; 5] = [
 
 /// The open theme picker's original theme and the themes it lists, loaded once when it opens.
 pub(in crate::app) struct ThemePickerState {
-    /// The `config.theme` name live when the picker opened.
+    /// The live theme's name when the picker opened.
     original_name: String,
+    /// The `config.theme` setting when the picker opened: that name, or a pair for the system.
+    pub(in crate::app) original_choice: ThemeChoice,
     /// The live theme when the picker opened, accessibility already applied; restored as is, so
     /// a theme file edited or deleted while the picker is open cannot strand the preview.
     original: Theme,
@@ -97,7 +100,7 @@ impl App {
         // The palette names its main-window attachment `None`, as every other page does.
         self.interaction.palette_attached_window =
             attached.filter(|id| Some(*id) != self.registry.main_window_id);
-        let current = self.config.theme.clone();
+        let current = self.live_theme_name().to_owned();
         let candidates = load_theme_candidates(&self.theme_picker_dirs());
         let rows = self.theme_rows(&current, &candidates);
         let title = self.i18n.translate("theme-picker-title");
@@ -111,6 +114,7 @@ impl App {
         );
         self.configs.theme_picker = Some(ThemePickerState {
             original_name: current,
+            original_choice: self.config.theme.clone(),
             original: self.theme.clone(),
             candidates,
         });
@@ -150,16 +154,16 @@ impl App {
             // When: `selected_picker_value()` is None, as when the filter matches nothing, nothing applies.
             return;
         };
-        if name == self.config.theme {
-            // When: the highlighted theme is already live, re-installing it would only redraw.
+        if name == self.live_theme_name() {
+            // When: name is the live_theme_name already, re-installing it would only redraw.
             return;
         }
         let Some(state) = self.configs.theme_picker.as_ref() else {
             // When: no theme picker state exists, the picker is not open and nothing applies.
             return;
         };
-        let theme = if name == state.original_name {
-            state.original.clone()
+        let (theme, choice) = if name == state.original_name {
+            (state.original.clone(), state.original_choice.clone())
         } else {
             // When: `name` is another listed theme, its loaded file gets the session's accessibility.
             let Some((_, loaded)) = state.candidates.iter().find(|(listed, _)| *listed == name)
@@ -169,9 +173,9 @@ impl App {
             };
             let mut theme = loaded.clone();
             theme.apply_accessibility(&self.config.accessibility);
-            theme
+            (theme, name.as_str().into())
         };
-        self.install_theme(theme, &name);
+        self.install_theme(theme, choice);
         tracing::info!("theme picker preview -> {name}");
         self.request_redraw_for_overlay(self.interaction.palette_attached_window);
     }
@@ -184,10 +188,11 @@ impl App {
             self.preview_theme();
         }
         let state = self.configs.theme_picker.take();
-        if let Some(state) = state.filter(|state| !keep && state.original_name != self.config.theme)
+        if let Some(state) =
+            state.filter(|state| !keep && state.original_choice != self.config.theme)
         {
             // A cancel after a preview brings back the snapshot the picker opened with.
-            self.install_theme(state.original, &state.original_name);
+            self.install_theme(state.original, state.original_choice);
         }
         self.interaction.command_palette.close();
         self.interaction.palette_attached_window = None;
@@ -201,9 +206,9 @@ impl App {
             // When: theme_picker is None, no theme picker was left behind.
             return;
         };
-        if state.original_name != self.config.theme {
+        if state.original_choice != self.config.theme {
             // A live theme other than the original is the abandoned preview; the snapshot comes back.
-            self.install_theme(state.original, &state.original_name);
+            self.install_theme(state.original, state.original_choice);
         }
     }
 

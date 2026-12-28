@@ -93,6 +93,9 @@ pub enum UserEvent {
         /// The notice that completed.
         notice_id: u64,
     },
+    /// The Linux desktop reported a light or dark preference; winit reports it to the windows
+    /// elsewhere.
+    SystemAppearanceChanged(sonicterm_cfg::theme::Appearance),
     /// Background update check finished; show a reusable notification bubble.
     UpdateCheckFinished { level: NotificationLevel, message: String },
     /// A pane's child process ended, and its output channel closed with it.

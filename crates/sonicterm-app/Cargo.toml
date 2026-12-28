@@ -58,7 +58,7 @@ accesskit = "0.25.1"
 accesskit_winit = { version = "0.34.1", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14", default-features = false, features = ["open_uri", "notification", "async-io"] }
+ashpd = { version = "0.14", default-features = false, features = ["open_uri", "notification", "settings", "async-io"] }
 # OSC 52 clipboard reads ask the X11 selection owner directly, so every reply is size-checked.
 x11rb = "0.13"
 async-io = "2.6"

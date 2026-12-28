@@ -70,8 +70,9 @@ fn run_mac_runtime_smoke() -> Result<i32> {
     sonicterm_logging::cleanup_log_files(spec.log_dir(), &log_cfg);
     let _log_guard = sonicterm_logging::init_in(&log_cfg, spec.log_dir()).ok();
     let assets = asset_dir();
-    let theme =
-        Theme::load_or_default(&assets.join("themes").join(format!("{}.toml", config.theme)));
+    let theme = Theme::load_or_default(
+        &assets.join("themes").join(format!("{}.toml", config.theme.startup_name())),
+    );
     let keymap =
         Keymap::load_or_default(&assets.join("keymaps").join(format!("{}.toml", config.keymap)));
     let on_window_ready: Box<dyn FnOnce(raw_window_handle::RawWindowHandle) + Send> =
@@ -235,7 +236,7 @@ fn main() -> Result<std::process::ExitCode> {
         })
         .map(|_| ())
         .unwrap_or_else(|error| tracing::warn!("failed to spawn artifact cleanup: {error}"));
-    let (theme, theme_error) = load_theme(&config.theme);
+    let (theme, theme_error) = load_theme(config.theme.startup_name());
     let (keymap, keymap_error) = load_keymap(&config.keymap);
     let startup_loads = sonicterm_app::StartupLoads {
         config: config_error,

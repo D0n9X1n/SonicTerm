@@ -387,6 +387,7 @@ mod spawn_pane;
 mod splitter_input;
 mod sync_clock;
 mod sync_frame;
+mod system_appearance;
 mod tab_gesture;
 mod tab_icon_reload;
 mod tab_state;

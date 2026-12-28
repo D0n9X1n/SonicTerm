@@ -36,6 +36,29 @@ A name first checks `~/.sonicterm/themes/<name>.toml`, then bundled assets. A
 path-like value is used directly. See [Configuration](Configuration) for config
 reload rules.
 
+### Follow the system
+
+To follow the system's light and dark mode, name a theme for each:
+
+```toml
+theme = { light = "github-light", dark = "wezterm" }
+```
+
+Both names are required and resolve like a single name. SonicTerm uses the one for
+the system's present mode at startup and switches every window when the mode changes.
+A program that turned on color-scheme updates (DEC mode 2031) is told, as after any
+theme change. If the new theme does not load, the present one stays and a
+notification says why.
+
+- On macOS and Windows the system reports its mode for apps.
+- On Linux the desktop's settings portal reports it. Only an explicit dark preference
+  is dark, because GNOME reports no preference for its light style. The first window
+  can show the dark theme for a moment before the portal answers. Without the portal,
+  the dark theme stays.
+
+A theme chosen in the picker or with `apply_theme` stays for the session. The next
+**Reload Config** follows the system again.
+
 ### Preview and switch themes
 
 **Theme: Choose…** (`choose_theme`) in the command palette lists every bundled

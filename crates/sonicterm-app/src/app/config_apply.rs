@@ -32,7 +32,7 @@ impl Drop for TestCurrentSettingsPathGuard {
     }
 }
 
-fn resolve_runtime_asset_path(
+pub(super) fn resolve_runtime_asset_path(
     value: &str,
     kind: &str,
     config_path: Option<&Path>,
@@ -178,7 +178,7 @@ impl App {
             (new_cfg.appearance.opacity - self.config.appearance.opacity).abs() > f32::EPSILON;
         {
             let theme_path = resolve_runtime_asset_path(
-                &new_cfg.theme,
+                new_cfg.theme.name_for(self.configs.system_appearance),
                 "themes",
                 self.configs.runtime_config_path.as_deref(),
                 &assets,
@@ -502,6 +502,7 @@ impl App {
                 self.config.terminal.macos_option_as_alt,
             );
         }
+        self.watch_system_appearance();
         // `[mcp]` changes start, stop or downgrade the control server at once.
         self.reconcile_mcp();
         // A focused segment's ring follows a changed `strong_focus` at once.
@@ -537,8 +538,6 @@ impl App {
         tracing::info!("theme -> {name}");
     }
 
-    /// Make `theme`, already adjusted for accessibility, the live theme named `name`: every
-    /// window's renderer and pane parsers take its colors and every pane redraws.
     /// Reseed every pane parser with the live theme, then send each mode 2031 report through its
     /// pane's reply path, never the input path, so READONLY and broadcast neither stop nor copy
     /// it. A pane without a PTY, such as a report window's, has no program to tell.
@@ -559,12 +558,13 @@ impl App {
         }
     }
 
-    pub(super) fn install_theme(&mut self, theme: Theme, name: &str) {
+    /// Show `theme`, already adjusted for accessibility, in every window: its renderer and pane
+    /// parsers take the colors and every pane redraws.
+    pub(super) fn show_theme(&mut self, theme: Theme) {
         self.each_renderer(|renderer| {
             renderer.set_theme(&theme);
         });
         self.theme = theme;
-        self.config.theme = name.to_string();
         self.reseed_pane_themes();
         // Theme swap changes presentation (colors) without mutating
         // cell contents — mark every pane dirty so the renderer

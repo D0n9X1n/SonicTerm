@@ -107,6 +107,11 @@ impl App {
             self.handle_window_occlusion(win_id, *occluded);
             return;
         }
+        if let WindowEvent::ThemeChanged(theme) = &event {
+            // When: `ThemeChanged` arrives, the first window to report it switches every window.
+            self.follow_system_appearance(super::system_appearance::appearance_of(*theme));
+            return;
+        }
         // Main and child windows share one refresh, before the child dispatch below.
         self.refresh_monitor_for_event(win_id, &event);
         let mut pending_input = None;

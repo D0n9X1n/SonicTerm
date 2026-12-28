@@ -30,7 +30,7 @@ serializer 则只保留顶层未知 key，不保留注释、格式或嵌套未�
 
 | Key | 默认值 | 行为 |
 | --- | --- | --- |
-| `theme` | `"wezterm"` | 选择主题。参见 [主题](Themes-zh-CN)。 |
+| `theme` | `"wezterm"` | 选择主题，或为系统的每种外观各选一个：`{ light = "github-light", dark = "nord" }`。参见 [主题](Themes-zh-CN#跟随系统)。 |
 | `keymap` | `"sonicterm-macos"`、`"sonicterm-windows"` 或 `"sonicterm-linux"` | 选择当前平台的 keymap。参见 [快捷键](Keybindings-zh-CN)。 |
 | `locale` | `""` | 选择 `en`、`zh-CN` 或 `ja`。空值依次使用 `SONIC_LOCALE`、系统 locale、`en`。 |
 | `quit_on_last_window_close` | `true` | 为兼容而接受，但会被忽略。无论取值如何，在所有平台上，最后一个窗口关闭时 SonicTerm 都会退出。 |

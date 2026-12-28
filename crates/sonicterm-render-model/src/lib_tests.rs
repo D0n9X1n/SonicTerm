@@ -174,7 +174,7 @@ fn boundary_reexports_are_type_identical_to_origin_crates() {
 
     // cfg: a boundary-typed Config equals an origin-typed Config default.
     fn takes_origin_cfg(config: &sonicterm_cfg::config::Config) -> bool {
-        !config.theme.is_empty()
+        !config.theme.startup_name().is_empty()
     }
     let cfg: crate::boundary::cfg::config::Config = Default::default();
     assert!(takes_origin_cfg(&cfg));

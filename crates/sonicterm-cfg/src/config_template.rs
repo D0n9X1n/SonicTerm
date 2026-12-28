@@ -20,6 +20,8 @@ pub fn default_config_template() -> String {
 
 # Active color theme. Bundled themes live in assets/themes/.
 theme = "{theme}"
+# To follow the system's light and dark mode, name one theme for each:
+# theme = {{ light = "github-light", dark = "{theme}" }}
 
 # Active keymap. The default is platform-specific:
 #   macOS   -> sonicterm-macos
@@ -284,7 +286,7 @@ program_status_text = false
         config_dir = default_config_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_else(|| "<config-dir>".to_string()),
-        theme = cfg.theme,
+        theme = cfg.theme.startup_name(),
         keymap = cfg.keymap,
         font_family = cfg.font.family,
         font_size = cfg.font.size,

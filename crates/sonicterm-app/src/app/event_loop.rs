@@ -185,6 +185,9 @@ impl App {
             UserEvent::DefaultHandlerDeadline { request } => {
                 self.handle_default_handler_deadline(request);
             }
+            UserEvent::SystemAppearanceChanged(appearance) => {
+                self.follow_system_appearance(appearance);
+            }
             UserEvent::UpdateCheckFinished { level, message } => {
                 self.show_notification_for_kind(self.frontmost_kind(), level, message);
             }
@@ -493,6 +496,8 @@ impl App {
         if let Some(hook) = self.on_resumed.take() {
             hook();
         }
+        // The first pane's program can ask for the theme's colors, so the theme is settled first.
+        self.start_following_system(event_loop.system_theme());
         // The control server starts before the first pane, so its shell gets `SONICTERM_CONTROL`.
         self.reconcile_mcp();
         if self.services.runtime_smoke.is_none() {

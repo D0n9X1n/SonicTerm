@@ -10,7 +10,8 @@ and target safety. This crate is the only place that should parse
   `config_persist.rs`, `config_status_save.rs`, and `config_template.rs` own atomic persistence,
   comment-preserving status-list edits, and the starter template.
 - `tab_icons.rs` - raw icon override validation, normalized-key collision checks, and per-entry warnings.
-- `theme.rs` - theme schema and named/path loading.
+- `theme.rs` - theme schema and named/path loading; `theme_choice.rs` - the `theme` key's plain and
+  light/dark forms.
 - `keymap.rs` - keymap schema and action binding resolution.
 - `file_problem.rs` - how the three loaders read and parse a file, and the file, line and reason a
   failed load shows; never put the file's text in them.

@@ -208,6 +208,9 @@ impl App {
                 keymap_loader: None,
                 runtime_config_path: None,
                 startup_loads: None,
+                system_appearance: sonicterm_cfg::theme::Appearance::Dark,
+                #[cfg(target_os = "linux")]
+                watching_appearance: false,
                 load_problems: Default::default(),
                 theme_picker: None,
             },

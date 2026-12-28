@@ -312,14 +312,16 @@ fn run_linux(mode: StartupMode) -> Result<i32> {
     let (theme, keymap, startup_loads) = if mode == StartupMode::RuntimeSmoke {
         let assets = asset_dir();
         (
-            Theme::load_or_default(&assets.join("themes").join(format!("{}.toml", config.theme))),
+            Theme::load_or_default(
+                &assets.join("themes").join(format!("{}.toml", config.theme.startup_name())),
+            ),
             Keymap::load_or_default(
                 &assets.join("keymaps").join(format!("{}.toml", config.keymap)),
             ),
             None,
         )
     } else {
-        let (theme, theme_error) = load_theme(&config.theme);
+        let (theme, theme_error) = load_theme(config.theme.startup_name());
         let (keymap, keymap_error) = load_keymap(&config.keymap);
         let loads = sonicterm_app::StartupLoads {
             config: config_error,

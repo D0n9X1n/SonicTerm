@@ -33,7 +33,7 @@ top-level unknown keys but loses comments, formatting, and nested unknown keys.
 
 | Key | Default | Behavior |
 | --- | --- | --- |
-| `theme` | `"wezterm"` | Selects a theme. See [Themes](Themes). |
+| `theme` | `"wezterm"` | Selects a theme, or one for each system appearance: `{ light = "github-light", dark = "nord" }`. See [Themes](Themes#follow-the-system). |
 | `keymap` | `"sonicterm-macos"`, `"sonicterm-windows"`, or `"sonicterm-linux"` | Selects the platform keymap. See [Keybindings](Keybindings). |
 | `locale` | `""` | Selects `en`, `zh-CN`, or `ja`. Empty uses `SONIC_LOCALE`, then the OS locale, then `en`. |
 | `quit_on_last_window_close` | `true` | Accepted for compatibility and ignored. SonicTerm exits when its last window closes, on every platform and whatever the value. |

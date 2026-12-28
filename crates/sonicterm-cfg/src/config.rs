@@ -18,8 +18,8 @@ pub struct Config {
     pub terminal: TerminalConfig,
     /// Active theme. Accepts a bundled/user theme name or a direct `.toml`
     /// path. Named themes resolve from `<config-dir>/themes/<name>.toml`
-    /// first, then bundled `assets/themes/<name>.toml`.
-    pub theme: String,
+    /// first, then bundled `assets/themes/<name>.toml`. A light and dark pair follows the system.
+    pub theme: crate::theme_choice::ThemeChoice,
     /// Active keymap. Accepts a bundled keymap name or a direct `.toml`
     /// path. Named keymaps resolve from `<config-dir>/keymaps/<name>.toml`
     /// first, then bundled `assets/keymaps/<name>.toml`.
@@ -575,7 +575,7 @@ impl Default for Config {
             font: FontConfig::default(),
             window: WindowConfig::default(),
             terminal: TerminalConfig::default(),
-            theme: "wezterm".to_string(),
+            theme: "wezterm".into(),
             keymap: crate::keymap::platform_default_keymap_name().to_string(),
             logging: sonicterm_logging::LoggingConfig::default(),
             accessibility: AccessibilityConfig::default(),

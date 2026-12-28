@@ -13,6 +13,7 @@ pub mod status_line;
 pub mod status_overrides;
 pub mod tab_icons;
 pub mod theme;
+pub mod theme_choice;
 pub mod url_open;
 pub mod url_scan;
 
