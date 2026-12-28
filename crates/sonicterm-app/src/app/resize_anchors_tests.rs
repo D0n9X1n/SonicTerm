@@ -241,7 +241,7 @@ fn a_block_selection_never_covers_other_text() {
 /// with them and do not come back when it is higher again, and copy mode stays on a row there is.
 #[test]
 fn what_names_a_cut_row_goes_with_it() {
-    let text = "/top/path\n\n\n\n/low/path\nend";
+    let text = "http://top.co\n\n\n\nhttp://low.co\nend";
     let image = |row, id, kitty| InlineImage {
         id,
         row,
@@ -287,11 +287,11 @@ fn what_names_a_cut_row_goes_with_it() {
         assert_eq!((mode.cursor, mode.anchor), ((3, 2), None), "{cols} {alt:?}");
         let hints: Vec<_> =
             mode.quick_select.as_ref().unwrap().hints.iter().map(|hint| &hint.text).collect();
-        assert_eq!(hints, ["/top/path"]);
+        assert_eq!(hints, ["http://top.co"]);
     }
     // Quick select without a label left ends.
     let mut app = app();
-    let pane = window_with(&mut app, 20, 6, "\n\n\n\n/low/path\x1b[H");
+    let pane = window_with(&mut app, 20, 6, "\n\n\n\nhttp://low.co\x1b[H");
     let window = app.main_mut().unwrap();
     let mut mode = CopyModeState::new_at((0, 0));
     let hints = QuickSelectState::from_viewport(window.panes[&pane].parser.lock().grid(), 0);
