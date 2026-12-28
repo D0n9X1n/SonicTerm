@@ -175,18 +175,8 @@ impl Parser {
                     return;
                 };
                 capture.append_byte(byte);
-                // Past the payload cap, the transfer's staging is released now and the rest swallowed.
                 if capture.truncated {
-                    if let Some(KittyTransfer::Loading { command, .. }) =
-                        self.performer.kitty_transfer.take()
-                    {
-                        self.reply_kitty_error(&command, "ENOMEM:image too large");
-                        self.performer.kitty_transfer =
-                            Some(KittyTransfer::Aborted { command, reported: true });
-                    }
-                    if let Some(scratch) = self.apc_scratch.as_mut() {
-                        scratch.phase = ScratchPhase::Swallow;
-                    }
+                    self.refuse_open_transfer();
                 }
             }
             ScratchPhase::New => {
@@ -219,8 +209,20 @@ impl Parser {
         self.reply_kitty_error(&target, KittyCommandError::Invalid.reply_message());
     }
 
+    /// Past the payload cap, release the open transfer's staging now and swallow the rest of it.
+    pub(super) fn refuse_open_transfer(&mut self) {
+        if let Some(KittyTransfer::Loading { command, .. }) = self.performer.kitty_transfer.take() {
+            self.reply_kitty_error(&command, "ENOMEM:image too large");
+            self.performer.kitty_transfer =
+                Some(KittyTransfer::Aborted { command, reported: true });
+        }
+        if let Some(scratch) = self.apc_scratch.as_mut() {
+            scratch.phase = ScratchPhase::Swallow;
+        }
+    }
+
     /// Refuse a new image command whose payload could not be staged whole, releasing it now.
-    fn refuse_new_payload(&mut self) {
+    pub(super) fn refuse_new_payload(&mut self) {
         let Some(scratch) = self.apc_scratch.as_mut() else {
             // When: apc_scratch vanished, there is nothing to refuse.
             return;

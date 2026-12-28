@@ -913,6 +913,9 @@ mod vt_stream;
 #[path = "vt_capture.rs"]
 mod vt_capture;
 
+#[path = "vt_body.rs"]
+mod vt_body;
+
 #[path = "vt_dispatch.rs"]
 mod vt_dispatch;
 

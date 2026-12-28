@@ -160,6 +160,18 @@ impl Parser {
                 // host moves the cursor past the image before the text after it is parsed.
                 break;
             }
+            if self.escape_family != EscapeFamily::Ground
+                || self.apc_scratch.is_some()
+                || self.raw_osc.is_some()
+            {
+                // When: a string can be open, its payload is taken in slices.
+                let taken = self.consume_body(&bytes[offset..]);
+                if taken > 0 {
+                    // When: taken is positive, a refusal may owe a reply before the next byte.
+                    offset += taken;
+                    continue;
+                }
+            }
             if self.discarding_oversized_escape {
                 // When: discarding_oversized_escape owns this byte, so feeding vte could print a cancelled payload into the grid.
                 self.consume_discarded_escape_byte(bytes[offset]);
