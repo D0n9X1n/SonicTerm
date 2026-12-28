@@ -406,8 +406,7 @@ The projected source lends one `FramePane` per visible pane for assembly:
 - inline images and their revision.
 
 `GpuRenderer::render_snapshot_releasing` takes this source and explicit UI
-arguments, not an aggregate `RenderInputs`. It releases the image snapshots
-before presentation.
+arguments. It releases the image snapshots before presentation.
 
 ### 10. Damage and row caches select work
 

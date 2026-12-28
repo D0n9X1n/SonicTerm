@@ -15,7 +15,6 @@ fn text_grows_from_inline_to_the_heap_without_losing_a_character() {
         assert_eq!(text, ClusterText::from(expected.clone().into_boxed_str()));
     }
     assert!(text.heap_bytes() > 0, "the sequence is long enough to leave the inline form");
-    assert_eq!(&*text.into_boxed_str(), expected);
 }
 
 /// Text that exactly fills the inline form costs no heap, and one byte more does, whichever way it
@@ -44,7 +43,6 @@ fn text_leaves_the_inline_form_only_past_its_last_byte() {
             assert_eq!(hasher.hash_one(text), hasher.hash_one(&boxed));
         }
         assert_ne!(pushed, ClusterText::from(full[..kept].to_owned().into_boxed_str()));
-        assert_eq!(&*pushed.into_boxed_str(), expected);
     }
 }
 

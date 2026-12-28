@@ -69,15 +69,6 @@ impl ClusterText {
         text.push(character);
         self.0 = Repr::Heap(text.into_boxed_str());
     }
-
-    /// The characters as an owned string.
-    #[must_use]
-    pub fn into_boxed_str(self) -> Box<str> {
-        match self.0 {
-            Repr::Inline { .. } => Box::from(self.as_str()),
-            Repr::Heap(text) => text,
-        }
-    }
 }
 
 impl From<char> for ClusterText {

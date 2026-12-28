@@ -88,36 +88,6 @@ fn underline_color_lifecycle_is_independent_of_style() {
 }
 
 #[test]
-fn take_extras_removes_cluster_but_preserves_other_rare_attrs() {
-    let mut cell = Cell::default();
-    cell.set_hyperlink(Some(HyperlinkId(42)));
-    cell.set_extras(Some("zz".to_string().into_boxed_str()));
-
-    let taken = cell.take_extras();
-    assert_eq!(taken.as_deref(), Some("zz"));
-    assert_eq!(cell.extras(), None);
-    // Hyperlink still present ⇒ box must remain.
-    assert!(cell.has_fat());
-    assert_eq!(cell.hyperlink(), Some(HyperlinkId(42)));
-}
-
-#[test]
-fn take_extras_on_last_rare_attr_collapses_fat() {
-    let mut cell = Cell::default();
-    cell.set_extras(Some("q".to_string().into_boxed_str()));
-    let taken = cell.take_extras();
-    assert_eq!(taken.as_deref(), Some("q"));
-    assert!(!cell.has_fat());
-}
-
-#[test]
-fn take_extras_on_plain_cell_is_none_and_allocates_nothing() {
-    let mut cell = Cell::default();
-    assert_eq!(cell.take_extras(), None);
-    assert!(!cell.has_fat());
-}
-
-#[test]
 fn clearing_an_already_clear_attr_never_allocates() {
     let mut cell = Cell::default();
     cell.set_hyperlink(None);

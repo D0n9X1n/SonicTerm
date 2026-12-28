@@ -8,13 +8,10 @@
 
 /// Window/pane pixel geometry primitives shared by layout and the painter.
 pub mod geometry;
-/// Per-frame, renderer-facing snapshot of the UI (panes, tabs, overlays).
+/// Per-frame link inputs: the destination preview and the hovered target's fragments.
 pub mod inputs;
 /// Kitty Unicode-placeholder decoding and the geometry of a placeholder run's image slice.
 pub mod kitty_placeholder;
-/// Small backend-agnostic drawing command trait. The production GPU renderer
-/// currently consumes frame snapshots directly rather than implementing it.
-pub mod painter;
 pub mod pane_render;
 
 /// Boundary re-exports: the single seam through which `sonicterm-gpu` reaches
@@ -34,7 +31,6 @@ pub mod boundary {
 
 pub use geometry::*;
 pub use inputs::*;
-pub use painter::*;
 pub use pane_render::{
     AckReceipt, AckRows, BorrowedSource, CursorStyle, FramePane, FrameSource, GridRead,
     InlineImage, KittyShow, KittyTag, PaneId, PaneRender, SnapshotSource,

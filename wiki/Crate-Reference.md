@@ -95,11 +95,11 @@ native link requirements still belong to the FFI and platform crates.
 
 Use this table for state owners and public interfaces; use the entries below
 for exact dependencies and source paths. Paths are crate-relative unless stated.
-Compatibility traits need not drive production, and this is not an unsafe-call audit.
+This is not an unsafe-call audit.
 
 | Crate | Mutable state and lifecycle owner | Public interface and named boundary exceptions |
 | --- | --- | --- |
-| `sonicterm-types` | Values belong to their callers; no window, PTY, or renderer lifecycle. | `Cell`, `GlyphKey`, `ResourceAmount`, `WindowKey`, and backend-free traits in `src/traits/`; the `Painter` trait is a dormant compatibility seam. |
+| `sonicterm-types` | Values belong to their callers; no window, PTY, or renderer lifecycle. | `Cell`, `GlyphKey`, `ResourceAmount`, and `WindowKey`; the one trait, `NativeWorkerSpawner`, names no backend. |
 | `sonicterm-resource` | `ResourceGovernor` shares `Arc<Ledger>`; reservation tokens own charges, and `ReaperSupervisor` owns admitted cleanup tasks. `UnresolvedSink` retains type-erased native payloads together with their accounting. | `try_reserve`, `Reservation`, `CommittedReservation`, `snapshot`, `ReaperSupervisor`, and `UnresolvedSink`; snapshots are observational and GUI process/window limits remain tracking-only. |
 | `sonicterm-grid` | Each `Grid` owns visible/history/saved-primary rows, revisions, and dirty bits; `HyperlinkRegistry` separately owns link metadata. The production parser owns the grid. | `Grid::resize`, `revision`, `retained_amount_by_region`, row access, and `Line`; no native handles, PTY transport, or presentation. |
 | `sonicterm-vt` | `Parser` owns its `Grid`, parser state, capture buffers, and reply/event state; a pane worker advances it under the pane's parser lock. | `Parser::advance`, `grid`, `grid_mut`, and `VtEvent` in `src/vt.rs`; callbacks produce data, not native-window calls. |
@@ -107,7 +107,7 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 | `sonicterm-cfg` | Callers own loaded `Config`, `Theme`, and `Keymap` values and decide when to replace them. | TOML/asset/URI APIs in `src/{config,theme,keymap,assets,url_scan,url_open}.rs`; `LoggingConfig` is re-exported from logging, and filesystem targets do not enter the URI opener. |
 | `sonicterm-logging` | Process subscriber, panic/exit hooks, ring, and artifact workers are logging-owned; the binary retains `LoggingGuard` to keep the appender alive. | `init`, `init_in`, `LoggingConfig`, `install_panic_hook`, and breadcrumb/session APIs; initialization is process-wide, not one subscriber per window. See [Logging](Logging) for persistence scope. |
 | `sonicterm-ui` | `App` and `WindowState` hold UI controllers; `CommandPalette` owns its cached text and filtered selection, `TabBar` owns tab identities and each tab's measured title width, and the active tab-width limits are process scalars, while each `TabBar` records the limits it was last laid out with. | `CommandPalette`, `PaletteLayout`, `TabBarLayout`, `PaneTree`, `Selection`, and `I18n`; these compute state/layout without owning native windows or executing actions. |
-| `sonicterm-render-model` | Caller-owned frame records borrow frozen or live grid state; `InlineImage` shares decoded bytes with `Arc`. No renderer or native lifecycle is owned here. | `PaneRender<'a>`, `PixelRect`, and `HoveredUrlCells`; production lends frozen `FramePane` records through `SnapshotSource`; `FrameSource`, `BorrowedSource` and the metadata `AckReceipt` live here. `boundary::{grid,cfg,ui}` re-exports concrete types unchanged; `RenderInputs` and the dormant `Painter` do not replace the production entrypoint. |
+| `sonicterm-render-model` | Caller-owned frame records borrow frozen or live grid state; `InlineImage` shares decoded bytes with `Arc`. No renderer or native lifecycle is owned here. | `PaneRender<'a>`, `PixelRect`, and `HoveredUrlCells`; production lends frozen `FramePane` records through `SnapshotSource`; `FrameSource`, `BorrowedSource` and the metadata `AckReceipt` live here. `boundary::{grid,cfg,ui}` re-exports concrete types unchanged. |
 | `sonicterm-text` | CPU `GlyphAtlas` and `RowGlyphCache` own pixels, metadata, and cached instances; their containing renderer controls lifetime and invalidation. | `Rasterizer`, `RasterTile`, `GlyphInstance`, `ShapedGlyph`, and atlas/cache methods; native discovery/shaping/raster objects live in font/engine, not this crate. |
 | `sonicterm-font-config` | `ConfigHandle` shares immutable `Arc<Config>` snapshots; a process mutex stores the current handle and generations distinguish replacements. | `configuration`, `use_this_configuration`, `TextStyle`, font attributes, and rasterizer policy; library alias `config` is distinct from `sonicterm-cfg`, and owns no native face. |
 | `sonicterm-fontconfig` | Raw Fontconfig ABI exposes native objects; matching wrappers in `sonicterm-font::fcwrap` own references and destruction. | `Fc*` types/functions in `src/lib.rs`; system linking is build-time and the font consumer is target-gated, not a Windows/macOS discovery path. |
@@ -129,13 +129,13 @@ Compatibility traits need not drive production, and this is not an unsafe-call a
 ### `sonicterm-types`
 
 **Role:** dependency-light contracts shared across the workspace: cells,
-geometry, colors (including the color overrides a pane's program sets), actions, modifier
-keys, glyph/window/hyperlink identifiers,
-shell quoting, paste encoding, executable-name normalization, resource types, and backend traits.
+geometry, colors (including the color overrides a pane's program sets), actions,
+glyph/window/hyperlink identifiers,
+shell quoting, paste encoding, executable-name normalization, resource types, and teardown outcomes.
 
 **First-party dependencies:** none.
 
-**Read:** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource}.rs`, `src/traits/`.
+**Read:** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource,lifecycle}.rs`.
 
 `normalize_proc_name` gives process probes and tab-icon overrides the same key: a
 basename across both path separators, one login-shell prefix removed, ASCII
@@ -354,7 +354,7 @@ the list with its recent commands, headings and scrolling, and canonical actions
 
 ### `sonicterm-render-model`
 
-**Role:** renderer-neutral pane, geometry, overlay, and input bundles. It
+**Role:** renderer-neutral pane, geometry, image, and link-hover data. It
 re-exports grid/config/UI type identities through `boundary::{grid,cfg,ui}` so
 the GPU crate has one declared model boundary.
 

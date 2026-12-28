@@ -1,82 +1,10 @@
-//! Delivery receipts, retry scheduling and typed admission outcomes shared across resource owners.
-
-use super::BudgetError;
-use std::time::Instant;
-
-/// Opaque identifier for accepted asynchronous delivery work.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct DeliveryReceipt(u64);
-
-impl DeliveryReceipt {
-    /// Construct a delivery receipt identifier.
-    #[inline]
-    pub const fn new(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// Return the opaque numeric identifier.
-    #[inline]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-/// Signal that should make a backpressured caller retry.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum RetryWakeup {
-    /// Retry when the token deadline is reached.
-    AtDeadline,
-    /// Retry when the receiver reports newly available capacity.
-    CapacityAvailable,
-    /// Retry after connection or attachment state changes.
-    ConnectionStateChanged,
-}
-
-/// Provider-neutral retry scheduling information.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub struct RetryToken {
-    deadline: Instant,
-    wakeup: RetryWakeup,
-}
-
-impl RetryToken {
-    /// Construct retry scheduling information.
-    #[inline]
-    pub const fn new(deadline: Instant, wakeup: RetryWakeup) -> Self {
-        Self { deadline, wakeup }
-    }
-
-    /// Earliest retry deadline.
-    #[inline]
-    pub const fn deadline(self) -> Instant {
-        self.deadline
-    }
-
-    /// Event that should wake the retry owner.
-    #[inline]
-    pub const fn wakeup(self) -> RetryWakeup {
-        self.wakeup
-    }
-}
-
-/// Reasons a class-specific pressure policy may drop semantically lossy data.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum DropReason {
-    /// Frozen pressure policy explicitly permits dropping this class.
-    Policy,
-    /// Superseded coalescible state was replaced by newer state.
-    Superseded,
-}
+//! Typed admission outcomes shared across resource owners.
 
 /// Why a specific admission was refused or an allocation reclaimed.
 ///
-/// [`BudgetError`] says why a *governor operation* failed and [`DropReason`]
-/// says why a pressure policy discarded data. Neither answers the question a
-/// diagnostic leaves open: this pane asked to keep something and did not get
-/// to — why?
+/// [`BudgetError`](super::BudgetError) says why a *governor operation* failed.
+/// It does not answer the question a diagnostic leaves open: this pane asked to
+/// keep something and did not get to — why?
 ///
 /// Distinct variants exist wherever the *remedy* differs. `PerOwnerBudget` and
 /// `ProcessBudget` both mean "no room", but the first is relieved by that
@@ -141,64 +69,6 @@ impl AdmissionRejection {
             Self::Cancelled => "cancelled",
         }
     }
-}
-
-/// Reasons delivery ownership may terminate at a connection boundary.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[non_exhaustive]
-pub enum DisconnectReason {
-    /// Sustained pressure exceeded the bounded retry policy.
-    SustainedPressure,
-    /// Underlying transport disconnected.
-    TransportClosed,
-    /// Lifecycle cancellation stopped admission.
-    Cancelled,
-}
-
-/// Typed result of an operation governed by resource pressure.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum PressureOutcome<T> {
-    /// The receiver accepted ownership and produced a delivery receipt.
-    Accepted {
-        /// Accepted delivery identifier.
-        receipt: DeliveryReceipt,
-    },
-    /// The receiver accepted ownership after deterministic eviction.
-    Evicted {
-        /// Accepted delivery identifier.
-        receipt: DeliveryReceipt,
-        /// Bytes released by eviction.
-        released_bytes: usize,
-    },
-    /// Nothing was accepted; the caller retains `value` and retry responsibility.
-    Backpressured {
-        /// Caller-owned value.
-        value: T,
-        /// Retry scheduling information.
-        retry: RetryToken,
-    },
-    /// A frozen policy allowed semantic loss for non-user data.
-    Dropped {
-        /// Number of dropped bytes.
-        bytes: usize,
-        /// Bounded policy reason.
-        reason: DropReason,
-    },
-    /// Nothing was accepted; the caller retains `value`.
-    Rejected {
-        /// Caller-owned value.
-        value: T,
-        /// Resource-governor rejection.
-        error: BudgetError,
-    },
-    /// Delivery disconnected, returning ownership where recovery is possible.
-    Disconnected {
-        /// Recoverable caller-owned value, when available.
-        value: Option<T>,
-        /// Bounded disconnect reason.
-        reason: DisconnectReason,
-    },
 }
 
 #[cfg(test)]

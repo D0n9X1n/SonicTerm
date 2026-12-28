@@ -7,10 +7,7 @@ use std::{fmt, num::NonZeroU64};
 
 #[path = "resource_delivery.rs"]
 mod delivery;
-pub use delivery::{
-    AdmissionRejection, DeliveryReceipt, DisconnectReason, DropReason, PressureOutcome, RetryToken,
-    RetryWakeup,
-};
+pub use delivery::AdmissionRejection;
 
 /// Stable in-process identity for a resource owner.
 ///

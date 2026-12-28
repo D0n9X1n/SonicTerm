@@ -150,8 +150,8 @@ pub struct Cell {
     /// Externalized rare attributes (hyperlink, grapheme cluster
     /// extras). `None` for the overwhelming majority of cells.
     /// Access via [`Cell::hyperlink`] / [`Cell::extras`] /
-    /// [`Cell::set_hyperlink`] / [`Cell::set_extras`] /
-    /// [`Cell::take_extras`] — direct access is intentionally
+    /// [`Cell::set_hyperlink`] / [`Cell::set_extras`] —
+    /// direct access is intentionally
     /// limited to keep the box lifecycle (alloc on first rare
     /// attr, collapse to `None` when last clears) in one place.
     fat: Option<Box<FatAttributes>>,
@@ -311,19 +311,6 @@ impl Cell {
                 // When: both `fat` and `color` are absent, clearing underline colour is already satisfied.
             }
         }
-    }
-
-    /// Take the extras cluster out, leaving `None`. Collapses the
-    /// box if nothing else remains.
-    #[inline]
-    pub fn take_extras(&mut self) -> Option<Box<str>> {
-        let taken = self.fat.as_mut().and_then(|fat| fat.extras.take());
-        if let Some(fat) = &self.fat {
-            if fat.is_empty() {
-                self.fat = None;
-            }
-        }
-        taken.map(ClusterText::into_boxed_str)
     }
 
     /// Append a zero-width character to this cell's cluster.

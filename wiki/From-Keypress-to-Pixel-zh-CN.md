@@ -315,8 +315,8 @@ screen incarnation、viewport、准确 pane CWD、候选 span 和鼠标指向的
 - 活动状态、光标样式、广播参与状态和滚动条透明度；
 - 内联图像及其修订号。
 
-`GpuRenderer::render_snapshot_releasing` 接收该投影源和独立的界面参数，不使用聚合的
-`RenderInputs`。它在呈现前释放图像快照。
+`GpuRenderer::render_snapshot_releasing` 接收该投影源和独立的界面参数。
+它在呈现前释放图像快照。
 
 ### 10. 损伤区域和行缓存选择工作量
 

@@ -78,7 +78,7 @@ by default and the CI workflows are first-party files worth finding.
 
 | Crate | Role |
 | --- | --- |
-| `sonicterm-types` | Shared contract types and trait seams. |
+| `sonicterm-types` | Shared contract types. |
 | `sonicterm-resource` | Resource governor: ledger, owner hierarchy, reservations, reaper. |
 | `sonicterm-vt` | VT/ANSI parsing, including host-aware OSC 7 state. |
 | `sonicterm-grid` | Cells, scrollback, dirty rows. |

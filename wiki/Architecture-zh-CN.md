@@ -38,7 +38,7 @@ flowchart TD
 
 | 边界 | 负责 | 不负责 |
 | --- | --- | --- |
-| `sonicterm-types` | 小型值类型和不依赖后端的 trait 契约 | winit、wgpu、原生 PTY |
+| `sonicterm-types` | 小型值类型和共享契约类型 | winit、wgpu、原生 PTY |
 | `sonicterm-resource` | 资源所有者、账本记录、预留令牌和关闭检查 | 常驻数据本身和各接缝的回收策略 |
 | `sonicterm-io` | 本地 PTY 与进程工作 | ANSI 解释和界面状态 |
 | `sonicterm-vt` / `sonicterm-grid` | 终端解析、单元格、回滚历史、光标状态和脏行 | 原生窗口和 GPU 资源 |
@@ -142,8 +142,7 @@ governor owner；`scripts/check-window-owner-registration.sh` 强制这一点。
 `GpuRenderer::render_snapshot_releasing` 通过 `SnapshotSource` 一次借用可见窗格的 `FramePane` 记录，并接收独立 UI 参数。
 组帧和呈现期间 VT 工作线程均可解析。应用根据已安装视图结算呈现回执，并把每行上限发给生产者，在重绘之外清除脏标记。仅含元数据的
 `FramePlan` 选择帧身份、模式、损伤、裁剪、视口槽和预期修订号；它不是网格快照或多线程
-渲染边界。生产使用 `FramePane` 和 `WeztermPipeline`，而不是公开的兼容
-`RenderInputs`/`Painter` 接缝。组帧见[渲染与字体](Rendering-and-Fonts-zh-CN)，发布和
+渲染边界。生产使用 `FramePane` 和 `WeztermPipeline`。组帧见[渲染与字体](Rendering-and-Fonts-zh-CN)，发布和
 修订号规则见[架构内部机制](Architecture-Internals-zh-CN)。
 
 #### 字体
@@ -218,7 +217,7 @@ agent 控制服务器运行期间，在进程根下另有一个 `Mcp` owner，�
 | Shell 边界 | `crates/sonicterm-app/src/shell.rs` |
 | PTY 与进程边界 | `crates/sonicterm-io/src/pty.rs` |
 | VT 与网格 | `crates/sonicterm-vt/src/vt.rs`、`crates/sonicterm-grid/src/grid.rs` |
-| 渲染模型 | `crates/sonicterm-render-model/src/{pane_render,inputs,painter,lib}.rs` |
+| 渲染模型 | `crates/sonicterm-render-model/src/{pane_render,inputs,lib}.rs` |
 | 渲染器 | `crates/sonicterm-gpu/src/core.rs` |
 | 字体适配器 | `crates/sonicterm-engine/src/fontstack.rs` |
 | 资源总账与应用计费 | `crates/sonicterm-resource/src/`、`crates/sonicterm-app/src/app/retention.rs` |

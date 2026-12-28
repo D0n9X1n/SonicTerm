@@ -88,11 +88,11 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 ## 状态与公开接口契约
 
 本表用于查找状态所有者与公开接口；下方条目列出准确依赖和源码。未特别注明的路径相对于
-所属 crate。兼容 trait 不一定驱动生产；本表也不是 unsafe 调用审计。
+所属 crate。本表不是 unsafe 调用审计。
 
 | Crate | 可变状态与生命周期所有者 | 公开接口与明确的边界例外 |
 | --- | --- | --- |
-| `sonicterm-types` | 值由调用方持有；不拥有窗口、PTY 或渲染器生命周期。 | `Cell`、`GlyphKey`、`ResourceAmount`、`WindowKey` 和 `src/traits/` 中与后端无关的 trait；`Painter` 是未启用的兼容边界。 |
+| `sonicterm-types` | 值由调用方持有；不拥有窗口、PTY 或渲染器生命周期。 | `Cell`、`GlyphKey`、`ResourceAmount` 和 `WindowKey`；唯一的 trait `NativeWorkerSpawner` 不涉及任何后端。 |
 | `sonicterm-resource` | `ResourceGovernor` 共享 `Arc<Ledger>`；reservation token 拥有记账量，`ReaperSupervisor` 拥有已接纳的清理任务。`UnresolvedSink` 将类型擦除的原生载荷与其记账一起保留。 | `try_reserve`、`Reservation`、`CommittedReservation`、`snapshot`、`ReaperSupervisor` 和 `UnresolvedSink`；快照是观察结果，GUI 进程/窗口限制仍仅用于跟踪。 |
 | `sonicterm-grid` | 每个 `Grid` 拥有可见/历史/保存的主屏行、版本和脏位；`HyperlinkRegistry` 单独拥有链接元数据。生产解析器拥有网格。 | `Grid::resize`、`revision`、`retained_amount_by_region`、行访问和 `Line`；不包含原生句柄、PTY 传输或呈现。 |
 | `sonicterm-vt` | `Parser` 拥有 `Grid`、解析状态、捕获缓冲和回复/事件状态；窗格 worker 在该窗格的解析器锁下推进它。 | `src/vt.rs` 中的 `Parser::advance`、`grid`、`grid_mut` 和 `VtEvent`；回调产生数据，不调用原生窗口。 |
@@ -100,7 +100,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 | `sonicterm-cfg` | 调用方拥有加载后的 `Config`、`Theme` 和 `Keymap` 值，并决定何时替换。 | `src/{config,theme,keymap,assets,url_scan,url_open}.rs` 中的 TOML/资源/URI API；`LoggingConfig` 从 logging 重导出，文件系统目标不进入 URI 打开器。 |
 | `sonicterm-logging` | 进程 subscriber、panic/exit hook、ring 和工件 worker 由 logging 管理；二进制保留 `LoggingGuard` 维持 appender 生命周期。 | `init`、`init_in`、`LoggingConfig`、`install_panic_hook` 和 breadcrumb/session API；按进程初始化，不是每个窗口一个 subscriber。持久化范围见[日志](Logging-zh-CN)。 |
 | `sonicterm-ui` | `App` 和 `WindowState` 持有 UI controller；`CommandPalette` 拥有缓存文本与过滤选择，`TabBar` 拥有标签页身份和每个标签页测得的标题宽度，当前生效的标签宽度上下限是进程级标量，每个 `TabBar` 记录其上次布局所用的上下限。 | `CommandPalette`、`PaletteLayout`、`TabBarLayout`、`PaneTree`、`Selection` 和 `I18n`；仅计算状态/布局，不拥有原生窗口或执行动作。 |
-| `sonicterm-render-model` | 调用方拥有的帧记录借用冻结或实时网格；`InlineImage` 通过 `Arc` 共享解码字节。此处不拥有渲染器或原生生命周期。 | `PaneRender<'a>`、`PixelRect` 和 `HoveredUrlCells`；生产路径通过 `SnapshotSource` 借出冻结的 `FramePane` 记录；`FrameSource`、`BorrowedSource` 和元数据 `AckReceipt` 也在此。`boundary::{grid,cfg,ui}` 原样重导出具体类型；`RenderInputs` 和未启用的 `Painter` 不替代生产入口。 |
+| `sonicterm-render-model` | 调用方拥有的帧记录借用冻结或实时网格；`InlineImage` 通过 `Arc` 共享解码字节。此处不拥有渲染器或原生生命周期。 | `PaneRender<'a>`、`PixelRect` 和 `HoveredUrlCells`；生产路径通过 `SnapshotSource` 借出冻结的 `FramePane` 记录；`FrameSource`、`BorrowedSource` 和元数据 `AckReceipt` 也在此。`boundary::{grid,cfg,ui}` 原样重导出具体类型。 |
 | `sonicterm-text` | CPU `GlyphAtlas` 和 `RowGlyphCache` 拥有像素、元数据及缓存实例；包含它们的渲染器控制生命周期与失效。 | `Rasterizer`、`RasterTile`、`GlyphInstance`、`ShapedGlyph` 和图集/缓存方法；原生发现/塑形/栅格对象位于 font/engine，而非本 crate。 |
 | `sonicterm-font-config` | `ConfigHandle` 共享不可变 `Arc<Config>` 快照；进程 mutex 保存当前 handle，generation 区分替换。 | `configuration`、`use_this_configuration`、`TextStyle`、字体属性与栅格策略；库别名 `config` 与 `sonicterm-cfg` 不同，且不拥有原生 face。 |
 | `sonicterm-fontconfig` | 原始 Fontconfig ABI 暴露原生对象；`sonicterm-font::fcwrap` 中的匹配封装拥有引用并负责销毁。 | `src/lib.rs` 中的 `Fc*` 类型/函数；系统链接发生在构建期，字体消费者按目标启用，不是 Windows/macOS 发现路径。 |
@@ -122,11 +122,11 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 ### `sonicterm-types`
 
 **职责：** 供整个 workspace 共用的轻量契约，包括单元格、几何、颜色（含窗格程序设置的颜色覆盖）、操作、
-修饰键、字形/窗口/超链接标识、shell 引用、粘贴编码、可执行文件名规范化、资源类型和后端 trait。
+字形/窗口/超链接标识、shell 引用、粘贴编码、可执行文件名规范化、资源类型和清理结果。
 
 **第一方依赖：** 无。
 
-**阅读：** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource}.rs`、`src/traits/`。
+**阅读：** `src/{cell,cluster_text,action,glyph_key,geom,process_name,resource,lifecycle}.rs`。
 
 `normalize_proc_name` 为进程探测和标签页图标覆盖生成同一个 key：按两种路径分隔符取文件名，
 去掉一个登录 shell 前缀，按 ASCII 转为小写，再去掉一个 `.exe` 后缀。IO crate 重新导出此函数。
@@ -303,7 +303,7 @@ macOS 文本编辑通过 AppKit attributed-string 纯字符串单词边界 API �
 
 ### `sonicterm-render-model`
 
-**职责：** 与具体渲染器无关的窗格、几何、覆盖层和输入数据。它通过
+**职责：** 与具体渲染器无关的窗格、几何、图像和链接悬停数据。它通过
 `boundary::{grid,cfg,ui}` 重新导出网格、配置和界面类型，让 GPU crate 只依赖一条
 明确的模型边界。
 
