@@ -34,6 +34,9 @@ pub(crate) struct RowBuffers {
 
 /// The most boxes kept: about one row of linked text.
 const MAX_MARKED_CELLS: usize = 128;
+/// The most combining marks on a line that is stored unseen. The whole screen is printed anew after such lines,
+/// and more marks than there are kept boxes would each cost an allocation.
+const MAX_UNSEEN_MARKS: usize = MAX_MARKED_CELLS / 32;
 
 impl RowBuffers {
     /// Drop the cells of an evicted row, whose buffer another row takes next, and keep their boxes.
@@ -202,7 +205,7 @@ impl Line {
     }
 
     /// A row of `columns` with `text`, which [`Self::pack_text_for_history`] can store as text. `None` when it
-    /// does not fit on one row, or its cells would be smaller.
+    /// does not fit on one row, its cells would be smaller, or it has more than [`MAX_UNSEEN_MARKS`].
     pub(crate) fn text_of(text: &str, columns: usize, buffers: &mut RowBuffers) -> Option<Self> {
         let mut line = Self::from_flat(Vec::new());
         *line.row.storage_mut() = buffers.text(columns);
@@ -210,11 +213,13 @@ impl Line {
         let LineStorage::Packed { row, .. } = line.row.storage_mut() else {
             unreachable!("written as text above")
         };
-        if run.bytes == text.len() && row.saves() && row.ends_plain() {
-            // When: the whole run fits and `row` saves memory, history can take it.
+        let few_boxes = row.fat_bytes() <= MAX_UNSEEN_MARKS * MARK_BOX_BYTES;
+        if run.bytes == text.len() && few_boxes && row.saves() && row.ends_plain() {
+            // When: the whole run fits with `few_boxes` and `row` saves memory, history can take it.
             return Some(line);
         }
         let mut row = std::mem::replace(row, Box::new(PackedRow::empty()));
+        row.empty_palette(buffers);
         row.restart();
         buffers.codes = Some(row);
         None

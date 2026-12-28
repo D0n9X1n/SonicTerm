@@ -34,12 +34,27 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
 /// swallow those behind it.
 #[must_use]
 pub fn length_before_string(text: &[u8]) -> usize {
-    // Most blocks have no such byte, which `contains` sees many bytes at a time.
-    let blocks = text.chunks(64).enumerate().filter(|(_, block)| block.contains(&STRING_START));
-    blocks
-        .flat_map(|(number, block)| number * 64..number * 64 + block.len())
-        .find(|index| text[*index] == STRING_START && !inside_character(text, *index))
-        .unwrap_or(text.len())
+    const BLOCK_BYTES: usize = 64;
+    // Most such bytes follow the lead of a character, or one byte that goes on after the lead of a longer one,
+    // which is seen in whole blocks at a time. Any other is looked at alone.
+    let unclear = |before: u8, last: u8, byte: u8| {
+        let second = (0xc2..0xf4).contains(&last) & (last != 0xe0);
+        let third = (last & 0xc0 == 0x80) & (0xe1..0xf0).contains(&before) & (before != 0xed);
+        (byte == STRING_START) & !(second | third)
+    };
+    let mut starts = (0..text.len()).step_by(BLOCK_BYTES).filter_map(|block_start| {
+        let block = block_start..text.len().min(block_start + BLOCK_BYTES);
+        let near = &text[block_start.saturating_sub(2)..block.end];
+        let triples = near.iter().zip(near.iter().skip(1)).zip(near.iter().skip(2));
+        // The first two bytes of the text have nothing before them.
+        let found = triples.fold(block_start == 0, |any, ((before, last), byte)| {
+            any | unclear(*before, *last, *byte)
+        });
+        block
+            .filter(|_| found)
+            .find(|index| text[*index] == STRING_START && !inside_character(text, *index))
+    });
+    starts.next().unwrap_or(text.len())
 }
 
 /// Whether the byte at `index` belongs to a whole character that starts before it.

@@ -16,7 +16,7 @@ pub(super) struct TextAhead {
 }
 
 /// With this many lines in a row that have to be written, looking ahead in the rest is not worth it.
-const MAX_REFUSED_LINES: usize = 8;
+const MAX_REFUSED_LINES: usize = 2;
 
 impl Performer {
     /// With `offset` just behind a line feed in `bytes`, take the lines from there on that scroll off the
