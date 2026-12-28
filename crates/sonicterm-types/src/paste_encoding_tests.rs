@@ -11,7 +11,7 @@ thread_local! {
 fn text_admission_matches_a_scalar_oracle_at_the_byte_limit() {
     // Vary scalar widths, boundaries, unrelated control sequences and line endings. The
     // oracle deliberately encodes one character at a time independently of the slice copier.
-    let pieces = ["", "a", "日", "é", "🦀", "\u{301}", "\r\n", "\0", "\x1b[20~"];
+    let pieces = ["", "a", "日", "é", "🦀", "\u{301}", "\r\n", "\r", "\n", "\0", "\x1b[20~"];
     for first in pieces {
         for second in pieces {
             let text = format!("{first}{second}{first}");
@@ -20,8 +20,23 @@ fn text_admission_matches_a_scalar_oracle_at_the_byte_limit() {
                 if bracketed {
                     oracle.extend_from_slice(b"\x1b[200~");
                 }
+                let mut previous = None;
                 for scalar in text.chars() {
-                    oracle.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+                    let sent = match (previous, scalar, bracketed) {
+                        (Some('\r'), '\n', true) => {
+                            // The pair's CR gives way to its LF.
+                            oracle.pop();
+                            '\n'
+                        }
+                        (Some('\r'), '\n', false) => {
+                            previous = Some(scalar);
+                            continue;
+                        }
+                        (_, '\n', false) => '\r',
+                        _ => scalar,
+                    };
+                    previous = Some(scalar);
+                    oracle.extend_from_slice(sent.encode_utf8(&mut [0; 4]).as_bytes());
                 }
                 if bracketed {
                     oracle.extend_from_slice(b"\x1b[201~");
@@ -83,13 +98,16 @@ fn assert_encoding(payload: &UserPayload, target: PasteTarget, expected: &[u8]) 
 }
 
 #[test]
-fn text_preserves_wrap_paste_bytes_with_and_without_brackets() {
-    // Text is untouched, including control bytes and empty input; only DECSET 2004 adds guards.
-    for (text, wrapped) in [
-        ("", "\x1b[200~\x1b[201~"),
-        ("hello", "\x1b[200~hello\x1b[201~"),
-        ("a\r\nb\n", "\x1b[200~a\r\nb\n\x1b[201~"),
-        ("日本 ü\t\0\x1b[31m", "\x1b[200~日本 ü\t\0\x1b[31m\x1b[201~"),
+fn text_changes_only_its_line_ends_with_and_without_brackets() {
+    // Other bytes stay, control bytes and empty input included. A plain paste sends what Enter
+    // sends for each line end, once; a bracketed one keeps the text's own LF and CR.
+    for (text, plain, wrapped) in [
+        ("", "", "\x1b[200~\x1b[201~"),
+        ("hello", "hello", "\x1b[200~hello\x1b[201~"),
+        ("a\r\nb\n", "a\rb\r", "\x1b[200~a\nb\n\x1b[201~"),
+        ("a\nb\rc", "a\rb\rc", "\x1b[200~a\nb\rc\x1b[201~"),
+        ("\r\r\n\n", "\r\r\r", "\x1b[200~\r\n\n\x1b[201~"),
+        ("日本 ü\t\0\x1b[31m", "日本 ü\t\0\x1b[31m", "\x1b[200~日本 ü\t\0\x1b[31m\x1b[201~"),
     ] {
         for dialect in [
             ShellDialect::Posix,
@@ -99,7 +117,7 @@ fn text_preserves_wrap_paste_bytes_with_and_without_brackets() {
             ShellDialect::Unknown,
         ] {
             let payload = UserPayload::Text(text.to_owned());
-            assert_encoding(&payload, target(dialect, false), text.as_bytes());
+            assert_encoding(&payload, target(dialect, false), plain.as_bytes());
             assert_encoding(&payload, target(dialect, true), wrapped.as_bytes());
         }
     }
@@ -350,7 +368,7 @@ fn fish_paths_escape_backslashes_and_quotes() {
 }
 
 /// Text that spells a paste guard is refused whole for a bracketed paste, before its size is
-/// judged, and is sent unchanged where no guards are used.
+/// judged, and keeps its guard where no guards are used.
 #[test]
 fn bracketed_text_with_an_embedded_guard_is_refused() {
     for guard in ["\x1b[201~", "\x1b[200~", "\x1b[0201~", "\u{9b}201~", "\u{9b}200~"] {
@@ -369,7 +387,8 @@ fn bracketed_text_with_an_embedded_guard_is_refused() {
                     "{text:?}"
                 );
             }
-            assert_encoding(&payload, target(ShellDialect::Posix, false), text.as_bytes());
+            let plain = text.replace('\n', "\r");
+            assert_encoding(&payload, target(ShellDialect::Posix, false), plain.as_bytes());
         }
     }
     // Text that only resembles a guard stays ordinary text.

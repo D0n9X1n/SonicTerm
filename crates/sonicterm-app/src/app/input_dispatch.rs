@@ -6,7 +6,8 @@ use super::*;
 
 /// Wrap clipboard text for paste, applying DECSET 2004 bracketed-paste
 /// guards (`ESC [ 200 ~` / `ESC [ 201 ~`) when the active pane has
-/// requested bracketed paste. Text that could end those guards early is refused whole.
+/// requested bracketed paste, and the same line ends every paste sends. Text that could end
+/// those guards early is refused whole.
 pub fn wrap_paste(text: &str, bracketed: bool) -> Result<Vec<u8>, sonicterm_types::PasteRefusal> {
     sonicterm_types::encode_payload(
         &sonicterm_types::UserPayload::Text(text.to_owned()),

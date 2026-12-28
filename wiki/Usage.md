@@ -363,8 +363,11 @@ of the window they land on, not to the pane under the pointer, and to that
 pane's broadcast receivers when it is the broadcast source. SonicTerm encodes
 the paste separately for each pane that receives it.
 
-Pasted text is sent unchanged. A pane whose program has turned on bracketed
-paste gets the text inside bracketed-paste markers; other panes get plain text.
+Only the line ends of pasted text change, so text copied on Windows pastes the
+same as any other. A pane whose program has turned on bracketed paste gets the text
+inside bracketed-paste markers, with each Windows line end (CR LF) sent as one LF.
+Other panes get plain text in which every line end is one CR, as if you pressed
+Enter, so a shell runs each complete line.
 
 A program can ask for paste events instead (mode 5522 of kitty's clipboard
 protocol). A paste then sends that pane a notice listing the clipboard's types,

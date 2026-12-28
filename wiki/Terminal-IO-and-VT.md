@@ -67,13 +67,15 @@ at most 16 MiB. Oversize, full-queue, and disconnected-writer failures return a
 typed `PtyInputError` that carries the rejected bytes only so the caller can
 report their length; refused input is never retried.
 
-For text paste, each writable destination counts the UTF-8 bytes and its own
-optional bracketed-paste guards against the message limit before allocating the
-output buffer. Text bytes are copied unchanged, including line endings. The one
-exception is text that holds a paste guard of its own (`200~` or `201~` after
-`ESC [` or U+009B, leading zeros included) for a destination that uses guards:
-it is refused whole as `EmbeddedPasteGuard` before anything is allocated or
-sent, because the receiver would end the paste there. File paths are validated
+For text paste, each writable destination counts the UTF-8 bytes it will send and
+its own optional bracketed-paste guards against the message limit before allocating
+the output buffer. Only line ends change. A destination without bracketed paste
+gets one CR, the byte Enter sends, for each CRLF, LF or CR. One with bracketed
+paste gets one LF for each CRLF; a lone LF or CR stays as it is. Every other byte is
+copied unchanged. Text that holds a paste guard of its own (`200~` or `201~` after
+`ESC [` or U+009B, leading zeros included) is refused whole for a destination that
+uses guards, as `EmbeddedPasteGuard`, before anything is allocated or sent, because
+the receiver would end the paste there. File paths are validated
 and quoted separately for the destination shell; see [Usage](Usage) for each
 shell's rule.
 
