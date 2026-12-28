@@ -955,3 +955,7 @@ mod harfbuzz_tests;
 #[cfg(test)]
 #[path = "harfbuzz_direct_tests.rs"]
 mod harfbuzz_direct_tests;
+
+#[cfg(test)]
+#[path = "harfbuzz_marks_tests.rs"]
+mod harfbuzz_marks_tests;

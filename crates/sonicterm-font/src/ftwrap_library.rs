@@ -6,6 +6,14 @@ use super::*;
 thread_local! {
     // One thread owns the parser and every face open made during a discovery request.
     static FACE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Stream requests that the read-ahead buffer could not answer, so the font file was read.
+    static FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only: how often this thread's FreeType streams have read a font file.
+#[cfg(test)]
+pub(crate) fn file_reads() -> usize {
+    FILE_READS.get()
 }
 
 impl Library {
@@ -297,6 +305,8 @@ impl FreeTypeStream {
                     return count;
                 }
                 *buffered_at = None;
+                #[cfg(test)]
+                FILE_READS.set(FILE_READS.get() + 1);
                 if let Err(err) = file.seek(SeekFrom::Start(seek_offset)) {
                     // When: `file.seek(...)` returns `Err`, report a zero-byte callback result.
                     log::error!("failed to seek {} to offset {}: {:#}", myself.name, offset, err);

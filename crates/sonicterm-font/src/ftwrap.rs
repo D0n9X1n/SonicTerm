@@ -801,6 +801,8 @@ mod ftwrap_tests;
 
 #[path = "ftwrap_library.rs"]
 mod library;
+#[cfg(test)]
+pub(crate) use library::file_reads;
 #[path = "ftwrap_metrics.rs"]
 mod metrics;
 #[path = "ftwrap_names.rs"]

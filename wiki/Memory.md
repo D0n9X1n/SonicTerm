@@ -637,6 +637,11 @@ as needed and can drop them again. Every other buffer, including one whose font
 cannot be mapped, is heap memory and lands in `DIFFERENCE`. See
 [Rendering and Fonts](Rendering-and-Fonts).
 
+A font without placement rules for a combining mark has its marks placed by glyph size. Each open
+face keeps the sizes it measured, for at most 896 glyphs in about 25 KiB of heap, so the same text
+is placed again without reading the font file. A new text size or resolution drops them, a full
+table starts again, and a face that never places a mark this way keeps nothing.
+
 ### Graphics memory
 
 Graphics memory is reported two ways, and the two answer different questions.
