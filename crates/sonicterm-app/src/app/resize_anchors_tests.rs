@@ -108,9 +108,10 @@ fn a_scrolled_view_keeps_its_first_character() {
     resize(window, pane, 6, 2);
     parser.lock().advance(b"\x1b[?1049l");
     assert_eq!(top(window).unwrap(), "abcdef");
-    // On a pane that shows all of its text, there is no history to look at.
+    // A pane that shows all of its text has no history to look at. Windows' console keeps its first row, so
+    // there the rows above it stay in history.
     resize(window, pane, 40, 20);
-    assert_eq!(top(window), None);
+    assert_eq!(top(window).is_some(), cfg!(windows));
 }
 
 /// An image stays beside the text it was drawn at, on whichever side of a rewrapped line it is.

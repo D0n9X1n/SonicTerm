@@ -559,7 +559,8 @@ fn a_wrapped_url_gets_one_hint_with_its_whole_text() {
     write(&mut grid, &url[..16]);
     grid.carriage_return();
     grid.linefeed();
-    write(&mut grid, &url[16..]);
+    // Windows allows no question mark in a path.
+    write(&mut grid, url[16..].trim_end_matches("?query=1"));
     let hard_broken = QuickSelectState::from_viewport(&grid, 0);
     // The second row is a relative path of its own.
     assert_eq!(hard_broken.hints.len(), 2);

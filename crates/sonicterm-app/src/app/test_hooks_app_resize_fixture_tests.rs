@@ -122,15 +122,14 @@ fn pty_resize_failure_leaves_grid_resized_as_today() {
     let grid = guard.grid();
     assert_eq!((grid.cols, grid.rows), (80, 10), "the grid stays resized; nothing rolls back");
     let bottom: String = grid.row(9).iter().map(|cell| cell.ch).collect();
-    let expected = if cfg!(windows) { "o9" } else { "$ ls" };
-    assert_eq!(bottom.trim_end(), expected, "the bottom row after the shrink");
+    assert_eq!(bottom.trim_end(), "$ ls", "the bottom row after the shrink");
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the native call was attempted and failed");
     assert_eq!(warning_count(&log), 1, "the failure was reported once:\n{log}");
 }
 
 /// A failed native resize still commits the shrunken grid, so `run_command` readiness reads that
-/// grid. With history off, a shell-prefilled draft on B's row still refuses after the shrink: off
-/// Windows B moved up with its discarded rows, and Windows' plain clip cut B's row.
+/// grid. With history off, a shell-prefilled draft on B's row still refuses after the shrink,
+/// because B moved up with its row.
 #[test]
 fn pty_resize_failure_keeps_a_no_history_draft_refused() {
     use sonicterm_mcp_server::{run::check_prompt, Refusal};
@@ -150,8 +149,7 @@ fn pty_resize_failure_keeps_a_no_history_draft_refused() {
 
     let guard = parser.lock();
     assert_eq!((guard.grid().cols, guard.grid().rows), (80, 3), "the grid stays resized");
-    let expected = if cfg!(windows) { Refusal::NoShellIntegration } else { Refusal::DraftPresent };
-    assert_eq!(check_prompt(guard.grid(), None), Err(expected));
+    assert_eq!(check_prompt(guard.grid(), None), Err(Refusal::DraftPresent));
     assert_eq!(calls.load(Ordering::Relaxed), 1, "the native call was attempted and failed");
 }
 

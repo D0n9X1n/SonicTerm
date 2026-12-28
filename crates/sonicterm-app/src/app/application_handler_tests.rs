@@ -19,7 +19,8 @@ fn a_wake_without_a_reason_changes_nothing() {
 /// Every callback that brings an event marks the turn, and only `about_to_wait` clears the mark.
 #[test]
 fn every_event_callback_marks_its_turn() {
-    let source = include_str!("application_handler.rs");
+    // A Windows checkout can have CRLF line ends.
+    let source = include_str!("application_handler.rs").replace("\r\n", "\n");
     let body = |name: &str| {
         let start = source.find(&format!("    fn {name}(")).expect(name);
         let end = source[start..].find("\n    }\n").expect(name);
