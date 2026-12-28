@@ -20,6 +20,7 @@ fn text_columns_agree_with_reading_each_column() {
         blank.clone(),
         plain(' ', Color::Indexed(3), none),
         plain(' ', Color::Default, CellFlags::UNDERLINE),
+        plain(' ', Color::Default, CellFlags::OVERLINE),
         plain('=', Color::Default, none),
     ];
     for end in ends {

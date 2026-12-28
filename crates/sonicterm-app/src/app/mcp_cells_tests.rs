@@ -41,7 +41,7 @@ fn cells_revocation_and_drain() {
 #[test]
 fn cells_preserve_all_sgr_fields_and_reset_boundaries() {
     let mut fixture = Fixture::new();
-    fixture.output(b"\x1b[1;2;3;4:3;5;7;8;9;38:2::1:2:3;48:5:101;58:2::5:6:7mAB\x1b[0mC");
+    fixture.output(b"\x1b[1;2;3;4:3;5;7;8;9;53;38:2::1:2:3;48:5:101;58:2::5:6:7mAB\x1b[0mC");
     let reply = read(&mut fixture, page(0, 1));
     let row = runs(&reply, 0);
     assert_eq!(row[0]["text"], "AB");
@@ -49,7 +49,7 @@ fn cells_preserve_all_sgr_fields_and_reset_boundaries() {
     assert_eq!(row[0]["bg"], json!({"indexed":101}));
     assert_eq!(row[0]["underline_color"], json!({"rgb":[5,6,7]}));
     assert_eq!(row[0]["underline"], "curly");
-    for field in ["bold", "dim", "italic", "strike", "inverse", "blink", "hidden"] {
+    for field in ["bold", "dim", "italic", "strike", "overline", "inverse", "blink", "hidden"] {
         assert_eq!(row[0][field], true, "{field}");
         assert_eq!(row[1][field], false, "reset {field}");
     }

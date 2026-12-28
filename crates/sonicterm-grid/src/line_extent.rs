@@ -3,11 +3,14 @@
 
 use super::{Cell, CellFlags, Line, LineStorage};
 
-/// Whether `cell` can be dropped from the end of a line: no character, no link, and no line drawn under or
-/// through it. A background color alone does not keep it, or every painted row would wrap.
+/// Whether `cell` can be dropped from the end of a line: no character, no link, and no line drawn under,
+/// over or through it. A background color alone does not keep it, or every painted row would wrap.
 fn droppable(cell: &Cell) -> bool {
-    let drawn =
-        CellFlags::UNDERLINE | CellFlags::STRIKETHROUGH | CellFlags::WIDE | CellFlags::WIDE_CONT;
+    let drawn = CellFlags::UNDERLINE
+        | CellFlags::OVERLINE
+        | CellFlags::STRIKETHROUGH
+        | CellFlags::WIDE
+        | CellFlags::WIDE_CONT;
     matches!(cell.ch, ' ' | '\0') && !cell.has_fat() && !cell.flags.intersects(drawn)
 }
 

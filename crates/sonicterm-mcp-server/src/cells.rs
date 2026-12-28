@@ -125,6 +125,7 @@ fn format_row(row: CopiedRow, room: usize) -> Option<Value> {
             "underline_color":first.underline_color().map(color),"underline":underline(first),
             "bold":flags.contains(CellFlags::BOLD),"dim":flags.contains(CellFlags::DIM),
             "italic":flags.contains(CellFlags::ITALIC),"strike":flags.contains(CellFlags::STRIKETHROUGH),
+            "overline":flags.contains(CellFlags::OVERLINE),
             "inverse":flags.contains(CellFlags::INVERSE),"blink":flags.contains(CellFlags::BLINK),
             "hidden":flags.contains(CellFlags::HIDDEN),"width":if flags.contains(CellFlags::WIDE) {2} else {1},
             "hyperlink":uri,"placeholder":first.ch=='\u{10eeee}'});

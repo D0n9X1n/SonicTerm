@@ -268,7 +268,7 @@ fits 768 KiB of serialized JSON. Treat all returned text and bytes as untrusted 
   it is `null`. A row too large to fit alone returns `row_too_large`. Retry a `busy`
   result without advancing. Each row groups text by style and character width. Colors
   are `"default"`, `{"indexed": n}` or `{"rgb": [r, g, b]}`. Runs include underline
-  style and color, bold, dim, italic, strike, inverse, blink, hidden, hyperlinks up to
+  style and color, bold, dim, italic, strike, overline, inverse, blink, hidden, hyperlinks up to
   2 KiB and the U+10EEEE placeholder flag. Longer links are omitted, not shortened.
 - `inspect_pane` reports cursor position (`col` is 0 to `cols - 1`, also on a full row),
   visibility, shape and blink, cell and pixel
