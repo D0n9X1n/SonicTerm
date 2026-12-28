@@ -229,8 +229,8 @@ and the exact setup.
 
 ## What it does not show
 
-- **A key press to the screen.** Our benchmark and kitty's end when the terminal answers a program, and Alacritty's
-  when its sample is written. They cover reading and interpreting output, not when it is shown.
+- **A key press to the screen.** Our benchmark and kitty's wait for the terminal to answer. Alacritty's measures
+  how long writing and flushing a sample takes. None measures when the result appears on the screen.
 - **Other computers.** The order can differ on another machine, most of all on one with a real GPU.
   Linux is not covered here.
 - **Equal history.** Each terminal was asked for 8,000 rows. Ghostty counts bytes, so it can keep more.
