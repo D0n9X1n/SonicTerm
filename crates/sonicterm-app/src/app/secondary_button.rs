@@ -1,5 +1,5 @@
 //! Right and middle mouse buttons reported to a pane whose program tracks the mouse, such as
-//! herdr's right-click menu. A press belongs to one pane until its release, kept apart from the
+//! herdr's right-click menu. A middle press no program takes pastes the primary selection. A press belongs to one pane until its release, kept apart from the
 //! left-button gesture, so neither button's release ever ends the other's press.
 
 use super::input_dispatch::MotionProfile;
@@ -166,7 +166,11 @@ impl App {
             return;
         }
         let Some(press) = self.secondary_press_at(win_id, button) else {
-            // When: no pane under the pointer takes this press, it does nothing.
+            // When: no program under the pointer takes this press, a middle one pastes the primary
+            // selection where the host has one, and any other does nothing.
+            if button == SecondaryButton::Middle {
+                self.paste_primary_at_pointer(win_id);
+            }
             return;
         };
         let modifiers =

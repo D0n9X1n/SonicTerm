@@ -23,7 +23,8 @@ use sonicterm_logging::graphics_memory::{GraphicsMemory, GraphicsSource};
 use sonicterm_logging::MemoryMetric;
 use sonicterm_ui::copy_mode::CopyModeState;
 use sonicterm_ui::selection::{
-    selection_extent_counted, Selection, SelectionExtent, SELECTION_EXTENT_MAX_ROWS,
+    block_extent_counted, selection_extent_counted, Selection, SelectionExtent,
+    SELECTION_EXTENT_MAX_ROWS,
 };
 use sonicterm_ui::status_line::{
     build_view, sanitize_link_text, AlertsInput, ClipInput, ClipOutcome, ClipSource, FontInput,
@@ -291,6 +292,8 @@ pub(crate) struct SelIdentity {
     start: (usize, u64),
     /// Last selected cell.
     end: (usize, u64),
+    /// The cells are a block between two corners, not the text from the first to the last.
+    block: bool,
     /// The selection was made on the alternate screen.
     on_alt_screen: bool,
     /// Rows evicted from scrollback when the endpoints were taken.

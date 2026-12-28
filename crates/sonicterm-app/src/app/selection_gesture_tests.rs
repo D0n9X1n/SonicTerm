@@ -813,10 +813,13 @@ fn production_motion_cancels_a_gesture_whose_pane_is_gone_without_a_layout() {
         let (left, _) = split_window(&mut app, window);
         let state = app.registry.windows.get_mut(&window).unwrap();
         assert!(state.begin_local_selection(left, (0, 0), 1));
-        assert!(!state.extend_local_selection(10.0, 10.0), "no renderer has drawn yet");
+        assert!(
+            !state.extend_local_selection_with(10.0, 10.0, App::press_pane_layout),
+            "no renderer has drawn yet"
+        );
         assert!(state.pointer_gesture.is_some(), "a missing layout alone only skips the move");
         drop(state.panes.remove_for_test(&left));
-        assert!(!state.extend_local_selection(10.0, 10.0));
+        assert!(!state.extend_local_selection_with(10.0, 10.0, App::press_pane_layout));
         assert_eq!(state.pointer_gesture, None, "a gone press pane cancels without a layout");
     }
 }
@@ -836,7 +839,7 @@ fn tab_round_trip_without_motion_cancels_the_held_gesture() {
         activate(&mut app, window, 1);
         activate(&mut app, window, 0);
         let state = app.registry.windows.get_mut(&window).unwrap();
-        assert!(!state.extend_local_selection(10.0, 10.0));
+        assert!(!state.extend_local_selection_with(10.0, 10.0, App::press_pane_layout));
         assert_eq!(state.pointer_gesture, None, "A to B and back to A cancels the gesture");
     }
 }
@@ -860,7 +863,7 @@ fn closing_the_pressed_tab_while_the_button_is_held_cancels_the_drag() {
             app.close_tab_at(0);
         }
         let state = app.registry.windows.get_mut(&window).unwrap();
-        assert!(!state.extend_local_selection(10.0, 10.0));
+        assert!(!state.extend_local_selection_with(10.0, 10.0, App::press_pane_layout));
         assert_eq!(state.pointer_gesture, None, "closing the press tab cancels the gesture");
         let selected_pane = state.selection.and_then(|selection| selection.pane_id);
         assert_eq!(selected_pane, None, "the closed pane's selection is cleared");

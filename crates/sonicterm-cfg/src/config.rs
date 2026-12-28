@@ -366,6 +366,9 @@ pub struct TerminalConfig {
     pub macos_option_as_alt: OptionAsAlt,
     /// Whether a click in a shell prompt moves its cursor; see [`ClickToMove`].
     pub click_to_move: ClickToMove,
+    /// Copy a selection as soon as the button is released: to the primary selection on Linux,
+    /// where it is on by default, and to the clipboard on macOS and Windows, where it is off.
+    pub copy_on_select: bool,
 }
 
 /// Whether a plain left click inside an OSC 133 shell prompt moves the shell's cursor there.
@@ -695,6 +698,7 @@ impl Default for TerminalConfig {
             osc52_read: Osc52ReadPolicy::default(),
             clipboard_write_limit_bytes: DEFAULT_CLIPBOARD_WRITE_LIMIT_BYTES,
             click_to_move: ClickToMove::default(),
+            copy_on_select: cfg!(target_os = "linux"),
         }
     }
 }

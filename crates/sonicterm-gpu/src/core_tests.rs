@@ -129,6 +129,7 @@ pub(super) fn selection_for_rows(start: u64, end: u64) -> Selection {
     Selection {
         start: (start, 1),
         end: (end, 2),
+        block: false,
         anchored: true,
         pane_id: Some(1),
         content_seq: 0,

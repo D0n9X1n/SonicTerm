@@ -92,7 +92,10 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/frame_projection.rs` - draw-time media, scrollbar geometry and the shared snapshot lend.
 - `src/app/viewport_anchor.rs` - scrolled-back viewport anchor rebased across history eviction.
 - `src/app/selection_gesture.rs` - local selection gestures bound to their press pane and anchor, click counting, and
-  the pointer-gesture types.
+  the pointer-gesture types. Shift extends the selection from its own anchor, Alt selects a block.
+- `src/app/selection_drag.rs` - the drag both window roles share, and its scroll past the pane's edge. The step is a
+  deadline inside the gesture's anchor, so whatever drops the gesture drops the wake; never keep it elsewhere.
+- `src/app/selection_clipboard.rs` - `copy_on_select` and the Linux middle-button paste of the primary selection.
 - `src/shell.rs` - shared shell runner with thin macOS, Windows, and Linux builders.
 - `src/launch_cli.rs` - the frozen launcher grammar (`-e`/`--command`/`--`, `-T`, `--dir=`,
   `--hold`, `--open-script`) shared by the Linux, macOS and

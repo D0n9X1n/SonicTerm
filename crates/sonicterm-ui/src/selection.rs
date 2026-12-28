@@ -29,6 +29,8 @@ pub enum SelectMode {
     Word,
     /// Triple-click: drag extends by whole rows, keeping the anchor row.
     Line,
+    /// Alt-press: drag selects the same columns of every row between the anchor and the cursor.
+    Block,
 }
 
 /// Exact copied-text identity bound to one screen-buffer incarnation.
@@ -45,6 +47,9 @@ pub struct SelectionContentFingerprint {
 pub struct Selection {
     pub start: (u64, u16), // (abs_row, col)
     pub end: (u64, u16),
+    /// The endpoints are opposite corners of a rectangle: every selected row covers the columns
+    /// between them, instead of the text running from one endpoint to the other.
+    pub block: bool,
     /// Distinguishes a deliberate region from a bare point anchor.
     ///
     /// `false` = a point/click anchor (single-click): it is "empty" while
@@ -87,6 +92,7 @@ impl Selection {
         Self {
             start: (row, col),
             end: (row, col),
+            block: false,
             anchored: false,
             pane_id: None,
             content_seq: 0,
@@ -143,8 +149,17 @@ impl Selection {
         self.end = (row, col);
     }
 
-    /// Return the normalized (top-left, bottom-right) pair.
+    /// Return the normalized (top-left, bottom-right) pair; a block's columns are ordered apart
+    /// from its rows.
     pub fn normalized(&self) -> ((u64, u16), (u64, u16)) {
+        if self.block {
+            // When: `block` is set, any two opposite corners name one rectangle.
+            let (start, end) = (self.start, self.end);
+            return (
+                (start.0.min(end.0), start.1.min(end.1)),
+                (start.0.max(end.0), start.1.max(end.1)),
+            );
+        }
         let (mut start, mut end) = (self.start, self.end);
         if (start.0, start.1) > (end.0, end.1) {
             std::mem::swap(&mut start, &mut end);
@@ -156,7 +171,8 @@ impl Selection {
     pub fn contains(&self, row: u64, col: u16) -> bool {
         let (start, end) = self.normalized();
         let point = (row, col);
-        point >= start && point <= end
+        // A block's rows are bounded by the point order too, so only its columns need their own check.
+        point >= start && point <= end && (!self.block || (start.1..=end.1).contains(&col))
     }
 
     /// Empty selection — a bare point anchor (`start == end`) that was not
@@ -225,6 +241,7 @@ impl Selection {
         Selection {
             start: (row, left as u16),
             end: (row, right as u16),
+            block: false,
             anchored: true,
             pane_id: None,
             content_seq: grid.content_seq(),
@@ -247,6 +264,7 @@ impl Selection {
         Selection {
             start: (row, 0),
             end: (row, last_col),
+            block: false,
             anchored: true,
             pane_id: None,
             content_seq: grid.content_seq(),
@@ -281,6 +299,7 @@ impl Selection {
         Selection {
             start,
             end,
+            block: false,
             anchored: true,
             pane_id: None,
             content_seq: grid.content_seq(),
@@ -308,6 +327,7 @@ impl Selection {
         Selection {
             start: (top, 0),
             end: (bottom, last_col),
+            block: false,
             anchored: true,
             pane_id: None,
             content_seq: grid.content_seq(),
@@ -322,6 +342,10 @@ impl Selection {
     /// and read via [`Grid::row_at_abs`]; a row past the bottom of the
     /// available buffer (`None`) ends the walk.
     pub fn as_text(&self, grid: &Grid) -> String {
+        if self.block {
+            // When: `block` is set, each row gives its own columns and wraps join nothing.
+            return self.block_text(grid);
+        }
         let (start, end) = self.normalized();
         plain_text_from_grid_range(
             grid,
@@ -620,9 +644,18 @@ fn selection_content_fingerprint(
 ) -> Option<SelectionContentFingerprint> {
     let ((first_row, first_col), (last_row, last_col)) = selection.normalized();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (last_row.saturating_sub(first_row), first_col, last_col).hash(&mut hasher);
+    (selection.block, last_row.saturating_sub(first_row), first_col, last_col).hash(&mut hasher);
     for row_index in first_row..=last_row {
         let row = grid.row_at_abs(row_index)?;
+        if selection.block {
+            // When: `block` is set, only the block's own cells are copied and no wrap mark counts.
+            let columns = block_columns(row, first_col, last_col);
+            columns.hash(&mut hasher);
+            for cell in row.get_range(columns.start, columns.end) {
+                cell.hash(&mut hasher);
+            }
+            continue;
+        }
         // When: `row_index` reaches either selection boundary, use that boundary's column; intermediate rows use their full width.
         let start = if row_index == first_row { usize::from(first_col) } else { 0 };
         let end = if row_index == last_row {
@@ -720,6 +753,10 @@ mod selection_tests;
 #[cfg(test)]
 #[path = "selection_work_tests.rs"]
 mod selection_work_tests;
+
+#[path = "selection_block.rs"]
+mod selection_block;
+pub use selection_block::{block_columns, block_extent_counted};
 
 #[path = "selection_words.rs"]
 mod selection_words;

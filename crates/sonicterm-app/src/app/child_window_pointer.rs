@@ -398,10 +398,9 @@ impl App {
         }
         #[cfg(test)]
         if child.renderer.is_none() && child.mouse_down {
-            // mouse_down holds in a headless child, use the press viewport to resolve motion.
-            if let Some(cell) = pointer_cell {
-                child.extend_local_selection_to_cell((cell.row, cell.col));
-            }
+            // When: `child.mouse_down` in a headless test, only the drag below needs no renderer.
+            self.drag_local_selection(win_id, (position.x as f32, position.y as f32));
+            return;
         }
         let Some(renderer) = child.renderer.as_mut() else {
             // When: this child has no `renderer`, so pointer pixels
@@ -426,15 +425,9 @@ impl App {
             // When: `apply_tab_motion` took the move for the tab gesture, so the local selection does not extend.
             return;
         }
-        let Some(child) = self.registry.windows.get_mut(&win_id) else {
-            // When: `windows` no longer holds `win_id`, so no selection remains to extend.
-            return;
-        };
-        // Local selection motion resolves against the press pane's rendered rectangle.
-        let (cursor_x, cursor_y) = (position.x as f32, position.y as f32);
-        if child.mouse_down && child.extend_local_selection(cursor_x, cursor_y) {
-            // Selection is window identity; the row caches key on its overlap.
-            child.request_window_redraw();
+        if self.registry.windows.get(&win_id).is_some_and(|child| child.mouse_down) {
+            // Local selection motion resolves against the press pane's rendered rectangle.
+            self.drag_local_selection(win_id, (cursor_x, cursor_y));
         }
     }
 
@@ -615,6 +608,7 @@ impl App {
                     }
                 }
                 let _ = child;
+                self.copy_on_select(win_id, released_gesture);
                 // A plain single click in a shell prompt moves its cursor, once the selection settled.
                 self.try_prompt_click(win_id, released_gesture);
                 self.apply_tab_release(release, |app, source, index| {

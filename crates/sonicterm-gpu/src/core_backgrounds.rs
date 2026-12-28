@@ -1,6 +1,7 @@
 //! Backgrounds responsibilities of the renderer, preserving its single owner.
 
 use super::*;
+use sonicterm_render_model::boundary::ui::selection::block_columns;
 
 /// Resolve a cell's background to a linear-space `[r,g,b,a]` suitable for the
 /// quad pipeline, OR `None` if the cell should fall through to the surface
@@ -99,6 +100,19 @@ pub(crate) struct SelectionGeometry {
     pub(crate) surface: (f32, f32),
 }
 
+/// A selection to draw, with the grid that tells where its wide characters are. Without a grid a
+/// block's edges stay at its exact columns.
+pub(crate) struct SelectedCells<'frame> {
+    pub(crate) selection: &'frame Selection,
+    pub(crate) grid: Option<GridRead<'frame>>,
+}
+
+impl<'frame> From<&'frame Selection> for SelectedCells<'frame> {
+    fn from(selection: &'frame Selection) -> Self {
+        Self { selection, grid: None }
+    }
+}
+
 /// `rects` clipped to the selection's pane, so neither the highlight nor the selected-glyph
 /// recolor can reach a neighbouring pane.
 fn clip_to_selection_pane(
@@ -112,18 +126,31 @@ fn clip_to_selection_pane(
 }
 
 /// The selection's rectangles in surface pixels, before the pane clip.
+///
+/// A block is copied with whole wide characters, so its highlight covers both halves of one an
+/// edge falls on.
 fn selection_rects<'edges>(
-    sel: &Selection,
+    cells: SelectedCells<'edges>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &'edges [f32],
 ) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
+    let SelectedCells { selection, grid } = cells;
+    let grid = grid.filter(|_| selection.block);
+    let widen = move |absolute, first, last| {
+        let covered = grid
+            .and_then(|grid| grid.row_at_abs(absolute))
+            .map(|row| block_columns(row, first, last))
+            .filter(|columns| !columns.is_empty());
+        covered.map_or((first, last), |columns| (columns.start as u16, (columns.end - 1) as u16))
+    };
     selection_rect_iter(
-        sel,
+        selection,
         geometry.view_top_abs,
         geometry.grid_size,
         geometry.origin,
         geometry.cell_size,
         snapped_cell_x,
+        widen,
     )
 }
 
@@ -132,11 +159,11 @@ fn selection_rects<'edges>(
 /// neighbour's overhang is never read; a glyph crossing a selected cell's edge is cut there, and
 /// every span of `rows` follows the parts. Runs on the frame's emitted instances after the row
 /// glyph cache, so cache keys are unchanged.
-pub(crate) fn recolor_selected_glyphs(
+pub(crate) fn recolor_selected_glyphs<'frame>(
     glyphs: &mut Vec<GlyphInstance>,
     rows: &mut [RowGlyphSpan],
     pane: std::ops::Range<usize>,
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+    sel: impl Into<SelectedCells<'frame>>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &[f32],
     color: [f32; 4],
@@ -145,7 +172,7 @@ pub(crate) fn recolor_selected_glyphs(
         glyphs,
         rows,
         pane,
-        selection_rects(sel, geometry, snapped_cell_x),
+        selection_rects(sel.into(), geometry, snapped_cell_x),
         geometry,
         color,
     );
@@ -200,14 +227,15 @@ fn recolor_selected_rects(
 }
 
 /// Push the selection highlight quads, clipped to the pane so a drag across a split cannot bleed.
-pub(crate) fn push_selection_quads(
+pub(crate) fn push_selection_quads<'frame>(
     out: &mut Vec<QuadInstance>,
-    sel: &sonicterm_render_model::boundary::ui::selection::Selection,
+    sel: impl Into<SelectedCells<'frame>>,
     geometry: &SelectionGeometry,
     snapped_cell_x: &[f32],
     color: [f32; 4],
 ) {
-    for rect in clip_to_selection_pane(selection_rects(sel, geometry, snapped_cell_x), geometry) {
+    let rects = selection_rects(sel.into(), geometry, snapped_cell_x);
+    for rect in clip_to_selection_pane(rects, geometry) {
         out.push(QuadInstance {
             rect: px_to_ndc(rect.0, rect.1, rect.2, rect.3, geometry.surface.0, geometry.surface.1),
             color,

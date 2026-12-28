@@ -897,6 +897,7 @@ pub(crate) use backgrounds::recolor_copy_mode_glyphs;
 pub(crate) use backgrounds::recolor_selected_glyphs;
 pub(crate) use backgrounds::RowBackgroundGeometry;
 pub(crate) use backgrounds::RowBackgroundRow;
+pub(crate) use backgrounds::SelectedCells;
 pub(crate) use backgrounds::SelectionGeometry;
 
 #[path = "core_row_projection.rs"]

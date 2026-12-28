@@ -365,11 +365,13 @@ pub fn selection_quad_rects(
         (origin_x, origin_y),
         (cell_w, cell_h),
         snapped_cell_x,
+        |_, first, last| (first, last),
     )
     .collect()
 }
 
-/// Yield unclipped highlights in viewport order, at most one per visible selection row.
+/// Yield unclipped highlights in viewport order, at most one per visible selection row. `widen`
+/// maps an absolute row's first and last column to the ones drawn.
 pub(crate) fn selection_rect_iter<'edges>(
     sel: &Selection,
     view_top_abs: u64,
@@ -377,8 +379,10 @@ pub(crate) fn selection_rect_iter<'edges>(
     (origin_x, origin_y): (f32, f32),
     (cell_w, cell_h): (f32, f32),
     snapped_cell_x: &'edges [f32],
+    widen: impl Fn(u64, u16, u16) -> (u16, u16) + 'edges,
 ) -> impl Iterator<Item = (f32, f32, f32, f32)> + 'edges {
     let (start, end) = sel.normalized();
+    let block = sel.block;
     // Bound the walk to the viewport, but keep the true endpoints for partial first and last rows.
     let visible = (!sel.is_empty() && rows != 0).then(|| {
         let bottom = view_top_abs.saturating_add(u64::from(rows - 1));
@@ -386,13 +390,14 @@ pub(crate) fn selection_rect_iter<'edges>(
     });
     visible.into_iter().flatten().filter_map(move |absolute| {
         let slot = (absolute - view_top_abs) as u16;
-        let first = if absolute == start.0 {
+        // Every row of a block has both edges; text selection has them on its end rows only.
+        let first = if block || absolute == start.0 {
             start.1
         } else {
             // When: absolute is past start, the selection continues from the left edge.
             0
         };
-        let last = if absolute == end.0 {
+        let last = if block || absolute == end.0 {
             // Leave a drag past the last column to the pane clip, not an early grid clamp.
             end.1
         } else {
@@ -403,6 +408,7 @@ pub(crate) fn selection_rect_iter<'edges>(
             // When: last precedes first, this row has no span and subtracting first could wrap.
             return None;
         }
+        let (first, last) = widen(absolute, first, last);
         let exclusive = last.saturating_add(1);
         let (left, width) = if snapped_cell_x.is_empty() {
             (origin_x + f32::from(first) * cell_w, f32::from(exclusive - first) * cell_w)

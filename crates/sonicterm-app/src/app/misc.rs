@@ -442,54 +442,11 @@ impl App {
                 id
             }
         };
-        let (text, clear_after_copy, copied_selection) = {
-            let Some(window) = self.registry.windows.get_mut(&window_id) else {
-                // When: windows no longer holds window_id; the window closed before
-                // the copy ran, so there is no selection left to read.
-                return;
-            };
-            let Some(pane_id) =
-                window.tab_states.get(window.tabs.active_index()).map(|state| state.active_pane)
-            else {
-                // When: tab_states has no entry at the active index; without a tab
-                // there is no active pane whose grid could supply the text.
-                return;
-            };
-            let Some(pane) = window.panes.get(&pane_id) else {
-                // When: panes no longer holds pane_id; the pane closed between the
-                // selection and the copy, so there is no grid to read text from.
-                return;
-            };
-            let parser = crate::app::frame_counters::lock_parser(&pane.parser);
-            let grid = parser.grid();
-
-            // PTY output can arrive after the user selects text but before the
-            // queued redraw gets a turn. Validate here too so Cmd+C cannot copy
-            // replacement content during that window. This mutates only the
-            // normal window selection; copy-mode and search overlays are
-            // independent state.
-            if invalidate_selection_for_content(
-                &mut window.selection,
-                &mut window.select_anchor,
-                pane_id,
-                grid,
-            ) {
-                // When: invalidate_selection_for_content cleared the selection; the
-                // rows it covered no longer hold the text the user chose.
-                return;
-            }
-            let Some(selection) = window.selection else {
-                // When: window.selection is None; nothing is selected, so there is
-                // no text to place on the clipboard.
-                return;
-            };
-            if selection.is_empty() {
-                // When: selection is empty; a bare click leaves a zero-width range,
-                // and copying it would clear the clipboard.
-                return;
-            }
-            (selection.as_text(grid), selection.on_alt_screen, selection)
+        let Some((text, copied_selection)) = self.selected_text_in(window_id) else {
+            // When: `selected_text_in` finds no live selection, there is nothing to copy.
+            return;
         };
+        let clear_after_copy = copied_selection.on_alt_screen;
         let _ = self.copy_text_then(text, move |app, copied| {
             app.note_copy_result(window_id, copied);
             if !(copied && clear_after_copy) {
@@ -507,11 +464,39 @@ impl App {
             }
         });
     }
+
+    /// The text `window_id`'s selection covers in its active pane, and the selection; `None` with
+    /// no selection there, a bare click, or one whose rows no longer hold what the user chose.
+    pub(super) fn selected_text_in(
+        &mut self,
+        window_id: WindowId,
+    ) -> Option<(String, sonicterm_ui::selection::Selection)> {
+        let window = self.registry.windows.get_mut(&window_id)?;
+        let pane_id = window.tab_states.get(window.tabs.active_index())?.active_pane;
+        let pane = window.panes.get(&pane_id)?;
+        let parser = crate::app::frame_counters::lock_parser(&pane.parser);
+        let grid = parser.grid();
+        // PTY output can arrive after the user selects text but before the queued redraw gets a
+        // turn, so the selection is validated here too: a copy never takes replacement content.
+        // Only the normal window selection changes; copy mode and search own separate state.
+        if invalidate_selection_for_content(
+            &mut window.selection,
+            &mut window.select_anchor,
+            pane_id,
+            grid,
+        ) {
+            // When: invalidate_selection_for_content cleared the selection, its text is gone.
+            return None;
+        }
+        // A bare click leaves an empty range, and copying it would clear the clipboard.
+        let selection = window.selection.filter(|selection| !selection.is_empty())?;
+        Some((selection.as_text(grid), selection))
+    }
 }
 
 impl App {
     /// Encode each live admitted target, returning the attempted destination count and payload-free refusals.
-    fn paste_payload_to_destinations(
+    pub(super) fn paste_payload_to_destinations(
         &mut self,
         source_pane: u64,
         payload: &UserPayload,

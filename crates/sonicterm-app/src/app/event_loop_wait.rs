@@ -428,6 +428,9 @@ impl App {
             {
                 due.push(DueWork { owner: Some(*id), cause: DueCause::Notification, deadline });
             }
+            if let Some(deadline) = window.selection_scroll_deadline() {
+                due.push(DueWork { owner: Some(*id), cause: DueCause::SelectionScroll, deadline });
+            }
             // Snap and Fade both settle until one idle deadline; this owner alone services it.
             if let Some(deadline) = super::super::scrollbar_visibility::next_idle_deadline(
                 &window.scrollbar_vis,

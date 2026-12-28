@@ -44,6 +44,9 @@ cargo test -p sonicterm-ui
   without a newline and keeps the predecessor's trailing cells; hard breaks and
   the selection end trim trailing whitespace. Unmarked rows are hard breaks, and
   a coherent right-edge frame is stripped only across hard breaks.
+- A block selection (`Selection::block`, `selection_block.rs`) covers the same columns of every row: it
+  breaks after each row, ignores wrap marks and takes a wide character on an edge whole. Copy, highlight,
+  fingerprint and extent all use `block_columns`.
 - Quick select scans only the displayed viewport (`QuickSelectState::from_viewport`, given the
   pane's resolved view top), history included when scrolled back; hint rows stay
   scrollback-absolute and hint columns are grid columns. Rows carrying the automatic-wrap mark join

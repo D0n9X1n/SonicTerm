@@ -162,6 +162,9 @@ clipboard_write_limit_bytes = {clipboard_write_limit_bytes}
 # A plain click in a shell prompt moves its cursor there: "any-prompt" (every
 # OSC 133 prompt), "declared" (only prompts that ask for it) or "off".
 click_to_move = "any-prompt"
+# Copy a selection when the mouse button is released: to the primary selection on
+# Linux (middle-click pastes it), to the clipboard on macOS and Windows.
+copy_on_select = {copy_on_select}
 
 [logging]
 # Logs are written to {config_dir}/logs/sonicterm.log.
@@ -290,6 +293,7 @@ program_status_text = false
         scrollback = cfg.terminal.scrollback,
         clickable_path_max_chars = cfg.terminal.clickable_path_max_chars,
         clipboard_write_limit_bytes = cfg.terminal.clipboard_write_limit_bytes,
+        copy_on_select = cfg.terminal.copy_on_select,
         tab_min_width = cfg.tab_min_width,
         tab_max_width = cfg.tab_max_width,
     )

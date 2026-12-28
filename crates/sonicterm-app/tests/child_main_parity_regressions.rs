@@ -28,6 +28,7 @@ fn selected_row(cols_inclusive: u16) -> Selection {
     Selection {
         start: (0, 0),
         end: (0, cols_inclusive),
+        block: false,
         anchored: true,
         pane_id: None,
         content_seq: 0,

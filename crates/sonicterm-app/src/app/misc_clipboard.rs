@@ -16,6 +16,15 @@ impl App {
         self.copy_text_then(text, |_, _| {})
     }
 
+    /// Copy the user's `text` to the clipboard, then run `follow_up`; see [`Self::copy_text_to`].
+    pub(in crate::app) fn copy_text_then(
+        &mut self,
+        text: String,
+        follow_up: impl FnOnce(&mut Self, bool) + 'static,
+    ) -> bool {
+        self.copy_text_to(text, ClipTargets { clipboard: true, primary: false }, follow_up)
+    }
+
     /// Write `text` to `targets` on the event-loop thread; an empty text clears them. A test
     /// buffer keeps the write off the desktop and never touches PRIMARY.
     pub(in crate::app) fn write_clipboard_inline(
@@ -38,6 +47,11 @@ impl App {
             // When: `test_clipboard_write_failure` is true, reject at the set_text
             // boundary without changing the in-memory or system clipboard.
             return WriteResult::each(targets, TargetOutcome::Refused);
+        }
+        #[cfg(test)]
+        if let Some(primary) = self.testing.test_primary_text.as_mut().filter(|_| targets.primary) {
+            // The test's own primary selection takes the write a Linux desktop's would.
+            text.clone_into(primary);
         }
         if self.test_clipboard_installed() {
             // When: test_clipboard_installed, keep the copy off the system clipboard; like a
@@ -241,7 +255,7 @@ impl App {
     }
 
     /// Show one source-owned summary of encoding refusals, with no payload or path data.
-    pub(super) fn show_paste_refusals(
+    pub(in crate::app) fn show_paste_refusals(
         &mut self,
         kind: FrontmostKind,
         destinations: usize,

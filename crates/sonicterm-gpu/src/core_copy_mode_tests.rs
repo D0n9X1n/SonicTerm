@@ -31,6 +31,39 @@ fn selection_quad_walk_is_bounded_by_viewport_rows() {
     assert_eq!(rects.len(), 12);
 }
 
+/// A block highlights the same columns in every visible row, whichever corners the drag ran
+/// between, and a wide character on an edge is highlighted whole, as it is copied.
+#[test]
+fn block_quads_cover_the_same_columns_and_whole_wide_characters() {
+    let selection = Selection::block((13, 4), (11, 2));
+    let rects = selection_quad_rects(&selection, 10, 3, 8, 0.0, 0.0, 10.0, 20.0, &[]);
+    assert_eq!(rects, [(20.0, 20.0, 30.0, 20.0), (20.0, 40.0, 30.0, 20.0)]);
+
+    let mut grid = Grid::new(8, 2);
+    for (row, text) in ["a\u{4f60}\u{597d}b", "1234567"].into_iter().enumerate() {
+        grid.goto(row as u16, 0);
+        for character in text.chars() {
+            let color = sonicterm_render_model::boundary::grid::grid::Color::Default;
+            grid.put_char(character, color, color, CellFlags::empty());
+        }
+    }
+    let geometry = SelectionGeometry {
+        view_top_abs: 0,
+        grid_size: (2, 8),
+        origin: (0.0, 0.0),
+        cell_size: (10.0, 10.0),
+        clip: (0.0, 0.0, 80.0, 20.0),
+        surface: (80.0, 20.0),
+    };
+    let mut quads = Vec::new();
+    let block = Selection::block((0, 2), (1, 3));
+    let cells = SelectedCells { selection: &block, grid: Some(GridRead::from(&grid)) };
+    push_selection_quads(&mut quads, cells, &geometry, &[], [1.0; 4]);
+    let spans = [(10.0, 0.0, 40.0, 10.0), (20.0, 10.0, 20.0, 10.0)];
+    let expected = spans.map(|(x, y, w, h)| px_to_ndc(x, y, w, h, 80.0, 20.0));
+    assert_eq!(quads.iter().map(|quad| quad.rect).collect::<Vec<_>>(), expected);
+}
+
 /// The public helper owns unclipped rectangles. Drawing into reserved storage must not build
 /// that list. Supply explicit pixel edges so a fractional pitch distinguishes cache and fallback.
 #[test]

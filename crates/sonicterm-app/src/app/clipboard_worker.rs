@@ -288,8 +288,8 @@ fn reassert(sink: &mut dyn ClipboardSink, pending: PendingReassert) -> bool {
 enum Job {
     /// A program write from `pane_id`; its binding rides in the job to the commit point.
     Program { pane_id: u64, job: ClipboardJob },
-    /// A user copy to the standard clipboard.
-    User { text: String },
+    /// A user copy to `targets`.
+    User { text: String, targets: ClipTargets },
 }
 
 /// One result the worker reports, in posting order.
@@ -299,8 +299,8 @@ enum Done {
     Program { pane_id: u64, committed: Committed, reassert_armed: bool },
     /// An armed reassertion ran, or a newer job cancelled it.
     ReassertSettled,
-    /// A user copy, and whether the native clipboard took it.
-    User { written: bool },
+    /// A user copy, and the selections that took it; `None` when it failed.
+    User { written: Option<ClipTargets> },
 }
 
 /// The worker: run jobs strictly in posting order and hold at most one armed reassertion, which
@@ -351,14 +351,13 @@ fn run_worker(
                 armed = pending;
                 report(Done::Program { pane_id, committed, reassert_armed });
             }
-            Job::User { text } => {
-                let targets = ClipTargets { clipboard: true, primary: false };
+            Job::User { text, targets } => {
                 // A user copy answers to no program, so nothing can revoke it.
                 let gate = || true;
                 let request =
                     WriteRequest { text: &text, targets, gate: &gate, snapshot_max_bytes: None };
                 let written = sink.write(request).written();
-                report(Done::User { written });
+                report(Done::User { written: written.then_some(targets) });
             }
         }
     }
@@ -414,8 +413,8 @@ impl std::fmt::Debug for ClipboardDomain {
 enum Settled {
     /// A program write from `pane_id` and what it left behind.
     Program { pane_id: u64, committed: Committed },
-    /// A user copy's follow-up and whether the clipboard took it.
-    User { follow_up: FollowUp, written: bool },
+    /// A user copy's follow-up and the selections that took it.
+    User { follow_up: FollowUp, written: Option<ClipTargets> },
     /// The worker stopped: the panes whose writes it held, the OSC 5522 statuses those writes
     /// still owe, and the copies it never reported.
     Lost { panes: Vec<u64>, replies: Vec<StatusRoute>, follow_ups: Vec<FollowUp> },
@@ -501,8 +500,13 @@ impl ClipboardDomain {
     }
 
     /// Post a user copy; its follow-up comes back when it could not be posted.
-    fn post_user(&mut self, text: String, follow_up: FollowUp) -> Result<(), FollowUp> {
-        if self.post(Job::User { text }).is_err() {
+    fn post_user(
+        &mut self,
+        text: String,
+        targets: ClipTargets,
+        follow_up: FollowUp,
+    ) -> Result<(), FollowUp> {
+        if self.post(Job::User { text, targets }).is_err() {
             // When: post refused the copy, the caller reports the refusal.
             return Err(follow_up);
         }
@@ -573,12 +577,13 @@ impl ClipboardDomain {
 }
 
 impl super::App {
-    /// Copy the user's `text` to the clipboard, ordered with program writes, then run
+    /// Copy the user's `text` to `targets`, ordered with program writes, then run
     /// `follow_up` with whether the native clipboard took it: at once when it is written here or
     /// refused, else when the worker reports it. Returns false only when it was refused.
-    pub(in crate::app) fn copy_text_then(
+    pub(in crate::app) fn copy_text_to(
         &mut self,
         text: String,
+        targets: ClipTargets,
         follow_up: impl FnOnce(&mut Self, bool) + 'static,
     ) -> bool {
         if text.is_empty() {
@@ -597,7 +602,7 @@ impl super::App {
                 follow_up(self, false);
                 return false;
             }
-            return match self.clip_state.domain.post_user(text, Box::new(follow_up)) {
+            return match self.clip_state.domain.post_user(text, targets, Box::new(follow_up)) {
                 Ok(()) => true,
                 Err(follow_up) => {
                     follow_up(self, false);
@@ -610,12 +615,10 @@ impl super::App {
             follow_up(self, false);
             return false;
         }
-        let written =
-            self.write_clipboard_inline(&text, ClipTargets { clipboard: true, primary: false });
+        let written = self.write_clipboard_inline(&text, targets);
         if written {
-            // A user copy replaced the clipboard, so arboard's retained copy of an earlier
-            // program write is gone with it.
-            self.clip_state.retained.release_clipboard();
+            // arboard's retained copy of a program write is gone from each replaced selection.
+            self.clip_state.retained.release(targets);
         }
         follow_up(self, written);
         written
@@ -749,10 +752,10 @@ impl super::App {
                     self.release_deferred_attempts(pane_id);
                 }
                 Settled::User { follow_up, written } => {
-                    if written {
-                        self.clip_state.retained.release_clipboard();
+                    if let Some(targets) = written {
+                        self.clip_state.retained.release(targets);
                     }
-                    follow_up(self, written);
+                    follow_up(self, written.is_some());
                 }
                 Settled::Lost { panes, replies, follow_ups } => {
                     // An OSC 5522 write the worker never reported failed natively: `EIO`, sent only

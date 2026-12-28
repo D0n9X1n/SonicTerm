@@ -305,10 +305,21 @@ READONLY 下不发送任何内容。搜索打开时，该按键保持它在搜�
 
 普通拖动按 cell 选择。双击选择单词，三击选择整行。双击或三击后继续拖动时，
 会按完整单词或整行扩展。双击宽符号（如 emoji 或全角标点）的任意一半，都会选中整个符号。
-松开鼠标不会自动复制。
+
+| 鼠标操作 | 结果 |
+| --- | --- |
+| 拖动保持在窗格上边缘或下边缘之外 | 滚动历史记录并继续选择，离边缘越远越快 |
+| `Shift` + 单击 | 移动选区终点；没有选区时开始新的选区 |
+| `Alt` + 拖动（macOS 上为 Option） | 选择矩形：每一行的相同列 |
+| `Alt+Shift` + 单击 | 把选区变为以点击处为角的矩形 |
+| 单击中键 | Linux：把 primary selection 粘贴到所点窗格 |
+
+`[terminal] copy_on_select` 在松开按键时复制选区：在 Linux 上复制到 primary selection，默认开启；
+在 macOS 和 Windows 上复制到剪贴板，默认关闭。
 
 终端程序启用 mouse tracking 后，未加修饰键的左键 gesture 归该程序处理。
-从 `Shift+左键` 开始可以把整个 gesture 交给 SonicTerm，在本地选择文字。
+从 `Shift+左键` 开始可以把整个 gesture 交给 SonicTerm，在本地选择文字；此时总是开始新的选区。
+`Shift` 也能取得中键单击。
 Gesture owner 在按下鼠标时确定；拖动过程中改变 Shift 状态或程序的 tracking mode
 不会转移 owner。
 

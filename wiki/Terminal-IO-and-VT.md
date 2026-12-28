@@ -1708,8 +1708,9 @@ button codes 2 and 1, `32 +` the code for motion while held under `?1002` and
 `?1003`, and SGR `m` or the legacy release 3 on release. A right press on the
 status strip stays the strip's. The first button pressed owns the pointer
 until its own release: a right or middle press while another button is held,
-or a left press while a right or middle one is held, does nothing. READONLY, Shift and tracking off keep them local,
-where they do nothing. Losing focus releases a held press. The report goes only to
+or a left press while a right or middle one is held, does nothing. READONLY, Shift and tracking off keep them local.
+There the right one does nothing, and on Linux the middle one pastes the primary selection into the
+pane under the pointer, except in READONLY. Losing focus releases a held press. The report goes only to
 the pane under the pointer, never to broadcast receivers. Programs such as herdr
 use this for right-click menus.
 
@@ -1732,6 +1733,15 @@ the primary screen never reaches the alternate screen. A terminal release uses t
 cell seen in that pane. `Button` suppresses held motion; `ButtonMotion` and
 `AnyMotion` report it. With no button held, only the current `AnyMotion` mode
 reports motion, using the current pane and encoding profile.
+
+A local drag held past the press pane's top or bottom edge scrolls that pane one step every
+50 ms: one line, plus one for each whole row the pointer is past the edge, at most 20. The step is a
+deadline of the held gesture. A release, a focus loss, an OS drag, a closed pane, a tab or screen
+switch, and a view that can move no farther all end it, so an idle window never wakes for it.
+
+Shift extends the pane's selection from its own anchor, unless the program tracks the mouse. A
+block selection hashes and copies only its own columns, so output beside it keeps it, and it
+ignores automatic-wrap marks.
 
 Selections are bound to their pane, a monotonic primary/alternate screen epoch,
 content sequence, and scrollback-eviction baseline. Primary-screen scrolling

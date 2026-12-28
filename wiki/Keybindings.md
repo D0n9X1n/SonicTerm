@@ -378,12 +378,24 @@ default shortcut, but they are available in the command palette.
 A normal drag selects cells. A double-click selects a word, and a triple-click
 selects a line. Continuing to drag after a double- or triple-click extends by
 whole words or lines. Double-clicking either half of a wide symbol, such as an
-emoji or fullwidth punctuation, selects the whole symbol. Releasing a drag does
-not copy automatically.
+emoji or fullwidth punctuation, selects the whole symbol.
+
+| Pointer action | Result |
+| --- | --- |
+| Drag held past the pane's top or bottom edge | Scrolls the history and keeps selecting, faster the farther out |
+| `Shift` + click | Moves the end of the selection; starts one when nothing is selected |
+| `Alt` + drag (Option on macOS) | Selects a block: the same columns of every row |
+| `Alt+Shift` + click | Turns the selection into a block ending at the click |
+| Middle-click | Linux: pastes the primary selection into the clicked pane |
+
+`[terminal] copy_on_select` copies a selection when the button is released: to the
+primary selection on Linux, where it is on by default, and to the clipboard on
+macOS and Windows, where it is off.
 
 When a terminal application enables mouse tracking, an unmodified left-button
 gesture belongs to that application. Start with `Shift+Left` to give the whole
-gesture to SonicTerm and select local text instead. The owner is fixed on the
+gesture to SonicTerm and select local text instead; there it always starts a new
+selection. `Shift` also claims a middle-click. The owner is fixed on the
 button press, so changing Shift or the application’s tracking mode during the
 drag does not transfer it.
 

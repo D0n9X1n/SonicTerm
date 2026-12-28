@@ -592,6 +592,21 @@ fn click_to_move_defaults_to_any_prompt_and_parses_each_mode() {
     assert!(crate::config::default_config_template().contains("click_to_move = \"any-prompt\""));
 }
 
+/// `[terminal] copy_on_select` is on only where it writes a primary selection, both values load,
+/// and the template names this platform's default.
+#[test]
+fn copy_on_select_defaults_to_the_platforms_habit() {
+    let default = Config::default().terminal.copy_on_select;
+    assert_eq!(default, cfg!(target_os = "linux"));
+    for value in [true, false] {
+        let parsed: Config =
+            toml::from_str(&format!("[terminal]\ncopy_on_select = {value}\n")).unwrap();
+        assert_eq!(parsed.terminal.copy_on_select, value);
+    }
+    let documented = format!("\ncopy_on_select = {default}\n");
+    assert!(crate::config::default_config_template().contains(&documented));
+}
+
 /// `clipboard_write_limit_bytes` defaults to 64 MiB, the template documents it, and values clamp
 /// to at most 512 MiB, so one program write can never stage more than that in memory.
 #[test]

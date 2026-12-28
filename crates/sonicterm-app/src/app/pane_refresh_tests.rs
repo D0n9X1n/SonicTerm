@@ -20,6 +20,7 @@ fn install_alt_selection(app: &mut App, window: WindowId, pane_id: u64, row: u64
         Selection {
             start: (row, 0),
             end: (row, 3),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: grid.content_seq(),
@@ -43,6 +44,7 @@ fn install_primary_selection(app: &mut App, window: WindowId, pane_id: u64, row:
     app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
         start: (row, 0),
         end: (row, 3),
+        block: false,
         anchored: true,
         pane_id: Some(pane_id),
         content_seq: seq,
@@ -353,6 +355,7 @@ fn main_and_child_continue_dragging_from_rebased_anchor_after_history_eviction()
             Selection {
                 start: (1, 0),
                 end: (1, 0),
+                block: false,
                 anchored: true,
                 pane_id: Some(pane_id),
                 content_seq: grid.content_seq(),
@@ -407,6 +410,7 @@ fn main_and_child_rebase_primary_selection_after_history_eviction() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (1, 0),
             end: (1, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
@@ -456,6 +460,7 @@ fn copy_before_redraw_uses_rebased_primary_text() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (1, 0),
             end: (1, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
@@ -496,6 +501,7 @@ fn copy_before_redraw_rejects_a_selected_primary_row_rewritten_then_scrolled() {
         app.registry.windows.get_mut(&window).unwrap().selection = Some(Selection {
             start: (0, 0),
             end: (0, 0),
+            block: false,
             anchored: true,
             pane_id: Some(pane_id),
             content_seq: seq,
