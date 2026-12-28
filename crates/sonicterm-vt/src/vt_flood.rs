@@ -33,21 +33,26 @@ impl Performer {
             // When: the cursor.row is not the bottom one, or too few bytes are left, no whole screen scrolls away.
             return 0;
         }
+        if self.tap.is_some() || self.charsets.graphics_active() || self.newline_mode {
+            // When: a tap, a character set or newline_mode changes what a character does, all of it is written.
+            return 0;
+        }
+        let kept = self.grid.region_feeds_history(top, bottom);
+        if kept && (self.grid.cursor.col != 0 || !self.prints_plain_text()) {
+            // When: the lines are `kept`, only plain ones from the first column on are stored at once.
+            return 0;
+        }
         // Each byte is looked at once, however often the text is interrupted.
         let fresh = offset >= ahead.end;
         if fresh {
             let length = flowing_text_len(&bytes[offset..]);
             *ahead = TextAhead { end: offset + length, last_screen: offset, refused: 0 };
         }
-        if self.tap.is_some() || self.charsets.graphics_active() || self.newline_mode {
-            // When: a tap, a character set or newline_mode changes what a character does, all of it is written.
-            return 0;
-        }
         // With mode 2027 on, only the writer knows which characters share a cell.
         let valid = [valid_text, |_: &[u8]| ""][usize::from(self.grapheme_clusters)];
         let text = &bytes[offset..ahead.end];
-        if !self.grid.region_feeds_history(top, bottom) {
-            // When: region_feeds_history is false, rows leave for good, and one look skips all there is to skip.
+        if !kept {
+            // When: the lines are not `kept`, one look skips all there is to skip.
             let looks = fresh.then(|| self.grid.skip_unseen_text(top, bottom, text, valid));
             return looks.unwrap_or(0);
         }
@@ -60,10 +65,7 @@ impl Performer {
             return 0;
         }
         let text = &bytes[offset..ahead.last_screen];
-        let mut taken = 0;
-        if self.prints_plain_text() {
-            taken = self.grid.store_unseen_lines(text, valid);
-        }
+        let taken = self.grid.store_unseen_lines(text, valid);
         if taken < text.len() {
             // The next line is one the writer has to print.
             ahead.refused = (ahead.refused + 1) * usize::from(taken == 0);
