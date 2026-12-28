@@ -47,12 +47,11 @@ pub(crate) const SCENARIOS: &[ScenarioSpec] = &[
         spec("S2", "typing latency", &["default", "flood", "spawn", "glide", "keys"], 300, 240),
         &[("flood", 2), ("glide", 1), ("keys", 2)],
     ),
-    // S3/history floods with the deepest history a user can configure, so the per-pane cell budget,
-    // not the row limit, decides retention and every budget trim reads history's running totals. The
-    // performance workflow runs it and S3/resize only for a release tag.
-    // S3/resize resizes the window 20 times once the flood has filled the history the cell budget
-    // keeps of 10,000 requested rows, so each resize's parser hold (`resize_hold_us`) includes its
-    // pass over that history.
+    // S3/history floods with a history far deeper than the default, so the memory budget is checked
+    // against a long history's running totals. The performance workflow runs it and S3/resize only
+    // for a release tag.
+    // S3/resize resizes the window 20 times once the flood has filled a history of 10,000 rows, so
+    // each resize's parser hold (`resize_hold_us`) includes its pass over that history.
     spec("S3", "output flood throughput", &["default", "history", "resize"], 480, 80),
     spec("S4", "visible streaming output", &["default"], 300, 240),
     spec("S5", "background tab streaming", &["default", "gdi", "wgpu"], 300, 240),

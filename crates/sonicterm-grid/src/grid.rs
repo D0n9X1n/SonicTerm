@@ -137,9 +137,16 @@ impl RowSlot {
 
 /// Maximum column or row count accepted by a grid allocation.
 pub const MAX_GRID_AXIS: u16 = 4096;
-/// Maximum visible + scrollback cells retained by one grid (roughly 24 MiB at
-/// 24 bytes/cell, excluding container overhead).
+/// Cells whose size is the byte budget of one grid (roughly 24 MiB at 24 bytes/cell).
 pub const MAX_GRID_CELLS: u32 = 1024 * 1024;
+/// The byte budget itself, for everything a grid retains. Past it, the oldest history goes.
+const GRID_BUDGET_BYTES: usize = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
+/// Most history rows one grid keeps, however many are asked for. Bytes are what bounds history; this
+/// limit keeps the slots of empty rows small beside them, and scrolling by any number of rows finite.
+pub const MAX_SCROLLBACK_ROWS: usize = 250_000;
+// The slots of a full history and their slack take less than half the budget.
+const _: () =
+    assert!(MAX_SCROLLBACK_ROWS / 8 * 9 * std::mem::size_of::<RowSlot>() < GRID_BUDGET_BYTES / 2);
 /// Maximum visible cells in one primary or alternate screen.
 pub const MAX_VISIBLE_GRID_CELLS: u32 = MAX_GRID_CELLS / 2;
 /// Maximum UTF-8 bytes of zero-width cluster data retained by one cell.
@@ -214,17 +221,6 @@ pub fn bounded_grid_size(cols: u64, rows: u64) -> (u16, u16) {
         (MAX_VISIBLE_GRID_CELLS / u32::from(cols)).clamp(1, u32::from(MAX_GRID_AXIS)) as u16;
     let rows = rows.clamp(1, u64::from(row_cap)) as u16;
     (cols, rows)
-}
-
-/// Clamp retained scrollback rows so visible cells plus history share one
-/// per-pane memory budget.
-#[must_use]
-pub fn bounded_scrollback_rows(cols: u16, visible_rows: u16, requested_rows: usize) -> usize {
-    let cols = u64::from(cols.max(1));
-    let visible_cells = cols.saturating_mul(u64::from(visible_rows));
-    let remaining_cells = u64::from(MAX_GRID_CELLS).saturating_sub(visible_cells);
-    let row_budget = remaining_cells / cols;
-    requested_rows.min(usize::try_from(row_budget).unwrap_or(usize::MAX))
 }
 
 /// A single shell prompt region recorded from OSC 133 markers. Rows are
@@ -461,8 +457,7 @@ pub struct Grid {
     visible: VecDeque<RowSlot>,
     /// Scrollback buffer (oldest at front).
     scrollback: History,
-    /// User-requested history depth before applying the total cell budget.
-    scrollback_requested_limit: usize,
+    /// History rows this screen may keep; none on the alternate screen.
     scrollback_limit: usize,
     /// Cursor position within the visible region.
     pub cursor: Pos,
@@ -590,8 +585,6 @@ impl Grid {
     /// Create a new grid with the given column/row count and default settings.
     pub fn new(cols: u16, rows: u16) -> Self {
         let (cols, rows) = bounded_grid_size(u64::from(cols), u64::from(rows));
-        let scrollback_requested_limit = 1_000;
-        let scrollback_limit = bounded_scrollback_rows(cols, rows, scrollback_requested_limit);
         let visible = (0..rows).map(|_| make_row(cols)).collect();
         Self {
             views: ViewRetention::default(),
@@ -600,8 +593,7 @@ impl Grid {
             rows,
             visible,
             scrollback: History::default(),
-            scrollback_requested_limit,
-            scrollback_limit,
+            scrollback_limit: 1_000,
             cursor: Pos::default(),
             default: Cell::default(),
             alt_screen: None,

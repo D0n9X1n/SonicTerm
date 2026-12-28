@@ -59,8 +59,8 @@ fn pinned_history_remains_chargeable_and_evictable_under_the_byte_budget() {
     let mut cells = Vec::with_capacity(MAX_GRID_CELLS as usize);
     cells.resize(80, Cell::default());
     cells[79].set_hyperlink(Some(HyperlinkId(7)));
-    *grid.row_mut(0) = Line::from_flat(cells);
-    grid.scroll_up(1);
+    // A scroll would evict such a row at once, so it goes to history directly.
+    grid.scrollback.push_back(RowSlot::Owned(Line::from_flat(cells)));
     let frozen = grid.freeze_row(0).unwrap();
     let budget = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
     assert!(grid.retained_amount().bytes > budget);

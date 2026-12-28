@@ -11,8 +11,8 @@ This page explains what those figures count; protocol and atlas details are in
 
 | Owner | Exact bound | Behavior at the bound |
 | --- | --- | --- |
-| Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; visible + history + saved primary ≤ 1,048,576 cells | dimensions and requested history are clamped |
-| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; scroll-path checks are amortized every 512 rows, and read history's running totals instead of summing its rows |
+| Grid geometry | axis ≤ 4,096; one visible screen ≤ 524,288 cells; history ≤ 250,000 rows (`MAX_SCROLLBACK_ROWS`) | dimensions and requested history are clamped |
+| Grid retained storage | `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build, shared by visible rows, history, the saved primary and grid views; a history row is charged its stored cells and indexes, not its width | compact row capacity, then drop oldest history in 64-row blocks; the scroll path checks at once when history's running totals alone pass the target, and everything every 512 rows |
 | Cell combining extras | 64 UTF-8 bytes per cell | additional zero-width data is not retained |
 | OSC 8 registry | 16,384 links, 8 KiB per URI, 1 KiB per client id, 8 MiB of shared strings and tables | reclaim entries no retained cell references, then admit; otherwise refuse the new link |
 | Escape sequence | 1 MiB | discard through its terminator |
@@ -93,9 +93,10 @@ bytes, not process footprint or speed.
 The grid’s approximate 24 MiB figure is a shared trim target, not “24 MiB of
 scrollback plus the visible screen.” It is not a hard heap limit. A full live
 screen and a saved primary or pinned rows can exceed it even with no history
-left to trim. `[terminal].scrollback` sets a row limit;
-cell count and retained bytes can bind first when rows carry hyperlinks,
-combining marks, or non-default underline metadata.
+left to trim. `[terminal].scrollback` sets a row limit, the same at every width;
+retained bytes can bind first when rows are long or carry hyperlinks,
+combining marks, or non-default underline metadata. The ring of row slots grows by an eighth at a time,
+so a long history reserves few empty slots.
 
 `Grid::freeze_view` captures just the rows in one viewport, including any
 visible history. It shares the rows with the grid, not the whole scrollback.
@@ -215,7 +216,7 @@ The grid charges the directory, codes, dictionary and rare payloads once. On
 displacement that charge follows the row until its final view drops.
 
 `CSI 3 J` releases active primary history and excess history-container capacity
-without lowering either configured history limit. It resets the budget-check
+without lowering the configured history limit. It resets the budget-check
 cadence only for that explicit erasure; ordinary FIFO row reuse retains the
 512-scroll cadence. History keeps running totals of its rows' reserved, live and
 rare-attribute bytes, updated wherever a row enters, leaves or changes, so a

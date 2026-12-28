@@ -148,7 +148,7 @@ including history is at most `1048576` cells.
 | `shell` | omitted | Shell for new panes. Windows tries `pwsh.exe` from `PATH`, registered PowerShell 7, the real Microsoft Store package, Windows PowerShell, then `cmd.exe`. Unix tries an executable `$SHELL`, the current user’s executable passwd shell, then `/bin/sh`. An explicit non-empty value wins. It is one program, never a command line; its arguments go in `shell_args`. |
 | `shell_args` | `[]` | Arguments for the shell, one string each, such as `["-d", "Ubuntu"]` with `shell = "wsl.exe"`, or `["new", "-A"]` with `shell = "tmux"`. The program gets them as they are: no other shell splits, expands or unquotes them. Any value replaces the arguments SonicTerm adds by itself: the login flag on macOS, and the UTF-8 and link setup for PowerShell on Windows. New tabs, splits and windows use them; a command given with `-e` does not. |
 | `term_program` | `"SonicTerm"` | `TERM_PROGRAM` for new child PTYs. `TERM_PROGRAM_VERSION` is SonicTerm’s version, except `term_program = "WezTerm"` advertises `20230712-072601`. |
-| `scrollback` | `1000` | Requested history rows per pane. `0` disables history. Grid and retained-byte budgets may lower the effective limit. |
+| `scrollback` | `10000` | History rows per pane, at any width. `0` disables history. At most 250,000 are kept, and fewer when they need more memory than one pane may hold. |
 | `keypad_mode` | `"auto"` | `auto` preserves negotiated legacy keypad mappings and OS-resolved digit text. Opt-in `numeric` makes keypad operators and Enter use normal text/Return rules regardless of DECKPAM, and navigation follows its logical key. Kitty input is unchanged. See [Keybindings](Keybindings). |
 | `macos_option_as_alt` | `"none"` | macOS only: which Option keys act as Alt instead of composing characters. `"none"` keeps composed characters such as `∫`; `"left"`, `"right"` or `"both"` make that Option key send Alt chords (Meta-prefixed keys, or the Alt-modified key under the kitty keyboard protocol), which shells' Meta bindings and herdr's Alt bindings need. The other Option key keeps composing. Open windows follow a reload at once. The key parses on every platform and is ignored outside macOS, so one config file loads everywhere. Any other value fails the load. See [Keybindings](Keybindings). |
 | `clickable_local_targets` | `true` | Allows validated local directories to open and files to be selected in their containing folder on every platform. Includes local file URIs and native-path OSC 8 links; web/mail links are independent. |
@@ -164,8 +164,11 @@ including history is at most `1048576` cells.
 | `osc52_read` | `"ask"` | How an OSC 52 clipboard read (`52;<kinds>;?`) is answered: `"ask"`, `"allow"` or `"deny"`. `"allow"` sends the clipboard's text, at most 8 MiB, one ST-terminated reply per requested destination (`c` then `p` for `cp`). `"ask"` holds the read and opens a consent page in the requesting pane's window, naming its tab and pane by number: Allow sends the text as `"allow"` does, and Deny, Escape, a click outside the page or 120 s without an answer send an empty reply. The page opens only while that window is frontmost and the command palette is closed; it never raises a window or takes focus. `"deny"` drops reads silently. Changing `osc52` or `osc52_read` cancels every read still waiting or being read. The `clip` status segment shows `read refused` for every read. OSC 5522 reads follow the same policy (`deny` answers `EPERM`); see [Terminal IO and VT](Terminal-IO-and-VT). |
 | `clipboard_write_limit_bytes` | `67108864` | Most decoded bytes one OSC 52 or OSC 1337 `Copy=:` write, or one OSC 5522 write transaction, may hold, in memory only; values above 536870912 (512 MiB) are clamped. A reload applies to writes that start afterwards, at most half the process clipboard staging budget. macOS refuses program writes over 512 KiB. |
 
-The scrollback row setting and the memory budget both apply. Rich rows can hit
-the byte budget before the row count. See [Memory](Memory).
+A pane keeps the rows you ask for while they fit in about 24 MiB, which it shares with the
+screen. A row of plain text costs about one byte per character, so 50,000 rows of ordinary output
+fit. Rows with many colors, links or combining marks cost more. When the memory runs out, the oldest
+rows go, the log says so once per pane, and the `history` segment of the status line shows
+`History: trimmed`. See [Memory](Memory).
 
 #### `[appearance]`
 

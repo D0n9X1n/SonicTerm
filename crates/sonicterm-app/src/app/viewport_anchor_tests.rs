@@ -82,9 +82,9 @@ fn one_row_evictions_between_frames_shift_the_pin_by_their_total() {
 }
 
 #[test]
-fn cell_budget_trim_rebases_the_pin_by_the_rows_it_drains_at_once() {
-    // A resize that shrinks the history cell budget drains many rows in one grid operation; the
-    // pin rebases by exactly that delta and keeps its text. Blank rows stay compressed.
+fn a_lower_row_limit_rebases_the_pin_by_the_rows_it_drains_at_once() {
+    // A reload that lowers the row limit drains many rows in one grid operation; the
+    // pin rebases by exactly that delta and keeps its text.
     let mut parser = bounded_parser(2_000);
     for line in 0..1_200u32 {
         let text = if line == 1_100 { "pinned history row" } else { "" };
@@ -93,9 +93,9 @@ fn cell_budget_trim_rebases_the_pin_by_the_rows_it_drains_at_once() {
     assert_eq!(parser.grid().scrollback_evicted(), 0);
     assert_eq!(text_at(parser.grid(), 1_100), "pinned history row");
     let (mut anchor, mut field) = pinned(&parser, 1_100);
-    parser.resize(1_000, 3);
+    parser.grid_mut().set_scrollback_limit(1_000);
     let delta = parser.grid().scrollback_evicted();
-    assert!(delta > 1, "one resize drained {delta} rows at once");
+    assert!(delta > 1, "one reload drained {delta} rows at once");
     assert_eq!(resolve_on(&mut anchor, &mut field, &parser), Some(1_100 - delta));
     assert_eq!(text_at(parser.grid(), 1_100 - delta), "pinned history row");
 }

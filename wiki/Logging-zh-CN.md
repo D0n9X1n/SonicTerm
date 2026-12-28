@@ -197,6 +197,13 @@ UI 队列饱和不会丢弃回复、产生拒绝 warning 或停止输出处理�
 频率写日志。尝试仍会执行：IO 边界只跳过无效尺寸和成功的重复请求。网格保留请求尺寸，
 没有回滚、重试定时器或失败心跳。
 
+## 历史内存诊断
+
+窗格的历史所需内存第一次超过上限而丢弃回滚行时，target `sonicterm_vt` 以 `warn` 记录
+`scrollback is cut to fit its memory budget; a higher [terminal] scrollback keeps no more rows`。
+`kept_rows` 是当时的历史深度，`dropped_rows` 是丢弃的行数。同一窗格之后的丢弃不再记录，由状态栏的
+`history` 段（[配置](Configuration-zh-CN)）显示。
+
 ## 启动诊断
 
 启动事件记录在 target `sonicterm_app::launch` 上。任何级别都不会记录参数值、路径或标题。

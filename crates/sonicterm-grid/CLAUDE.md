@@ -57,10 +57,12 @@ cargo test -p sonicterm-grid
   its incoming bit, so zsh's `\r ESC[K` redraw of a wrapped line stays one
   logical line. Preserve a continuation bit when its predecessor is evicted so
   callers can detect an incomplete chain and fail closed.
-- Scrollback is bounded twice: by the configured row count and by retained
+- Scrollback is bounded twice: by the configured row count, at most
+  `MAX_SCROLLBACK_ROWS` and the same at every width, and by retained
   bytes. Rows carrying hyperlinks, combining marks, or non-default underlines
   cost more than plain text, so the byte budget can bite first. Enforcement
-  runs on the scroll path, amortized every 512 rows. History is a `History`
+  runs on the scroll path, amortized every 512 rows, and at once when history's
+  totals alone pass the budget. History is a `History`
   (`history.rs`) that keeps running totals of its rows' reserved, live and
   rare-attribute bytes; its rows change only through `push_back`,
   `drain_front`, `compact_cold`, `update_each` and `shrink_rows`, which keep the totals exact,

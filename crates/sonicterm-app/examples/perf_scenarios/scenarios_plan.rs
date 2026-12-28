@@ -563,7 +563,7 @@ pub(crate) fn plan_for(id: &str, variant: &str, short: bool, host: Host) -> Opti
         short,
         timeout_s: if short { spec.short_timeout_s } else { spec.timeout_s },
         // Sparse search retains its full seed; wheel, linked, and resize workloads ask for
-        // deeper history. The cell/byte budget still limits every pane independently.
+        // deeper history. The byte budget still limits every pane independently.
         scrollback_rows: if spec.id == "S3" && variant == "history" {
             100_000
         } else if spec.id == "S8" && variant == "dense-stream" {

@@ -56,7 +56,7 @@ ROWS: Final[tuple[tuple[str, ...], ...]] = (
         "terminal cells",
         "retained",
         "visible + scrollback + saved primary cells",
-        "MAX_GRID_CELLS per Grid",
+        "MAX_GRID_CELLS cells of bytes per Grid",
         "compact and trim under aggregate pressure",
         "none",
         "v120_grid_aggregate_retention_has_one_governor",

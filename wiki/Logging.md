@@ -253,6 +253,14 @@ Attempts still run: only invalid sizes and successful duplicates are skipped by
 the IO boundary. The grid keeps the requested geometry. There is no rollback,
 retry timer, or failure heartbeat.
 
+## History memory diagnostics
+
+The first time a pane drops scrollback because its history needs more memory than it may hold,
+the `sonicterm_vt` target logs `scrollback is cut to fit its memory budget; a higher [terminal]
+scrollback keeps no more rows` at `warn`. `kept_rows` is the history depth at that moment and
+`dropped_rows` how many rows went. Later drops of the same pane are not logged; the `history` segment
+of the status line ([Configuration](Configuration)) shows them.
+
 ## Launch diagnostics
 
 Launches log on target `sonicterm_app::launch`. They never record an argument

@@ -80,7 +80,7 @@ fn every_fixture_is_pinned() {
 /// also trim, and the first eviction must be a byte trim, not a full row FIFO.
 #[test]
 fn linked_history_chunked_print_reaches_a_real_byte_trim() {
-    use sonicterm_grid::grid::{bounded_scrollback_rows, Grid};
+    use sonicterm_grid::grid::Grid;
     use sonicterm_vt::vt::{CaptureStagingPool, Parser};
     let plan = plan("S1", "status-line", true).unwrap();
     let files = fixtures(&plan);
@@ -92,7 +92,7 @@ fn linked_history_chunked_print_reaches_a_real_byte_trim() {
     let crlf = text.replace('\n', "\r\n");
     for cols in [250, 237] {
         let rows = plan.window_rows.unwrap();
-        let cap = bounded_scrollback_rows(cols, rows, plan.scrollback_rows);
+        let cap = plan.scrollback_rows;
         let mut grid = Grid::new(cols, rows);
         grid.set_scrollback_limit(plan.scrollback_rows);
         let mut parser = Parser::new_with_staging_pool(grid, None, CaptureStagingPool::new());
@@ -110,7 +110,7 @@ fn linked_history_chunked_print_reaches_a_real_byte_trim() {
             grid.scrollback_len(), grid.scrollback_evicted(), grid.budget_trimmed_rows(), grid.retained_amount().bytes);
         assert!(
             first_trim.is_some_and(|depth| depth < cap as u64),
-            "{cols}: no byte trim before cell cap"
+            "{cols}: no byte trim before the row limit"
         );
         assert!(grid.budget_trimmed_rows() > grid.budget_trimmed_at_clear());
     }
@@ -120,8 +120,8 @@ fn linked_history_chunked_print_reaches_a_real_byte_trim() {
 /// fixture prefix on flat and packed grids. Short batches of rows plus blank scrolls
 /// let each source row go cold without any one grid reaching the byte ceiling.
 #[test]
-fn linked_history_cold_payload_exceeds_byte_budget_before_cell_cap() {
-    use sonicterm_grid::grid::{bounded_scrollback_rows, Grid, MAX_GRID_CELLS};
+fn linked_history_cold_payload_exceeds_byte_budget_before_the_row_limit() {
+    use sonicterm_grid::grid::{Grid, MAX_GRID_CELLS};
     use sonicterm_vt::vt::{CaptureStagingPool, Parser};
     let text = String::from_utf8(fixture_bytes(Fixture::LinkedHistory)).unwrap();
     let budget = MAX_GRID_CELLS as usize * std::mem::size_of::<sonicterm_types::Cell>();
@@ -129,7 +129,7 @@ fn linked_history_cold_payload_exceeds_byte_budget_before_cell_cap() {
     for cols in [250u16, 237] {
         let rows_per_line = GRID_COLS.div_ceil(usize::from(cols));
         let measured_rows = 2_048 * rows_per_line;
-        assert!(measured_rows < bounded_scrollback_rows(cols, 40, 10_000));
+        assert!(measured_rows < 10_000);
         let mut lines = text.lines();
         let mut cold_bytes = 0;
         for _ in 0..4 {

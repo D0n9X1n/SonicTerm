@@ -31,7 +31,6 @@ impl Grid {
             rows,
             visible: saved_visible,
             scrollback: saved_scrollback,
-            scrollback_requested_limit: self.scrollback_requested_limit,
             scrollback_limit: self.scrollback_limit,
             cursor: saved_cursor,
             default: self.default.clone(),
@@ -80,7 +79,6 @@ impl Grid {
             .saturating_add(Self::ALT_SCREEN_SCROLL_GAP);
         self.screen_epoch = self.screen_epoch.saturating_add(1);
         self.scrollback_limit = 0;
-        self.enforce_alt_memory_budget();
         self.enforce_retained_capacity_budget();
         self.mark_all();
         self.content_changed_all();
@@ -115,14 +113,7 @@ impl Grid {
         self.row_content_seq = saved.row_content_seq;
         self.visible_may_wrap = saved.visible_may_wrap;
         self.content_seq = content_seq;
-        self.scrollback_requested_limit = saved.scrollback_requested_limit;
-        self.scrollback_limit =
-            bounded_scrollback_rows(self.cols, self.rows, self.scrollback_requested_limit);
-        if self.scrollback.len() > self.scrollback_limit {
-            let excess = self.scrollback.len() - self.scrollback_limit;
-            drop(self.drain_scrollback_prefix(excess));
-        }
-        compact_scrollback_capacity(&mut self.scrollback);
+        self.scrollback_limit = saved.scrollback_limit;
         self.cursor = saved.cursor;
         // Every resize also resizes the saved screen, so it still has this one's size.
         debug_assert_eq!((saved.cols, saved.rows), (self.cols, self.rows));

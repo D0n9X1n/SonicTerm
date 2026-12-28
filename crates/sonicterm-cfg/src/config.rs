@@ -345,7 +345,7 @@ pub struct TerminalConfig {
     pub shell_args: Vec<String>,
     /// `TERM_PROGRAM` value passed to child PTYs.
     pub term_program: String,
-    /// Scrollback buffer depth, in rows.
+    /// History rows each pane keeps, while they fit its memory budget.
     pub scrollback: usize,
     /// Legacy keypad preference; negotiated Kitty input is unaffected.
     pub keypad_mode: KeypadMode,
@@ -696,7 +696,7 @@ impl Default for TerminalConfig {
             shell: None,
             shell_args: Vec::new(),
             term_program: "SonicTerm".to_string(),
-            scrollback: 1_000,
+            scrollback: 10_000,
             keypad_mode: KeypadMode::default(),
             macos_option_as_alt: OptionAsAlt::default(),
             clickable_local_targets: true,

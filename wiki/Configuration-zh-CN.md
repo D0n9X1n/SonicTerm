@@ -126,7 +126,7 @@ Grid 尺寸始终有上限。每个轴最多是 `4096`，可见 grid 最多包�
 | `shell` | 省略 | 新 pane 使用的 shell。Windows 依次尝试 `PATH` 中的 `pwsh.exe`、已注册的 PowerShell 7、Microsoft Store 中的真实程序、Windows PowerShell、`cmd.exe`。Unix 依次尝试可执行的 `$SHELL`、当前用户 passwd 中的可执行 shell、`/bin/sh`。非空显式值优先。它是一个程序，不是命令行；参数写在 `shell_args` 中。 |
 | `shell_args` | `[]` | 传给 shell 的参数，每个参数一个字符串，例如 `shell = "wsl.exe"` 时的 `["-d", "Ubuntu"]`，或 `shell = "tmux"` 时的 `["new", "-A"]`。程序按原样收到它们：没有其它 shell 会拆分、展开或去掉引号。设置任何值都会取代 SonicTerm 自动添加的参数：macOS 上的登录标志，以及 Windows 上 PowerShell 的 UTF-8 和链接设置。新标签页、拆分和窗口都使用它们；用 `-e` 给出的命令不使用。 |
 | `term_program` | `"SonicTerm"` | 新子 PTY 的 `TERM_PROGRAM`。`TERM_PROGRAM_VERSION` 通常是 SonicTerm 版本；`term_program = "WezTerm"` 时为 `20230712-072601`。 |
-| `scrollback` | `1000` | 每个 pane 请求保留的历史行数。`0` 关闭历史记录。Grid 和内存字节预算可能进一步降低实际值。 |
+| `scrollback` | `10000` | 每个窗格保留的历史行数，与宽度无关。`0` 关闭历史记录。最多保留 250,000 行；所需内存超过单个窗格的上限时会更少。 |
 | `keypad_mode` | `"auto"` | `auto` 保留协商的旧式小键盘映射及操作系统解析出的数字文本。显式选择 `numeric` 后，运算符和 Enter 不受 DECKPAM 影响，使用普通文本/Return 规则，导航遵循逻辑按键。Kitty 输入不变。参见[快捷键](Keybindings-zh-CN)。 |
 | `macos_option_as_alt` | `"none"` | 仅限 macOS：哪个 Option 键作为 Alt 使用，而不是组合字符。`"none"` 保留 `∫` 这类组合字符；`"left"`、`"right"` 或 `"both"` 让对应的 Option 键发送 Alt 组合键（带 Meta 前缀的按键，或在 kitty 键盘协议下带 Alt 修饰的按键），shell 的 Meta 绑定和 herdr 的 Alt 绑定需要它。另一个 Option 键仍然组合字符。重新加载后，已打开的窗口立即生效。该键在所有平台都能解析，在 macOS 以外被忽略，因此同一份配置文件在各平台都能加载。其他值会导致加载失败。参见[快捷键](Keybindings-zh-CN)。 |
 | `clickable_local_targets` | `true` | 所有平台都打开经过验证的本地目录，或在所在文件夹中选中文件。包括本地 file URI 和本机路径 OSC 8 链接；网页和邮件链接不受控制。 |
@@ -142,8 +142,9 @@ Grid 尺寸始终有上限。每个轴最多是 `4096`，可见 grid 最多包�
 | `osc52_read` | `"ask"` | 如何应答 OSC 52 剪贴板读取（`52;<kinds>;?`）：`"ask"`、`"allow"` 或 `"deny"`。`"allow"` 发送剪贴板文本，至多 8 MiB，按请求的每个目标各回一个以 ST 结尾的应答（`cp` 依次回 `c`、`p`）。`"ask"` 让读取等待，并在发出请求的窗格所在窗口打开同意页面，以编号指明其标签页与窗格：选“允许”时与 `"allow"` 一样发送文本；选“拒绝”、按 Escape、点击页面之外或 120 秒内未作答时发送空应答。该页面只在那个窗口位于最前且命令面板关闭时打开，从不前置窗口或抢占焦点。`"deny"` 静默丢弃读取。修改 `osc52` 或 `osc52_read` 会取消所有仍在等待或读取中的读取。每次读取时状态栏 `clip` 段都显示 `已拒绝读取`。OSC 5522 读取遵循同一策略（`deny` 回复 `EPERM`）；见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN)。 |
 | `clipboard_write_limit_bytes` | `67108864` | 单次 OSC 52 或 OSC 1337 `Copy=:` 写入，或单个 OSC 5522 写入事务，解码后最多可持有的字节数，只保存在内存中；超过 536870912（512 MiB）的值会被截断。重载只作用于之后开始的写入，且至多为进程剪贴板暂存预算的一半。macOS 拒绝超过 512 KiB 的程序写入。 |
 
-Scrollback 行数与内存预算会同时限制历史记录。包含丰富属性的行可能先达到
-字节预算。参见 [内存](Memory-zh-CN)。
+只要历史能放进约 24 MiB（与屏幕共用），窗格就会保留你请求的行数。纯文本行每个字符约占一个字节，
+因此 50,000 行普通输出可以放下。颜色、链接或组合字符很多的行占用更多。内存用完时会丢弃最老的行，
+日志对每个窗格提示一次，状态栏的 `history` 段显示 `历史: 已截断`。参见 [内存](Memory-zh-CN)。
 
 #### `[appearance]`
 

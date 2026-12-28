@@ -405,9 +405,9 @@ impl ResourceClass {
     #[must_use]
     pub const fn pane_seam_term(self) -> PaneSeamTerm {
         match self {
-            // The three grid classes share one cap: `MAX_GRID_CELLS` bounds
-            // visible, history, and saved-primary cells together rather than
-            // each separately, so the sum carries that single term.
+            // The three grid classes share one cap: the bytes of `MAX_GRID_CELLS`
+            // cells bound visible, history, and saved-primary rows together rather
+            // than each separately, so the sum carries that single term.
             Self::GridVisible | Self::GridHistory | Self::GridAlternate => {
                 PaneSeamTerm::Contributes
             }

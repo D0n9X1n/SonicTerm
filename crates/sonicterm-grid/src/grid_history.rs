@@ -105,13 +105,9 @@ impl Grid {
     /// `config.terminal.scrollback` actually bound retained history, both at
     /// pane creation and on config hot-reload.
     pub fn set_scrollback_limit(&mut self, limit: usize) {
-        self.scrollback_requested_limit = limit;
-        self.scrollback_limit = if self.is_alt() {
-            0
-        } else {
-            // When: `self.is_alt()` is false, bound primary history by `limit` and grid size.
-            bounded_scrollback_rows(self.cols, self.rows, limit)
-        };
+        let limit = limit.min(MAX_SCROLLBACK_ROWS);
+        // The alternate screen keeps no history of its own.
+        self.scrollback_limit = if self.is_alt() { 0 } else { limit };
         if self.scrollback.len() > self.scrollback_limit {
             let excess = self.scrollback.len() - self.scrollback_limit;
             drop(self.drain_scrollback_prefix(excess));
@@ -120,33 +116,16 @@ impl Grid {
         if let Some(primary) = self.alt_screen.as_mut() {
             primary.set_scrollback_limit(limit);
         }
-        self.enforce_alt_memory_budget();
+        self.take_saved_evictions();
     }
 
-    pub(super) fn enforce_alt_memory_budget(&mut self) {
-        let dropped = {
-            let Some(primary) = self.alt_screen.as_mut() else {
-                // When: no primary screen is saved, there is no alternate-screen budget to enforce.
-                return;
-            };
-            let active_cells = u64::from(self.cols) * u64::from(self.rows);
-            let primary_visible_cells = u64::from(primary.cols) * u64::from(primary.rows);
-            let remaining_cells = u64::from(MAX_GRID_CELLS)
-                .saturating_sub(active_cells.saturating_add(primary_visible_cells));
-            let history_rows = usize::try_from(remaining_cells / u64::from(primary.cols.max(1)))
-                .unwrap_or(usize::MAX);
-            primary.scrollback_limit =
-                primary.scrollback_limit.min(history_rows).min(primary.scrollback_requested_limit);
-            if primary.scrollback.len() > primary.scrollback_limit {
-                let excess = primary.scrollback.len() - primary.scrollback_limit;
-                drop(primary.drain_scrollback_prefix(excess));
-            }
-            compact_scrollback_capacity(&mut primary.scrollback);
-            std::mem::take(&mut primary.scrollback_evicted)
-        };
-        // The saved primary is still part of this grid. Fold its dropped-row
-        // count into the active counter so consumers see one monotonic history
-        // identity for the pane, regardless of which screen is visible.
+    /// Count the rows a saved primary screen gave up as given up by this grid, so a reader sees one
+    /// history identity for the pane, whichever screen is shown.
+    pub(super) fn take_saved_evictions(&mut self) {
+        let dropped = self
+            .alt_screen
+            .as_mut()
+            .map_or(0, |primary| std::mem::take(&mut primary.scrollback_evicted));
         self.scrollback_evicted = self.scrollback_evicted.saturating_add(dropped);
     }
 }

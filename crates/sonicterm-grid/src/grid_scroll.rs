@@ -158,12 +158,14 @@ impl Grid {
         // Amortized because the check walks every row: per-scroll it would
         // make a long `cat` quadratic in history depth. One walk per
         // `ROWS_BETWEEN_BUDGET_CHECKS` scrolls bounds the overshoot to that
-        // many rows while keeping the scroll path linear.
+        // many rows while keeping the scroll path linear. That many wide, rich rows can hold several
+        // budgets, so history past the whole budget by itself, a sum that is kept, is cut at once.
         self.rows_since_budget_check = self.rows_since_budget_check.saturating_add(line_count);
-        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS {
+        if self.rows_since_budget_check >= ROWS_BETWEEN_BUDGET_CHECKS
+            || self.scrollback.totals().held() > GRID_BUDGET_BYTES
+        {
             self.rows_since_budget_check = 0;
-            let budget_bytes = MAX_GRID_CELLS as usize * std::mem::size_of::<Cell>();
-            self.trim_scrollback_to_reported_budget(budget_bytes);
+            self.trim_scrollback_to_reported_budget(GRID_BUDGET_BYTES);
         }
 
         // Every row's content shifted up — the entire visible region

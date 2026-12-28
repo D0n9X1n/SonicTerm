@@ -69,7 +69,6 @@ fn clear_scrollback_preserves_live_stamps_and_rebases_prompt_identity() {
     assert_ne!(grid.revision(), revision);
     assert_eq!(grid.dirty_count(), 2);
     assert_eq!(grid.scrollback_evicted(), evicted + 2);
-    assert_eq!(grid.scrollback_requested_limit, 17);
     assert_eq!(grid.scrollback_limit, 17);
     assert_eq!(grid.rows_since_budget_check, 0);
     assert_eq!(region_rows(&grid), vec![(Some(0), Some(1), Some(3))]);
@@ -165,7 +164,6 @@ fn saved_primary_history_evictions_fold_into_the_active_counter() {
 #[test]
 fn scrollback_limit_releases_outer_high_water_capacity() {
     let mut grid = Grid::new(1, 1);
-    grid.scrollback_requested_limit = 4096;
     grid.scrollback_limit = 4096;
     let mut rows = VecDeque::with_capacity(4096);
     for _ in 0..4096 {
@@ -184,23 +182,97 @@ fn scrollback_limit_releases_outer_high_water_capacity() {
     );
 }
 
-#[test]
-fn scrollback_limit_shares_the_total_grid_cell_budget() {
-    assert_eq!(
-        bounded_scrollback_rows(
-            MAX_GRID_AXIS,
-            (MAX_GRID_CELLS / u32::from(MAX_GRID_AXIS)) as u16,
-            usize::MAX,
-        ),
-        0
-    );
+/// Bytes the grid's history holds, as the budget counts them.
+fn history_bytes(grid: &Grid) -> usize {
+    let cost = grid.scrollback.totals();
+    cost.capacity + cost.fat + cost.shared
+}
 
-    let mut grid = Grid::new(100, 24);
+const BUDGET_BYTES: usize = MAX_GRID_CELLS as usize * size_of::<Cell>();
+
+/// Print `rows` numbered lines of ordinary length on the last row, scrolling each into history.
+fn print_rows(grid: &mut Grid, rows: usize) {
+    for index in 0..rows {
+        grid.goto(grid.rows - 1, 0);
+        for character in format!("{index:08} -rw-r--r-- 1 user staff file.txt").chars() {
+            grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+        }
+        grid.scroll_up(1);
+    }
+}
+
+/// The columns of a row cost nothing, only its text does, so the depth asked for holds at any width.
+#[test]
+fn history_keeps_the_requested_rows_at_any_width() {
+    for cols in [80, 200, 1_000] {
+        let mut grid = Grid::new(cols, 24);
+        grid.set_scrollback_limit(50_000);
+        print_rows(&mut grid, 50_100);
+        assert_eq!((grid.scrollback_len(), grid.budget_trimmed_rows()), (50_000, 0), "{cols}");
+        assert!(grid.retained_amount().bytes < BUDGET_BYTES);
+        let oldest: String =
+            grid.scrollback_row(0).unwrap().iter().take(8).map(|cell| cell.ch).collect();
+        // The first scroll of an empty screen has 23 blank rows above the text.
+        assert_eq!(oldest, format!("{:08}", 50_100 - 50_000 - 23));
+    }
+}
+
+/// Blank rows cost least, so they reach the row limit that holds for any request. Their slots must not
+/// use up the budget, or a trim would drop rows that fit.
+#[test]
+fn history_has_a_row_limit_of_its_own() {
+    let mut grid = Grid::new(80, 1);
     grid.set_scrollback_limit(usize::MAX);
-    assert!(
-        u64::from(grid.cols) * (u64::from(grid.rows) + grid.scrollback_limit as u64)
-            <= u64::from(MAX_GRID_CELLS)
-    );
+    for _ in 0..MAX_SCROLLBACK_ROWS + 10 {
+        grid.scroll_up(1);
+    }
+    assert_eq!(grid.scrollback_len(), MAX_SCROLLBACK_ROWS);
+    assert_eq!(grid.budget_trimmed_rows(), 0);
+}
+
+/// Rows can be so wide and rich that a few hundred of them hold many times the budget. History gives up
+/// its oldest rows after each such row, not at the next periodic check.
+#[test]
+fn wide_rich_history_never_passes_the_budget() {
+    let mut grid = Grid::new(MAX_GRID_AXIS, 2);
+    grid.set_scrollback_limit(usize::MAX);
+    // No two cells of a row are equal, so a row cannot be stored as codes for a few cells.
+    let rich: Vec<_> = (0..u32::from(MAX_GRID_AXIS))
+        .map(|column| {
+            let mut cell = Cell::plain('x', Color::Default, Color::Default, CellFlags::empty());
+            let marks = (0..MAX_CELL_EXTRAS_BYTES / 2).map(|bit| {
+                if bit < 12 && column >> bit & 1 == 1 {
+                    '\u{301}'
+                } else {
+                    '\u{302}'
+                }
+            });
+            cell.set_extras(Some(marks.collect::<String>().into_boxed_str()));
+            cell
+        })
+        .collect();
+    for _ in 0..200 {
+        grid.row_mut(0).as_flat_slice_mut().clone_from_slice(&rich);
+        grid.scroll_up(1);
+        assert!(history_bytes(&grid) <= BUDGET_BYTES, "{} bytes", history_bytes(&grid));
+    }
+    assert!(grid.budget_trimmed_rows() > 0);
+    assert!(grid.scrollback_len() > 0);
+}
+
+/// A full-screen program and the resizes while it runs take no history that fits.
+#[test]
+fn an_alternate_screen_leaves_history_that_fits() {
+    let mut grid = Grid::new(200, 50);
+    grid.set_scrollback_limit(20_000);
+    print_rows(&mut grid, 10_000);
+    let rows = grid.scrollback_len();
+    grid.enter_alt_screen();
+    grid.resize(120, 40);
+    grid.resize(200, 50);
+    assert_eq!(grid.primary_screen().scrollback_len(), rows);
+    grid.leave_alt_screen();
+    assert_eq!((grid.scrollback_len(), grid.scrollback_evicted()), (rows, 0));
 }
 
 #[test]
@@ -231,17 +303,17 @@ fn alternate_screen_scrolling_does_not_retain_second_scrollback_budget() {
     assert_eq!(grid.scrollback_len(), 0);
 }
 
+/// Both screens at the largest size fill the budget, so the saved primary's history has to go, and is
+/// counted.
 #[test]
-fn primary_and_alternate_storage_share_one_cell_budget() {
+fn primary_and_alternate_storage_share_one_byte_budget() {
     let mut grid = Grid::new(u16::MAX, u16::MAX);
     grid.set_scrollback_limit(usize::MAX);
+    print_rows(&mut grid, 100);
+    assert_eq!(grid.scrollback_len(), 100);
     grid.enter_alt_screen();
-    let primary = grid.alt_screen.as_ref().expect("saved primary");
-    let retained_cells = u64::from(grid.cols) * u64::from(grid.rows)
-        + u64::from(primary.cols) * u64::from(primary.rows)
-        + u64::from(primary.cols) * primary.scrollback_limit as u64;
-
-    assert!(retained_cells <= u64::from(MAX_GRID_CELLS));
+    assert_eq!(grid.primary_screen().scrollback_len(), 0);
+    assert_eq!((grid.scrollback_evicted(), grid.budget_trimmed_rows()), (100, 100));
 }
 
 /// Only a byte-budget trim advances `budget_trimmed_rows`: at-capacity scrolling and a clear

@@ -347,6 +347,8 @@ pub struct Parser {
     /// The cell size in pixels the host last reported, which sizes a kitty placement given without
     /// `c` or `r`; `None` until the host reports one.
     cell_px: Option<(f32, f32)>,
+    /// The log already says that this pane's history is cut to its memory budget.
+    history_cut_logged: bool,
 }
 
 /// SonicTerm-side OSC capture for sequences that vte cannot retain under the
@@ -439,6 +441,7 @@ impl Parser {
             discard_exits_on_newline: false,
             escape_family: EscapeFamily::Ground,
             cell_px: None,
+            history_cut_logged: false,
         }
     }
 

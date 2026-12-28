@@ -293,6 +293,7 @@ impl Parser {
         }
         // Keep cold allocation out of the scroll loop. Every consumer can borrow the packed rows.
         self.performer.grid.compact_cold_history_after_output();
+        self.log_history_cut();
         // One summary per advance, after every change in it.
         self.performer.publish_program_status();
         (offset, std::mem::take(&mut self.performer.events))
@@ -414,6 +415,19 @@ impl Parser {
         self.discard_exits_on_newline = false;
         self.escape_family = EscapeFamily::Ground;
         self.performer.fast_path_ready = true;
+    }
+
+    /// Say once that history is cut to its memory budget, since a higher row setting then does nothing.
+    fn log_history_cut(&mut self) {
+        let dropped_rows = self.performer.grid.budget_trimmed_rows();
+        if dropped_rows > 0 && !self.history_cut_logged {
+            self.history_cut_logged = true;
+            tracing::warn!(
+                kept_rows = self.performer.grid.primary_screen().scrollback_len(),
+                dropped_rows,
+                "scrollback is cut to fit its memory budget; a higher [terminal] scrollback keeps no more rows"
+            );
+        }
     }
 
     fn begin_discarding_oversized_escape(&mut self, pending_esc: bool) {

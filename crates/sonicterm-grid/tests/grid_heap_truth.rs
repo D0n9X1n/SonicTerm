@@ -140,15 +140,16 @@ fn scrolling_alone_keeps_the_grid_inside_its_budget() {
     }
 }
 
-/// Repeated plain text must fill the same wide history without spending half the byte
+/// Wide rows of repeated plain text must all stay in history without spending half the byte
 /// budget. Check exact heap truth so under-reporting or discarding rows cannot pass.
 #[test]
-fn cold_history_eject_repeated_text_reaches_the_row_limit_without_budget_eviction() {
+fn cold_history_eject_keeps_all_rows_of_repeated_text_without_budget_eviction() {
     let _serialised = MEASURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let before = LOCAL_BYTES.with(CountCell::get);
-    let grid = fill_by_scrolling(200, 200_000, false);
+    let grid = fill_by_scrolling(200, 40_000, false);
     let truth = LOCAL_BYTES.with(CountCell::get) - before;
-    assert_eq!(grid.scrollback_len(), MAX_GRID_CELLS as usize / 200 - 24);
+    // The filler's newline is a character too, so a line is one column longer than the screen.
+    assert_eq!(grid.scrollback_len(), 40_000 * 201 / 200 - 24);
     assert_eq!(grid.budget_trimmed_rows(), 0);
     assert!(truth > 0 && (truth as usize) < budget() / 2, "held {truth}");
     assert!(grid.retained_amount().bytes + truth as usize / 20 >= truth as usize);

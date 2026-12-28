@@ -38,6 +38,11 @@ impl RowCost {
         }
     }
 
+    /// Bytes this cost stands for in what a grid retains; `live` is part of `capacity`.
+    pub(crate) fn held(self) -> usize {
+        self.capacity + self.fat + self.shared
+    }
+
     /// `self` plus `other`.
     pub(crate) fn add(self, other: Self) -> Self {
         Self {
@@ -154,6 +159,11 @@ impl History {
     pub(crate) fn push_back(&mut self, row: RowSlot) {
         self.totals = self.totals.add(RowCost::of(&row));
         self.stamp_ceiling = self.stamp_ceiling.max(row.read().content_seq());
+        if self.rows.len() == self.rows.capacity() {
+            // The ring counts against the budget. Doubling a long one would reserve megabytes of empty slots.
+            let len = self.rows.len();
+            self.rows.reserve_exact((len / 8).max(len.clamp(4, 256)));
+        }
         self.rows.push_back(row);
         self.appended += 1;
     }

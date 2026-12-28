@@ -117,7 +117,6 @@ fn narrow_exact_half_reshape_stays_within_visible_capacity_budget() {
 fn history_reshape_stays_within_total_cell_capacity_budget() {
     // Populate owned flat rows to check the combined capacity after a wide-to-tall resize.
     let mut grid = Grid::new(1024, 1);
-    grid.scrollback_requested_limit = 1023;
     grid.scrollback_limit = 1023;
     for index in 0..1023 {
         let mut cells = vec![Cell::default(); 1024];
@@ -143,7 +142,6 @@ fn history_reshape_stays_within_total_cell_capacity_budget() {
 fn entering_alt_screen_compacts_saved_primary_capacity() {
     // The saved primary still counts against the budget while the alternate is visible.
     let mut grid = Grid::new(1024, 512);
-    grid.scrollback_requested_limit = 511;
     grid.scrollback_limit = 511;
     for index in 0..511 {
         let mut cells = vec![Cell::default(); 1024];
@@ -169,7 +167,6 @@ fn entering_alt_screen_compacts_saved_primary_capacity() {
 fn adjacent_column_resize_preserves_populated_history_capacity() {
     // An adjacent column shrink keeps reusable history capacity below the compaction threshold.
     let mut grid = Grid::new(100, 24);
-    grid.scrollback_requested_limit = 256;
     grid.scrollback_limit = 256;
     for index in 0..256 {
         let mut cells = vec![Cell::default(); 100];
@@ -194,7 +191,6 @@ fn adjacent_column_resize_preserves_populated_history_capacity() {
 fn grow_first_adjacent_resize_reuses_populated_history_capacity() {
     // Repeating a one-column growth should reuse the capacity already reserved by each row.
     let mut grid = Grid::new(100, 24);
-    grid.scrollback_requested_limit = 256;
     grid.scrollback_limit = 256;
     for index in 0..256 {
         let mut cells = vec![Cell::default(); 100];

@@ -95,3 +95,14 @@ fn update_each_reports_whether_any_row_changed() {
     assert!(!history.update_each(|_| false));
     assert!(history.update_each(|line| line.read()[0].ch == 'b'));
 }
+
+/// Doubling the ring of a long history would reserve megabytes of empty slots, which the budget counts.
+#[test]
+fn a_long_history_reserves_few_empty_slots() {
+    let mut history = History::default();
+    for _ in 0..20_000 {
+        history.push_back(RowSlot::Owned(Line::flat_filled(1, Cell::default())));
+        assert!(history.capacity() <= (history.len() * 2).max(4));
+        assert!(history.len() < 4_096 || history.capacity() <= history.len() * 9 / 8 + 1);
+    }
+}

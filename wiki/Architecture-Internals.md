@@ -29,7 +29,7 @@ limits include:
 
 | Seam | Current limit |
 | --- | --- |
-| Grid storage | `MAX_GRID_CELLS = 1,048,576`; visible geometry is capped by `MAX_VISIBLE_GRID_CELLS = 524,288` |
+| Grid storage | bytes of `MAX_GRID_CELLS = 1,048,576` cells, and `MAX_SCROLLBACK_ROWS = 250,000`; visible geometry is capped by `MAX_VISIBLE_GRID_CELLS = 524,288` |
 | Hyperlink registry | `MAX_HYPERLINKS = 16,384`, `MAX_HYPERLINK_URI_BYTES = 8 KiB`, `MAX_HYPERLINK_CLIENT_ID_BYTES = 1 KiB`, `MAX_HYPERLINK_METADATA_BYTES = 8 MiB` |
 | VT media payload | `MAX_MEDIA_PAYLOAD_BYTES = 16 MiB` |
 | Process VT capture staging | `MAX_PROCESS_CAPTURE_STAGING_BYTES = 64 MiB`, with a `MIN_CAPTURE_STAGING_BYTES = 4 MiB` floor and `GUARANTEED_CONCURRENT_CAPTURES = 13` |

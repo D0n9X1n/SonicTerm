@@ -307,7 +307,7 @@ impl Grid {
             (run.output_start, run.output_start_col) = (token(output_start), output_start.col);
             (run.end, run.end_col) = (token(end), end.col);
         }
-        self.enforce_alt_memory_budget();
+        self.take_saved_evictions();
         self.enforce_retained_capacity_budget();
         self.bump();
     }
@@ -347,17 +347,9 @@ impl Grid {
         let text_reached_bottom = used == self.rows;
         let history = self.scrollback.len() as u64;
         let evicted = self.scrollback_evicted;
-        self.scrollback_limit =
-            bounded_scrollback_rows(cols, rows, self.scrollback_requested_limit);
         let (mut top, mut text_end, mut cursor) =
             (history, history + u64::from(used), (self.cursor_absolute_row(), self.cursor.col));
-        if cols == self.cols {
-            if self.scrollback.len() > self.scrollback_limit {
-                let excess = self.scrollback.len() - self.scrollback_limit;
-                drop(self.drain_scrollback_prefix(excess));
-            }
-        } else {
-            // When: `cols` differs, every row that does not fit both widths is wrapped again.
+        if cols != self.cols {
             let shell_rows = self.shell_redrawn_from().filter(|_| shown && host == ResizeHost::Pty);
             if shell_rows.is_some() {
                 self.lose_input_right_of(cols);

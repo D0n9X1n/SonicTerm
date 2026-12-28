@@ -1875,16 +1875,17 @@ The exact geometry bounds are:
 
 - at most 4,096 columns or rows on either axis;
 - at most 524,288 visible cells in one primary or alternate screen;
-- at most 1,048,576 cells across visible rows, history, and a saved primary
-  screen;
+- at most 250,000 history rows (`MAX_SCROLLBACK_ROWS`), whatever is configured;
 - at most 64 UTF-8 bytes of combining/zero-width extras per cell.
 
 The retained-byte enforcement target is
 `MAX_GRID_CELLS × size_of::<Cell>()`, about 24 MiB on the current build. It is a
 shared grid budget, not a second 24 MiB scrollback allowance. The configured
-`[terminal].scrollback` row count can bind first. Every 512 scrolled rows, the
-grid checks retained capacity; if compaction cannot bring it under the target,
-it drops oldest history in 64-row blocks. Lowering the configured row limit
+`[terminal].scrollback` row count can bind first; it does not depend on the width. The
+grid checks its retained bytes every 512 scrolled rows, and at once when history alone passes the
+target; if compaction cannot bring it under the target,
+it drops oldest history in 64-row blocks. The parser logs the first such drop of each pane
+([Logging](Logging)). Lowering the configured row limit
 drops old rows immediately.
 
 Width-two characters use a `WIDE` lead cell and `WIDE_CONT` continuation. Range

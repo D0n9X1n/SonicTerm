@@ -291,6 +291,13 @@ fn cursor_animation_defaults_to_none_and_parses_smooth() {
     assert!(toml::from_str::<Config>("[terminal]\ncursor_animation = \"bounce\"\n").is_err());
 }
 
+/// Both the built-in default and the generated file keep ten thousand rows of history.
+#[test]
+fn default_scrollback_is_ten_thousand_rows() {
+    assert_eq!(Config::default().terminal.scrollback, 10_000);
+    assert!(default_config_template().contains("\nscrollback = 10000\n"));
+}
+
 #[test]
 fn default_cursor_does_not_blink() {
     let cfg = Config::default();
