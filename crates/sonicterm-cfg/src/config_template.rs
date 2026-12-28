@@ -126,6 +126,10 @@ warm_window_pool = 1
 # PowerShell then cmd.exe; macOS/Linux: $SHELL). Set an explicit path/name to
 # override, e.g. shell = "pwsh.exe" or shell = "powershell.exe".
 # shell = "pwsh.exe"
+# Arguments for the shell, one string each; no other shell splits or expands
+# them. They replace the login arguments SonicTerm adds by itself. For example,
+# with shell = "wsl.exe":
+# shell_args = ["-d", "Ubuntu"]
 
 # TERM_PROGRAM passed to child PTYs. Some tools, such as Copilot, do not
 # recognize SonicTerm yet; setting term_program = "WezTerm" can bypass their

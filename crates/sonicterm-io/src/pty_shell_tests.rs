@@ -515,3 +515,23 @@ fn the_current_account_has_a_passwd_home() {
     let home = passwd_home().expect("the test account has a passwd home");
     assert!(home.is_absolute(), "{home:?}");
 }
+
+/// Configured arguments replace the ones SonicTerm adds by itself; none configured keeps those,
+/// and a clean test shell ignores the configuration.
+#[test]
+fn configured_shell_args_replace_the_automatic_ones() {
+    let configured = ShellSpawnOpts {
+        shell_args: vec!["-d".into(), "Ubuntu 24".into()],
+        ..ShellSpawnOpts::default()
+    };
+    for shell in ["/bin/zsh", "pwsh.exe", "wsl.exe"] {
+        assert_eq!(shell_startup_args(shell, configured.clone()), ["-d", "Ubuntu 24"], "{shell}");
+        assert_eq!(
+            shell_startup_args(shell, ShellSpawnOpts::default()),
+            interactive_shell_args(shell),
+            "{shell}"
+        );
+        let clean = ShellSpawnOpts { clean_e2e: true, ..configured.clone() };
+        assert_eq!(shell_startup_args(shell, clean), clean_e2e_args(shell), "{shell}");
+    }
+}

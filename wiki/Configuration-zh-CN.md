@@ -123,7 +123,8 @@ Grid 尺寸始终有上限。每个轴最多是 `4096`，可见 grid 最多包�
 
 | Key | 默认值 | 行为 |
 | --- | --- | --- |
-| `shell` | 省略 | 新 pane 使用的 shell。Windows 依次尝试 `PATH` 中的 `pwsh.exe`、已注册的 PowerShell 7、Microsoft Store 中的真实程序、Windows PowerShell、`cmd.exe`。Unix 依次尝试可执行的 `$SHELL`、当前用户 passwd 中的可执行 shell、`/bin/sh`。非空显式值优先。 |
+| `shell` | 省略 | 新 pane 使用的 shell。Windows 依次尝试 `PATH` 中的 `pwsh.exe`、已注册的 PowerShell 7、Microsoft Store 中的真实程序、Windows PowerShell、`cmd.exe`。Unix 依次尝试可执行的 `$SHELL`、当前用户 passwd 中的可执行 shell、`/bin/sh`。非空显式值优先。它是一个程序，不是命令行；参数写在 `shell_args` 中。 |
+| `shell_args` | `[]` | 传给 shell 的参数，每个参数一个字符串，例如 `shell = "wsl.exe"` 时的 `["-d", "Ubuntu"]`，或 `shell = "tmux"` 时的 `["new", "-A"]`。程序按原样收到它们：没有其它 shell 会拆分、展开或去掉引号。设置任何值都会取代 SonicTerm 自动添加的参数：macOS 上的登录标志，以及 Windows 上 PowerShell 的 UTF-8 和链接设置。新标签页、拆分和窗口都使用它们；用 `-e` 给出的命令不使用。 |
 | `term_program` | `"SonicTerm"` | 新子 PTY 的 `TERM_PROGRAM`。`TERM_PROGRAM_VERSION` 通常是 SonicTerm 版本；`term_program = "WezTerm"` 时为 `20230712-072601`。 |
 | `scrollback` | `1000` | 每个 pane 请求保留的历史行数。`0` 关闭历史记录。Grid 和内存字节预算可能进一步降低实际值。 |
 | `keypad_mode` | `"auto"` | `auto` 保留协商的旧式小键盘映射及操作系统解析出的数字文本。显式选择 `numeric` 后，运算符和 Enter 不受 DECKPAM 影响，使用普通文本/Return 规则，导航遵循逻辑按键。Kitty 输入不变。参见[快捷键](Keybindings-zh-CN)。 |
@@ -349,7 +350,7 @@ Scrollback 行数与内存预算会同时限制历史记录。包含丰富属性
 有些设置只影响重载后新建的对象：
 
 - `cols`、`rows`、`titlebar` 和原生 `backdrop` 只影响新窗口；
-- `shell` 与 `term_program` 只影响新 pane；
+- `shell`、`shell_args` 与 `term_program` 只影响新 pane；
 - logging 设置需要重启。
 
 平台能力收敛会在启动或重载配置成为会话基线前执行。因此 Linux 永远不会存储不支持的

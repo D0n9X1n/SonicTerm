@@ -34,8 +34,12 @@ const DEFAULT_LC_CTYPE_UTF8_LOCALE: &str = "UTF-8";
 pub fn shell_startup_args(shell_path: &str, opts: ShellSpawnOpts) -> Vec<String> {
     if opts.clean_e2e {
         clean_e2e_args(shell_path)
+    } else if !opts.shell_args.is_empty() {
+        // When: `shell_args` is not empty, the user chose the whole list, so no login flag or
+        // integration script that suits another program is added.
+        opts.shell_args
     } else {
-        // When: `clean_e2e` is false, preserve the selected shell's normal interactive startup.
+        // When: `clean_e2e` is false and `shell_args` is empty, preserve the selected shell's normal interactive startup.
         interactive_shell_args(shell_path)
     }
 }

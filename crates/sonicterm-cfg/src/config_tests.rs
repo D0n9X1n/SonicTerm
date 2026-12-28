@@ -647,3 +647,16 @@ fn clipboard_write_limit_defaults_and_clamps() {
     }
     assert_eq!(MAX_CLIPBOARD_WRITE_LIMIT_BYTES, 512 * 1024 * 1024);
 }
+
+/// `[terminal] shell_args` is a list of strings beside `shell`. A file without it loads with none,
+/// and a single string, which would have to be split somewhere, fails the load.
+#[test]
+fn shell_args_parse_as_a_list_and_default_to_none() {
+    let load = |text: &str| toml::from_str::<Config>(text);
+    let config =
+        load("[terminal]\nshell = \"wsl.exe\"\nshell_args = [\"-d\", \"Ubuntu\"]\n").unwrap();
+    assert_eq!(config.terminal.shell_args, ["-d", "Ubuntu"]);
+    let old = load("[terminal]\nshell = \"zsh\"\n").unwrap();
+    assert!(old.terminal.shell_args.is_empty());
+    assert!(load("[terminal]\nshell_args = \"-d Ubuntu\"\n").is_err());
+}

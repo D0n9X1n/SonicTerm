@@ -525,20 +525,19 @@ impl PtyExitObserved {
 /// banner, prompt). E2E gates / examples that need deterministic output
 /// pass `clean_e2e: true` to suppress profile/logo and emit shell-family-
 /// specific clean-startup args.
-///
 #[derive(Clone, Debug)]
 pub struct ShellSpawnOpts {
-    /// Suppress shell startup banner/profile and emit clean-mode args
-    /// (PowerShell `-NoLogo -NoProfile`, bash `--norc --noprofile`,
-    /// zsh `-f`). For e2e gates only — production app keeps default.
+    /// Suppress shell startup banner/profile and emit clean-mode args (PowerShell `-NoLogo
+    /// -NoProfile`, bash `--norc --noprofile`, zsh `-f`). E2E gates only; the app keeps the default.
     pub clean_e2e: bool,
-    /// `TERM_PROGRAM` value injected into the child PTY environment.
-    /// Defaults to `SonicTerm` to preserve existing terminal identity.
+    /// `TERM_PROGRAM` value in the child PTY environment; defaults to `SonicTerm`.
     pub term_program: String,
-    /// Explicit shell program override from `[terminal] shell`. When
-    /// `Some(non-empty)`, this is spawned verbatim instead of the
-    /// platform default. `None` / empty → auto-detect.
+    /// Explicit shell program from `[terminal] shell`, spawned verbatim when `Some(non-empty)`
+    /// instead of the platform default. `None` / empty → auto-detect.
     pub shell: Option<String>,
+    /// Arguments from `[terminal] shell_args`, passed to the shell one by one. When any are set,
+    /// they replace the automatic login and integration arguments; clean startup ignores them.
+    pub shell_args: Vec<String>,
     /// Working-directory override. `None` preserves the existing `$HOME` fallback.
     pub cwd: Option<PathBuf>,
     /// Stamp each output chunk with the instant its native read returned
@@ -565,6 +564,7 @@ impl Default for ShellSpawnOpts {
             clean_e2e: false,
             term_program: Self::DEFAULT_TERM_PROGRAM.to_string(),
             shell: None,
+            shell_args: Vec::new(),
             cwd: None,
             diagnostic_timestamps: false,
             extra_env: Vec::new(),

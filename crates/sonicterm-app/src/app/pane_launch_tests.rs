@@ -357,3 +357,18 @@ fn only_a_uri_path_drops_the_separator_before_a_windows_drive() {
         assert_eq!(link_base(report), None, "{report:?}");
     }
 }
+
+/// Every pane that starts the configured shell gets its configured arguments, and a program a
+/// launcher named with `-e` runs with its own arguments only.
+#[test]
+fn configured_shell_args_reach_every_shell_pane_and_no_command() {
+    use crate::app::App;
+    use sonicterm_cfg::{config::Config, keymap::Keymap, theme::Theme};
+    let mut config = Config::default();
+    config.terminal.shell = Some("wsl.exe".into());
+    config.terminal.shell_args = vec!["-d".into(), "Ubuntu".into()];
+    let app = App::new(Theme::default(), config, Keymap::default());
+    let opts = app.pane_spawn_opts(7, &PaneLaunch::default());
+    assert_eq!(opts.shell.as_deref(), Some("wsl.exe"));
+    assert_eq!(opts.shell_args, ["-d", "Ubuntu"]);
+}

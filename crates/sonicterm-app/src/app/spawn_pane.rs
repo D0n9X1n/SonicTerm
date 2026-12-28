@@ -462,6 +462,7 @@ impl App {
             clean_e2e: self.services.runtime_smoke.is_some(),
             diagnostic_timestamps: true,
             extra_env: self.pane_control_env(pane_id),
+            shell_args: self.config.terminal.shell_args.clone(),
             ..launch.shell_spawn_opts(
                 self.config.terminal.term_program.clone(),
                 self.config.terminal.shell.clone(),

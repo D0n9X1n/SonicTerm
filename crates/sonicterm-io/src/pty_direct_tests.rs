@@ -622,3 +622,39 @@ fn spawn_direct_reports_an_unbuildable_program_without_forking() {
     );
     assert_eq!(result.err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
 }
+
+/// Configured shell arguments reach the shell one by one as they were written: no other shell
+/// splits, expands or unquotes them. A direct launch runs its own program and never sees them.
+#[test]
+fn shell_args_reach_the_shell_unchanged_and_no_direct_launch() {
+    let read_all = |pty: &PtyHandle| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        loop {
+            match pty.out_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(chunk) => output.extend_from_slice(&chunk),
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    assert!(Instant::now() < deadline, "the output never ended: {output:?}");
+                }
+            }
+        }
+        String::from_utf8_lossy(&output).into_owned()
+    };
+    let shell_args = ["-c", "printf '<%s>' \"$@\"", "sh", "a b", "$HOME; echo no", "\"q\" 'r'", ""]
+        .map(String::from)
+        .to_vec();
+    let opts =
+        ShellSpawnOpts { shell: Some("/bin/sh".into()), shell_args, ..ShellSpawnOpts::default() };
+    let shell = PtyHandle::spawn_default_shell(120, 24, opts.clone()).expect("spawn the shell");
+    assert_eq!(read_all(&shell), "<a b><$HOME; echo no><\"q\" 'r'><>");
+
+    let root = tempfile::tempdir().expect("tempdir");
+    let spawn = CommandSpawn {
+        program: "/bin/sh".into(),
+        args: vec!["-c".into(), "printf '%s' \"$#\"".into()],
+        cwd: root.path().into(),
+    };
+    let direct = PtyHandle::spawn_command(&spawn, 80, 24, &opts).expect("spawn the command");
+    assert_eq!(read_all(&direct), "0");
+}

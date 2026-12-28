@@ -341,6 +341,8 @@ pub struct AccessibilityConfig {
 pub struct TerminalConfig {
     /// Shell to spawn (defaults to `$SHELL` / platform default when `None`).
     pub shell: Option<String>,
+    /// Arguments for the shell, passed one by one; they replace SonicTerm's own login arguments.
+    pub shell_args: Vec<String>,
     /// `TERM_PROGRAM` value passed to child PTYs.
     pub term_program: String,
     /// Scrollback buffer depth, in rows.
@@ -690,6 +692,7 @@ impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             shell: None,
+            shell_args: Vec::new(),
             term_program: "SonicTerm".to_string(),
             scrollback: 1_000,
             keypad_mode: KeypadMode::default(),

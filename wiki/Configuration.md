@@ -145,7 +145,8 @@ including history is at most `1048576` cells.
 
 | Key | Default | Behavior |
 | --- | --- | --- |
-| `shell` | omitted | Shell for new panes. Windows tries `pwsh.exe` from `PATH`, registered PowerShell 7, the real Microsoft Store package, Windows PowerShell, then `cmd.exe`. Unix tries an executable `$SHELL`, the current user’s executable passwd shell, then `/bin/sh`. An explicit non-empty value wins. |
+| `shell` | omitted | Shell for new panes. Windows tries `pwsh.exe` from `PATH`, registered PowerShell 7, the real Microsoft Store package, Windows PowerShell, then `cmd.exe`. Unix tries an executable `$SHELL`, the current user’s executable passwd shell, then `/bin/sh`. An explicit non-empty value wins. It is one program, never a command line; its arguments go in `shell_args`. |
+| `shell_args` | `[]` | Arguments for the shell, one string each, such as `["-d", "Ubuntu"]` with `shell = "wsl.exe"`, or `["new", "-A"]` with `shell = "tmux"`. The program gets them as they are: no other shell splits, expands or unquotes them. Any value replaces the arguments SonicTerm adds by itself: the login flag on macOS, and the UTF-8 and link setup for PowerShell on Windows. New tabs, splits and windows use them; a command given with `-e` does not. |
 | `term_program` | `"SonicTerm"` | `TERM_PROGRAM` for new child PTYs. `TERM_PROGRAM_VERSION` is SonicTerm’s version, except `term_program = "WezTerm"` advertises `20230712-072601`. |
 | `scrollback` | `1000` | Requested history rows per pane. `0` disables history. Grid and retained-byte budgets may lower the effective limit. |
 | `keypad_mode` | `"auto"` | `auto` preserves negotiated legacy keypad mappings and OS-resolved digit text. Opt-in `numeric` makes keypad operators and Enter use normal text/Return rules regardless of DECKPAM, and navigation follows its logical key. Kitty input is unchanged. See [Keybindings](Keybindings). |
@@ -378,7 +379,7 @@ names did not change. The following settings apply to existing windows:
 Some settings affect only objects created after the reload:
 
 - `cols`, `rows`, `titlebar`, and the native `backdrop` affect new windows;
-- `shell` and `term_program` affect new panes;
+- `shell`, `shell_args` and `term_program` affect new panes;
 - logging settings require a restart.
 
 Platform capability normalization runs before a startup or reload config becomes
