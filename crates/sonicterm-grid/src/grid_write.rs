@@ -265,8 +265,11 @@ impl Grid {
             // When: the line is not Flat, let the scalar writer expand it on demand.
             return false;
         };
-        if overwrite_kind(line, cells, start, end) == Overwrite::Repair {
-            // When: overwrite_kind is Repair, a wide pair in the run and a neighboring column can need a repair.
+        let read_end = end.min(line.tail_start().max(start));
+        let wide = CellFlags::WIDE | CellFlags::WIDE_CONT;
+        let mut written = cells[start..read_end].iter().chain(&cells[end - 1..end]);
+        if !line.plain() && written.any(|cell| cell.flags.intersects(wide)) {
+            // When: any cell the run covers is half of a wide pair, a neighboring column can need a repair.
             return false;
         }
         let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);

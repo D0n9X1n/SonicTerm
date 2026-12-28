@@ -411,11 +411,14 @@ impl Performer {
     }
 
     /// Handle a CSI sequence with `?` intermediate (DEC private modes).
-    pub(super) fn handle_dec_private_mode(&mut self, params: &Params, set: bool) {
+    pub(super) fn handle_dec_private_mode(
+        &mut self,
+        codes: impl IntoIterator<Item = u16>,
+        set: bool,
+    ) {
         self.reset_last_printed_char();
-        for slice in params.iter() {
+        for code in codes {
             let before = self.win32_input_eligible();
-            let code = slice.first().copied().unwrap_or(0);
             match code {
                 1 => self.app_cursor_keys = set,
                 5 => self.set_reverse_video(set),

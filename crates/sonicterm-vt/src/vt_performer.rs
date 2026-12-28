@@ -267,6 +267,18 @@ impl Performer {
     /// Run a whole CSI whose parameters are numbers and separators, when it changes colors, moves the
     /// cursor or edits cells. Any other changes nothing here and belongs to vte.
     pub(super) fn run_plain_csi(&mut self, text: &[u8], action: u8) -> bool {
+        let mode = match text {
+            b"?1" => Some(1),
+            b"?25" => Some(25),
+            _ => None,
+        };
+        if let Some(mode) = mode.filter(|_| matches!(action, b'h' | b'l')) {
+            // When: `mode` is the cursor's or its keys', which full-screen programs set all the time,
+            // nothing is owed to the host.
+            self.handle_dec_private_mode([mode], action == b'h');
+            self.fast_path_ready = true;
+            return true;
+        }
         // As many values as vte keeps, and for each whether a colon ties it to the one before.
         let mut values = [0u16; 32];
         let mut tied = [false; 33];

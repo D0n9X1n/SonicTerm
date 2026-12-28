@@ -1,5 +1,10 @@
 use super::*;
 
+/// The value of each parameter, without what a colon ties to it.
+fn first_values(params: &Params) -> impl Iterator<Item = u16> + '_ {
+    params.iter().map(|values| values.first().copied().unwrap_or(0))
+}
+
 impl Perform for Performer {
     fn print(&mut self, character: char) {
         self.print_graphic(character);
@@ -58,12 +63,12 @@ impl Perform for Performer {
             match action {
                 'h' => {
                     // When: action requests DECSET, apply private modes and finish this CSI before normal dispatch.
-                    self.handle_dec_private_mode(params, true);
+                    self.handle_dec_private_mode(first_values(params), true);
                     return;
                 }
                 'l' => {
                     // When: action requests DECRST, clear private modes and finish this CSI before normal dispatch.
-                    self.handle_dec_private_mode(params, false);
+                    self.handle_dec_private_mode(first_values(params), false);
                     return;
                 }
                 'u' => {

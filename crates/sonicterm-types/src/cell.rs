@@ -379,6 +379,12 @@ impl Cell {
     #[inline]
     pub fn reuse_with(&mut self, template: &Self) {
         match (&mut self.fat, &template.fat) {
+            (Some(own), Some(new)) if own.extras.is_none() && new.extras.is_none() => {
+                // Neither has extras, so nothing is dropped or cloned and the rest is copied.
+                own.hyperlink = new.hyperlink;
+                own.underline_style = new.underline_style;
+                own.underline_color = new.underline_color;
+            }
             (Some(own), Some(new)) => **own = FatAttributes::clone(new),
             (own, new) => own.clone_from(new),
         }
