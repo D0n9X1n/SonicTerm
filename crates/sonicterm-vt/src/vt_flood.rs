@@ -11,11 +11,11 @@ pub(super) struct TextAhead {
     end: usize,
     /// The start of the lines that fill the screen last. All text before it scrolls away.
     last_screen: usize,
-    /// Lines that had to be written after all.
+    /// Lines in a row that had to be written after all.
     refused: usize,
 }
 
-/// With this many lines in a piece of input that have to be written, looking ahead in the rest is not worth it.
+/// With this many lines in a row that have to be written, looking ahead in the rest is not worth it.
 const MAX_REFUSED_LINES: usize = 8;
 
 impl Performer {
@@ -64,8 +64,8 @@ impl Performer {
             taken = self.grid.store_unseen_lines(text, valid);
         }
         if taken < text.len() {
-            // The taken lines end early, the next line is one the writer has to print.
-            ahead.refused += 1;
+            // The next line is one the writer has to print.
+            ahead.refused = (ahead.refused + 1) * usize::from(taken == 0);
             if ahead.refused > MAX_REFUSED_LINES {
                 ahead.last_screen = offset;
             }

@@ -87,6 +87,8 @@ fn lines_of_every_kind_end_where_the_writer_puts_them() {
         "odd \u{4e2d}\u{6587}\u{4e2d}\u{6587}\u{4e2d}\u{6587}\u{4e2d}\u{6587}\u{4e2d}\u{6587}\r\n",
         "caf\u{65}\u{301} \u{1f600}\r\n",
         "no return\n",
+        "two returns\r\r\n",
+        "\r\r\r\n",
         "back\rover\r\n",
         "\u{17d8} is three columns\r\n",
         "next\u{85}line\r\n",

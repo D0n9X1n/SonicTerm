@@ -205,8 +205,10 @@ impl Grid {
                     length = characters.len();
                 }
             }
-            if !rest[length..].starts_with(b"\r\n") {
-                // When: starts_with finds no line end, the writer prints the line.
+            // A pseudoterminal that runs out of room in a line end sends its carriage return twice.
+            let returns = rest[length..].iter().take_while(|byte| **byte == b'\r').count();
+            if returns == 0 || rest.get(length + returns) != Some(&b'\n') {
+                // When: `returns` is zero or get finds no line feed, the writer prints the line.
                 break;
             }
             if stored == 0 {
@@ -227,7 +229,7 @@ impl Grid {
                     stored += 1;
                 }
             }
-            offset += length + 2;
+            offset += length + returns + 1;
         }
         self.row_buffers.expanded = expanded;
         if stored > 0 {
