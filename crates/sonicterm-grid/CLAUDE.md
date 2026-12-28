@@ -12,6 +12,7 @@ tracking, wide-character handling, and hyperlink references.
 - `line_colored.rs` - colored ASCII rows: two-byte codes into shared tables of cells. `line_colored_learned.rs`
   gives a program's own styles (24-bit colors, backgrounds) blocks of codes once they keep coming back.
 - `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
+- `grid_graphemes.rs` - joining a character to the cell before it, and grapheme clusters (mode 2027).
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
 - `hyperlink.rs` - hyperlink metadata.
 - `lib.rs` - public exports.

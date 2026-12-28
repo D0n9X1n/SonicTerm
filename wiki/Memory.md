@@ -118,7 +118,7 @@ bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp ref
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
 
-Plain text on the bottom row of a screen with history is not written as cells first. That row starts
+Plain ASCII text on the bottom row of either screen is not written as cells first. That row starts
 as packed text in one buffer with room for a whole row, and becomes cells as soon as anything else
 reaches it: a style, a link, an edit of a wide character or a display view's own copy. History gets an
 exact copy of the text, stored and charged as packing the same cells would be, so how a program splits

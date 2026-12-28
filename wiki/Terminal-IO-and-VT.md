@@ -297,28 +297,33 @@ these units whole, without stepping through them byte by byte:
 - a run of printable ASCII;
 - valid UTF-8 text;
 - a line control from BS to CR;
-- a CSI sequence of at most 64 bytes. An SGR of only digits and semicolons is applied
-  directly. Any other CSI goes to `vte` in one call and ends the span, so its reply is
-  delivered before later bytes are parsed.
+- a CSI sequence of at most 64 bytes. An SGR, a cursor move, an erase, an insert, a delete or
+  a repeat without private or intermediate bytes runs directly. Any other CSI goes to `vte` in
+  one call and ends the span, so its reply is delivered before later bytes are parsed;
+- the inside of an open OSC, Kitty APC or Sixel string, up to the next byte that can end or
+  cancel it. The slice goes to the string's collector at once. A payload already refused is
+  skipped the same way.
 
-Everything else takes the per-byte path: OSC, DCS, APC, other controls, malformed
+Everything else takes the per-byte path: how a string starts and ends, other controls, malformed
 UTF-8, and any unit that the end of the chunk cuts. Both paths leave the same cells, modes and
 events, so where a stream is cut never changes the result. Each look-ahead is bounded,
 so parsing time stays linear. The parser preserves the current style on every character.
 
 A printable ASCII run is divided at the right margin, and each row takes its part
-in a single edit. A part needs at least two characters, a flat row, no wide pair in
-its columns, and no hyperlink, special underline style or underline color. Every
+in a single edit. A part needs no wide pair in its columns and, when it has a hyperlink,
+special underline style or underline color, a flat row. Every
 character still advances the revision, dirty generation and content sequence. The
 row records the final stamp, the output tap receives the full run, and REP uses its
-last character. The character that triggers a wrap is written alone, because it uses
-the scroll region and the styled blank. A row that refuses the edit takes its part
+last character. `CSI Ps b` (REP) writes its copies the same way. A run goes on over the right
+margin while no scroll region is set. With one, the character that triggers a wrap is written
+alone, because it uses the region and the styled blank. A row that refuses the edit takes its part
 one character at a time, and the next row is tried again.
 
-Valid UTF-8 text is also written in runs when it has no hyperlink, special underline
-or output tap. The grid takes the characters that fit on the row together with their
-combining marks. It leaves a wrap, a clipped character and wide-pair repair to the
-one-character path.
+UTF-8 is checked and its end is found in one pass. Valid text is also written in runs when it
+has no hyperlink, special underline or output tap. The grid takes the characters that fit on
+the row together with their combining marks, and the run goes on over the right margin while no
+scroll region is set. It leaves a clipped character and wide-pair repair to the one-character
+path.
 
 Printable ASCII runs skip the styled scroll blank when a cell fits. On the
 one-character path, non-ASCII characters skip it when at least three columns remain, enough for the widest

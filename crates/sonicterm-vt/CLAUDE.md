@@ -26,9 +26,10 @@ cargo test -p sonicterm-vt
 ## Guardrails
 - Preserve the whole-unit paths in `Parser::consume_ground` when changing parser hot loops. From
   ground state it takes printable runs, valid UTF-8 text, BS to CR and whole CSI sequences (at most
-  64 bytes, all of them in the chunk) without the per-byte path; plain digit-and-semicolon SGR skips
-  `vte` too. A CSI other than a plain SGR ends the span, so its reply is delivered before later
-  bytes. Everything else, and any unit the chunk's end cuts, goes through `feed_vte_byte`.
+  64 bytes, all of them in the chunk) without the per-byte path; a plain SGR and the functions of
+  `Performer::edit_screen` skip `vte` too. Any other CSI ends the span, so its reply is delivered before
+  later bytes. `Parser::consume_body` takes the inside of an open OSC, APC or Sixel string in slices.
+  Everything else, and any unit the chunk's end cuts, goes through `feed_vte_byte`.
 - Where a stream is cut never shows: a whole-unit path must leave exactly what the per-byte path
   leaves (cells, REP's character, pending wrap, tap, change counters, `fast_path_ready`). It must not
   run while `vte` holds a partial character, and it must look ahead a bounded distance, so parsing
