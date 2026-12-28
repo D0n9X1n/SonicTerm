@@ -212,6 +212,23 @@ impl Cell {
         self.fat.as_ref().and_then(|fat| fat.underline_color)
     }
 
+    /// What this cell's marks are, when they are its only rare attribute and short: zeros without any.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn marks_key(&self) -> Option<[u64; 3]> {
+        match self.fat.as_deref() {
+            None => Some([0; 3]),
+            Some(FatAttributes {
+                hyperlink: None,
+                extras: Some(marks),
+                underline_style: None,
+                underline_color: None,
+            }) => marks.short_key(),
+            Some(_) => None,
+        }
+    }
+
     /// Set the hyperlink id, allocating [`FatAttributes`] on first
     /// rare-attr write. Passing `None` clears the field and, if no
     /// other fat attribute remains, drops the box.

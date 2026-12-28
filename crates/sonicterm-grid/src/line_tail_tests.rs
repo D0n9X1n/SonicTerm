@@ -212,7 +212,8 @@ fn compaction_after_any_edits_equals_the_full_scan() {
                 let marks = |line: &Line| (line.content_seq(), line.soft_wrapped_from_previous());
                 assert_eq!(marks(&shown.0), marks(&kept), "{context}: stamp and wrap mark");
                 let compact = |line: &mut Line| {
-                    line.compact_for_history(&mut None).map(|ejected| ejected.cells)
+                    line.compact_for_history(&mut None, &mut RowBuffers::default())
+                        .map(|ejected| ejected.cells)
                 };
                 let released = (compact(&mut kept), compact(&mut scanned));
                 assert_eq!(released.0, released.1, "{context}: released cells");

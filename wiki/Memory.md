@@ -130,7 +130,7 @@ packed like the others first, so a view pins no spare room and the budget counts
 An unpinned row compacts as it scrolls into history. It takes the first of these
 forms that applies:
 
-- **Colored text.** Every character is ASCII in a style with codes, and at least one is not plain. Each
+- **Colored text.** Every cell has a code, and at least one is not plain ASCII. Each
   stored column is a two-byte code into tables of cells that all rows share. A fixed table holds the 256
   palette colors on the default background, and bold in the default color and the 16 ANSI colors. It is
   part of the program file, so no pane reserves memory for it. A second table takes in any other style
@@ -139,9 +139,15 @@ forms that applies:
   when it comes up more than 32 times within a batch of 1,024 stretches of text in styles without cells, and
   keeps them. The count is approximate, because styles can share a counter. A gradient has a new style at
   every step, so its styles hardly ever get that far. The table has
-  room for 415 styles, less than 1 MiB for the whole process, and is charged to no pane. In a colored log
-  nearly every pair of character and color is different, so a palette kept with the row would save
-  nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
+  room for 243 styles, about 0.5 MiB for the whole process, and is charged to no pane. A third table holds
+  characters outside ASCII, wide characters, and letters with at most 22 bytes of combining marks, in the
+  default style without a link. One gets a place when it comes up four times within a batch of 8,192 that have none, and
+  keeps it, so random output hardly ever gets any. There is room for 16,384, about 1.5 MiB if every one has
+  marks. A row with marks looks its characters up as it leaves the screen, and gives its boxes to the
+  letters to come. Text without marks is packed first and gets its codes in the pass over cold history,
+  because a lookup for each character would slow output down. In a colored log
+  nearly every pair of character and color is different, and in a Chinese text nearly every character, so
+  a palette kept with the row would save nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
 - **Packed text.** The row starts and ends in the default colors without
   attributes, and is mostly plain. Each stored column is one byte. A code below
   128 is that ASCII character; a higher code selects one of at most 64 other cells

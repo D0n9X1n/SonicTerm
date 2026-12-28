@@ -41,6 +41,26 @@ impl ClusterText {
         }
     }
 
+    /// The text and its length as three numbers, equal exactly for equal texts, or `None` for one that is
+    /// too long to fit inside.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn short_key(&self) -> Option<[u64; 3]> {
+        let Repr::Inline { length, bytes } = &self.0 else {
+            // When: the text is not Inline, no fixed size holds it.
+            return None;
+        };
+        // Bytes past the length were never written, so they are zero.
+        let mut key = [0; 24];
+        key[0] = *length;
+        key[1..=INLINE_BYTES].copy_from_slice(bytes);
+        let word = |index: usize| {
+            u64::from_le_bytes(std::array::from_fn(|offset| key[index * 8 + offset]))
+        };
+        Some([word(0), word(1), word(2)])
+    }
+
     /// The length of the text in bytes, which is not read for it.
     #[must_use]
     pub fn byte_len(&self) -> usize {

@@ -54,7 +54,7 @@ fn every_operation_keeps_the_totals_exact() {
             let _ = line.try_trim();
         } else if index % 5 == 2 {
             // Packed storage, as the scroll path stores default text.
-            let _ = line.compact_for_history(&mut None);
+            let _ = line.compact_for_history(&mut None, &mut crate::line::RowBuffers::default());
             packed_rows += usize::from(line.packed());
         }
         history.push_back(RowSlot::Owned(line));

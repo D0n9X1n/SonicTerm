@@ -73,7 +73,9 @@ fn an_eject_packs_up_to_a_full_palette_and_moves_nothing_past_it() {
             assert_eq!(ejected.cells, vec![Cell::default(); 200]);
             assert_eq!(packed(&line).cells.len(), count);
         } else {
-            let released = line.compact_for_history(&mut spare).expect("the blanks still trim");
+            let released = line
+                .compact_for_history(&mut spare, &mut RowBuffers::default())
+                .expect("the blanks still trim");
             assert!(line.is_trimmed());
             assert_eq!(released.cells.len(), 199);
             assert_eq!(line.to_vec(), source);
@@ -178,7 +180,8 @@ fn an_eject_reuses_only_buffers_that_fit_and_keeps_nothing_in_them() {
         let mut line = Line::from_flat(source.clone());
         line.set_content_seq(77);
         line.set_soft_wrapped_from_previous(true);
-        let ejected = line.compact_for_history(&mut spare).expect("text packs");
+        let ejected =
+            line.compact_for_history(&mut spare, &mut RowBuffers::default()).expect("text packs");
         assert_eq!(ejected.allocated, allocates, "{context}");
         assert_eq!(ejected.cells, vec![Cell::default(); 400]);
         assert!(spare.is_none(), "{context}: the evicted row's buffers were taken or released");
@@ -220,7 +223,10 @@ fn an_eject_leaves_other_evicted_forms_to_the_caller() {
                 source[79].fg = Color::Rgb(1, 2, 3);
             }
             let mut line = Line::from_flat(source.clone());
-            assert_eq!(line.compact_for_history(&mut spare).is_none(), colored);
+            assert_eq!(
+                line.compact_for_history(&mut spare, &mut RowBuffers::default()).is_none(),
+                colored
+            );
             assert_eq!(line.to_vec(), source);
             match spare.expect("the evicted storage is still there") {
                 LineStorage::Flat(cells) => {

@@ -18,7 +18,7 @@
 //!   width. `Grid` stores other ejected rows this way when that saves at least
 //!   a quarter of the row and 256 bytes.
 //! * `Packed` — a cold row of byte indices into exact styled cells, with an implicit tail.
-//! * `Colored` — a cold row of colored ASCII text: two-byte indices into shared tables of cells.
+//! * `Colored` — a cold row of colored or non-Latin text: two-byte indices into shared tables of cells.
 //!
 //! `Line` exposes a transparent `iter`/`get`/`len`/`set` API, and equality,
 //! hashing and debug output that ignore the form, so callers never see which
@@ -56,7 +56,7 @@ pub use line_packed::PackedRow;
 
 #[path = "line_colored.rs"]
 mod line_colored;
-pub use line_colored::ColoredRow;
+pub use line_colored::{shared_table_bytes, ColoredRow};
 
 #[path = "line_text.rs"]
 mod line_text;
@@ -327,16 +327,19 @@ impl Line {
     pub(crate) fn compact_for_history(
         &mut self,
         spare: &mut Option<LineStorage>,
+        buffers: &mut RowBuffers,
     ) -> Option<Ejected> {
         let mut few_repeats = true;
-        self.color_for_history(&mut few_repeats, spare)
+        self.color_for_history(&mut few_repeats, spare, buffers)
             .or_else(|| self.pack_for_history(spare))
             .or_else(|| {
                 let cells = self.compress_uniform(true).or_else(|| self.trim_releasing(true))?;
                 Some(Ejected { cells, allocated: true })
             })
             // A few repeats that reach the row's end have no fill to trim, so they were not made runs.
-            .or_else(|| few_repeats.then(|| self.color_for_history(&mut false, spare)).flatten())
+            .or_else(|| {
+                few_repeats.then(|| self.color_for_history(&mut false, spare, buffers)).flatten()
+            })
     }
 
     /// See [`StampedStorage::take_emptied`].
@@ -731,8 +734,8 @@ impl Line {
             }
         }
         if let LineStorage::Colored(_) = self.row.storage() {
-            // When: Colored codes hold no wide pair, a resize never needs an edge repaired.
-            if self.row.storage_mut().resize_colored(new_len, &fill) {
+            // When: Colored codes can be resized directly, a cut wide character aside, nothing is expanded.
+            if self.row.storage_mut().resize_colored(new_len, &fill, true) {
                 // When: resize_colored succeeds, the codes already describe the resized row.
                 return;
             }

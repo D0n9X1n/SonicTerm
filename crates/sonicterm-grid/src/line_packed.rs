@@ -110,6 +110,11 @@ impl PackedRow {
         (row, !fits)
     }
 
+    /// What the row stores beside its codes: its header, and its own cells with what they own.
+    pub(super) fn palette_bytes(&self) -> usize {
+        size_of::<Self>() + self.cells.len() * size_of::<Cell>() + self.fat_bytes()
+    }
+
     pub(super) fn fat_bytes(&self) -> usize {
         debug_assert_eq!(self.fat as usize, self.cells.iter().map(cell_fat_bytes).sum::<usize>());
         self.fat as usize
@@ -487,6 +492,15 @@ impl Line {
         unsafe { refill_prefix(&mut released, stored) };
         *self.row.storage_mut() = LineStorage::Packed { row, len };
         released
+    }
+
+    /// Whether the cold pass may store the row in less: any form but codes that own no cell.
+    pub(crate) fn wants_cold_pass(&self) -> bool {
+        match self.row.storage() {
+            LineStorage::Packed { row, .. } => !row.cells.is_empty(),
+            LineStorage::Colored(_) => false,
+            _ => true,
+        }
     }
 
     /// Keep each row separately addressable. A rejected encoding has not moved any cells.

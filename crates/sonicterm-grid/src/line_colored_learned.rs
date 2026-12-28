@@ -2,7 +2,7 @@
 //!
 //! A program that prints such styles prints the same few again and again: a syntax theme has some dozen.
 //! Each gets a block with a cell for every character, which all rows of all panes share. There is room for
-//! [`BLOCKS`] styles, about one megabyte when all are taken, and no block is ever given up, because a row
+//! [`BLOCKS`] styles, about half a megabyte when all are taken, and no block is ever given up, because a row
 //! somewhere may still name it. So a style must first be seen [`SIGHTINGS`] times within [`WINDOW`] runs of
 //! styles that have no block yet. The styles of a theme are: each one that gets its block leaves a larger share
 //! to the rest. A color gradient has a new style at every step, and none of them ever has that share.
@@ -12,12 +12,14 @@ use std::sync::{
     OnceLock,
 };
 
-use super::{Cell, CellFlags, Color, CHARACTERS, FIRST_CHARACTER, FIRST_LEARNED_CODE};
+use super::{
+    Cell, CellFlags, Color, CHARACTERS, FIRST_CHARACTER, FIRST_LEARNED_CODE, FIRST_SHARED_CODE,
+};
 
 type Block = Box<[Cell; CHARACTERS]>;
 
-/// As many styles as the remaining two-byte codes can name.
-const BLOCKS: usize = (u16::MAX as usize + 1 - FIRST_LEARNED_CODE as usize) / CHARACTERS;
+/// As many styles as the codes up to the shared characters' can name.
+const BLOCKS: usize = (FIRST_SHARED_CODE - FIRST_LEARNED_CODE) as usize / CHARACTERS;
 /// Blocks tried for one style, from the one its hash names, before it counts as having no room.
 const PROBES: usize = 8;
 /// How often a style must appear among [`WINDOW`] runs before it gets a block.
@@ -183,6 +185,17 @@ thread_local! {
     static LEARNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Heap bytes of the blocks given so far.
+pub(super) fn heap_bytes() -> usize {
+    CELLS.iter().filter(|block| block.get().is_some()).count() * size_of::<[Cell; CHARACTERS]>()
+}
+
+/// Whether the calling test lets its cells into the tables.
+#[cfg(test)]
+pub(super) fn learning() -> bool {
+    LEARNING.get()
+}
+
 /// Let the calling test's styles get blocks while it holds the guard. One test at a time counts, from zero,
 /// or the runs of another could end its window early.
 // Ordering: `seen` and RUNS are Relaxed counts, and the guard orders one test after another.
@@ -194,6 +207,7 @@ pub(super) fn allow_learning() -> std::sync::MutexGuard<'static, ()> {
     LEARNING.set(true);
     RUNS.store(0, Ordering::Relaxed);
     SEEN.iter().for_each(|seen| seen.store(0, Ordering::Relaxed));
+    super::shared::restart_counting();
     guard
 }
 

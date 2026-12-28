@@ -106,7 +106,7 @@ impl Grid {
                 Some(allocated) => {
                     Some(Ejected { cells: buffers.take_blank().unwrap_or_default(), allocated })
                 }
-                None => row.unique().and_then(|line| line.compact_for_history(&mut spare)),
+                None => row.unique().and_then(|line| line.compact_for_history(&mut spare, buffers)),
             };
             let mut cells = match ejected {
                 Some(ejected) => {

@@ -221,8 +221,8 @@ impl History {
             // When: unique fails, a view owns the exact backing; do not copy it for packing.
             return false;
         };
-        if !line.packed() {
-            // A row packed as it left the screen has nothing left to price.
+        if line.wants_cold_pass() {
+            // A row packed as it left the screen has nothing left to price, unless it owns a palette.
             let before = RowCost::payload(line);
             if line.pack_cold() {
                 self.totals = self.totals.sub(before).add(RowCost::payload(line));

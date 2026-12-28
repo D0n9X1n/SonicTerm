@@ -6,7 +6,7 @@
 
 use sonicterm_grid::grid::{Cell, CellFlags, Color, Grid, GridView, UnderlineStyle};
 use sonicterm_grid::hyperlink::HyperlinkId;
-use sonicterm_grid::line::{Line, LineStorage};
+use sonicterm_grid::line::{shared_table_bytes, Line, LineStorage};
 
 #[path = "support/heap_counter.rs"]
 mod heap_counter;
@@ -337,17 +337,16 @@ fn every_arriving_form_replaces_every_evicted_one_without_a_stale_payload() {
 
 /// Random output, edits, pins, evictions and resizes leave both grids charged exactly what they
 /// hold, and dropping them returns every byte. A row that wrongly believed its cells own nothing
-/// would leak them here. A style that keeps coming back gets a block of cells that all rows share and no
-/// grid is charged for, so whole blocks may be left, and never fewer than before.
+/// would leak them here. A style or a marked letter that keeps coming back gets cells that all rows share
+/// and no grid is charged for, so exactly those bytes may be left, and never fewer than before.
 #[test]
 fn random_output_is_charged_and_released_to_the_byte() {
-    const SHARED_BLOCK_BYTES: isize = (95 * size_of::<Cell>()) as isize;
+    let shared_at_start = shared_table_bytes();
     let mut shared = 0;
     let mut check = |uncharged: isize, context: &str| {
-        assert!(
-            uncharged >= shared && uncharged % SHARED_BLOCK_BYTES == 0,
-            "{context}: {uncharged}"
-        );
+        // Another test's thread can add to the tables too, but not to what this thread allocated.
+        let most = (shared_table_bytes() - shared_at_start) as isize;
+        assert!((shared..=most).contains(&uncharged), "{context}: {uncharged} of {most}");
         shared = uncharged;
     };
     let start = live();

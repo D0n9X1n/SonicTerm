@@ -2,7 +2,7 @@
 
 use super::heap_counter::{live, PEAK};
 use super::history_rows::{
-    share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
+    share_letters, share_style, write_row, BUILD, BUILD_COLOR, COLUMNS, DEPTH, EDITOR, ROWS, SHELL,
 };
 use super::{check_view_heap, is_packed, Cell, CellFlags, Color, Grid};
 
@@ -89,6 +89,7 @@ pub(super) fn compare() {
     for (label, lines) in
         [("build", BUILD), ("shell", SHELL), ("editor", EDITOR), ("mixed", mixed.as_slice())]
     {
+        share_letters(lines);
         let before = live();
         let (flat, flat_bytes, flat_peak) = measure(lines, Form::Flat);
         let (prefix, prefix_bytes, prefix_peak) = measure(lines, Form::Prefix);

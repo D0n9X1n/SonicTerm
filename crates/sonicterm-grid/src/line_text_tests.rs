@@ -348,7 +348,8 @@ fn an_evicted_row_lends_the_boxes_of_its_marks() {
     ] {
         let mut line = letters(count);
         if compact {
-            line.compact_for_history(&mut None).expect("the row has blanks to give up");
+            line.compact_for_history(&mut None, &mut RowBuffers::default())
+                .expect("the row has blanks to give up");
         }
         let mut buffers = RowBuffers::default();
         line.take_emptied(&mut buffers);

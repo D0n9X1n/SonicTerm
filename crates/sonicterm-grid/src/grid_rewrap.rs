@@ -140,7 +140,7 @@ impl Rewrapped {
     fn push_line(&mut self, mut line: Line, from_history: bool) {
         line.set_content_seq(self.content_seq);
         if from_history {
-            if let Some(ejected) = line.compact_for_history(&mut None) {
+            if let Some(ejected) = line.compact_for_history(&mut None, &mut RowBuffers::default()) {
                 self.spare = ejected.cells;
             }
             line.pack_cold();
@@ -573,7 +573,7 @@ impl Grid {
             }
             if let Some(line) = row.unique() {
                 line.settle_text(&mut self.row_buffers);
-                line.compact_for_history(&mut None);
+                line.compact_for_history(&mut None, &mut self.row_buffers);
             }
             self.scrollback.push_back(row);
         }

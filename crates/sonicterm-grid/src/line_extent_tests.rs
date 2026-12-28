@@ -39,7 +39,8 @@ fn text_columns_agree_with_reading_each_column() {
                 let mut runs = Line::from_flat(Vec::new());
                 *runs.row.storage_mut() = LineStorage::cluster_from_flat(flat.as_flat_slice());
                 let _ = trimmed.try_trim();
-                let _ = ejected.compact_for_history(&mut None);
+                let _ =
+                    ejected.compact_for_history(&mut None, &mut crate::line::RowBuffers::default());
                 packed.pack_cold();
                 for line in [trimmed, ejected, packed, runs] {
                     assert_eq!(line.text_columns(), expected, "{:?}", line.storage());

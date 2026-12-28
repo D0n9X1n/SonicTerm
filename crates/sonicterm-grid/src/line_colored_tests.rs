@@ -68,7 +68,11 @@ fn a_cell_the_table_lacks_keeps_its_row_in_another_form() {
         let mut row = log_line(WORDS, 20, 120);
         row[10] = cell;
         let mut line = Line::from_flat(row.clone());
-        assert!(line.color_for_history(&mut false, &mut None).is_none(), "{:?}", row[10]);
+        assert!(
+            line.color_for_history(&mut false, &mut None, &mut RowBuffers::default()).is_none(),
+            "{:?}",
+            row[10]
+        );
         assert_eq!(line.to_vec(), row, "a refused row is left as it was");
     }
 }
@@ -83,7 +87,8 @@ fn rows_that_another_form_stores_in_less_stay_there() {
     let bar = vec![styled('=', Color::Indexed(4), CellFlags::empty()); 120];
     for row in [plain, bar] {
         let mut line = Line::from_flat(row.clone());
-        line.compact_for_history(&mut None).expect("both have a compact form");
+        line.compact_for_history(&mut None, &mut RowBuffers::default())
+            .expect("both have a compact form");
         assert!(!matches!(line.storage(), LineStorage::Colored(_)));
         assert_eq!(line.to_vec(), row);
     }
@@ -100,7 +105,7 @@ fn repeats_without_a_blank_end_are_stored_as_codes() {
         .chain([styled('>', Color::Indexed(5), CellFlags::empty())])
         .collect();
     let mut line = Line::from_flat(row.clone());
-    line.compact_for_history(&mut None).unwrap();
+    line.compact_for_history(&mut None, &mut RowBuffers::default()).unwrap();
     assert_eq!(stored(&line).bytes(), 2 * 121);
     assert_eq!(line.to_vec(), row);
 }
@@ -122,7 +127,9 @@ fn a_colored_row_reads_as_before_and_returns_its_buffer_blank() {
         let mut line = Line::from_flat(row.clone());
         line.set_content_seq(7);
         line.set_soft_wrapped_from_previous(true);
-        let ejected = line.compact_for_history(&mut None).expect("the row has a compact form");
+        let ejected = line
+            .compact_for_history(&mut None, &mut RowBuffers::default())
+            .expect("the row has a compact form");
         assert_eq!(stored(&line).bytes(), 2 * (codes + 1));
         assert_eq!(ejected.cells, vec![row[119].clone(); 120]);
         assert_eq!(
@@ -146,21 +153,23 @@ fn a_colored_row_reads_as_before_and_returns_its_buffer_blank() {
 #[test]
 fn an_evicted_colored_row_lends_its_buffer_to_one_of_similar_length() {
     let mut oldest = Line::from_flat(log_line(WORDS, 20, 120));
-    oldest.compact_for_history(&mut None).unwrap();
+    oldest.compact_for_history(&mut None, &mut RowBuffers::default()).unwrap();
     let mut spare = Some(oldest.take_emptied(&mut RowBuffers::default()));
     let mut line = Line::from_flat(log_line(&WORDS[5..], 90, 120));
-    assert!(!line.compact_for_history(&mut spare).unwrap().allocated);
+    assert!(!line.compact_for_history(&mut spare, &mut RowBuffers::default()).unwrap().allocated);
     assert!(spare.is_none());
     assert_eq!(line.to_vec(), log_line(&WORDS[5..], 90, 120));
 
     let mut wide = Line::from_flat(log_line(&WORDS.repeat(9), 20, 500));
-    wide.compact_for_history(&mut None).unwrap();
+    wide.compact_for_history(&mut None, &mut RowBuffers::default()).unwrap();
     let mut spare = Some(wide.take_emptied(&mut RowBuffers::default()));
     assert!(line_after(&mut spare).allocated && spare.is_some());
 }
 
 fn line_after(spare: &mut Option<LineStorage>) -> Ejected {
-    Line::from_flat(log_line(WORDS, 20, 120)).compact_for_history(spare).unwrap()
+    Line::from_flat(log_line(WORDS, 20, 120))
+        .compact_for_history(spare, &mut RowBuffers::default())
+        .unwrap()
 }
 
 /// A row a view was reading leaves the screen as cells, or trimmed. The later pass must store it the
@@ -169,7 +178,7 @@ fn line_after(spare: &mut Option<LineStorage>) -> Ejected {
 fn the_cold_pass_stores_a_row_as_leaving_the_screen_would() {
     let row = log_line(WORDS, 20, 120);
     let mut ejected = Line::from_flat(row.clone());
-    ejected.compact_for_history(&mut None).unwrap();
+    ejected.compact_for_history(&mut None, &mut RowBuffers::default()).unwrap();
     let mut trimmed = Line::from_flat(row.clone());
     assert!(trimmed.try_trim().is_some() && trimmed.is_trimmed());
     for mut late in [Line::from_flat(row.clone()), trimmed] {
@@ -190,7 +199,7 @@ fn a_resized_colored_row_reads_as_its_cells_would() {
         for first in [0, 1, 20, 53, 54, 119, 121, 200] {
             for second in [1, 60, 121, 300] {
                 let mut line = Line::from_flat(source.clone());
-                line.compact_for_history(&mut None).unwrap();
+                line.compact_for_history(&mut None, &mut RowBuffers::default()).unwrap();
                 let mut model = Line::from_flat(source.clone());
                 for width in [first, second] {
                     line.resize(width, fill.clone());
@@ -229,7 +238,7 @@ fn a_programs_own_styles_become_codes_once_they_keep_coming_back() {
     let row = highlighted("let total = items.iter().map(price).sum(); // cents", 77, 120);
     let store = || {
         let mut line = Line::from_flat(row.clone());
-        line.color_for_history(&mut false, &mut None).map(|_| line)
+        line.color_for_history(&mut false, &mut None, &mut RowBuffers::default()).map(|_| line)
     };
     assert!(store().is_none(), "styles seen once stay in the row");
     let mut line = (0..400).find_map(|_| store()).expect("styles that come back get codes");
@@ -256,7 +265,9 @@ fn a_gradient_takes_no_shared_room() {
         .collect();
     for _ in 0..100 {
         let mut line = Line::from_flat(row.clone());
-        assert!(line.color_for_history(&mut false, &mut None).is_none());
+        assert!(line
+            .color_for_history(&mut false, &mut None, &mut RowBuffers::default())
+            .is_none());
         assert_eq!(line.to_vec(), row);
     }
 }

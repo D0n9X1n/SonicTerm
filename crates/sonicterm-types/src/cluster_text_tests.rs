@@ -52,3 +52,24 @@ fn inline_text_keeps_the_rare_attribute_box_small() {
     assert_eq!(size_of::<Option<ClusterText>>(), 24);
     assert!(size_of::<crate::FatAttributes>() <= 48);
 }
+
+/// Texts have equal keys exactly when they are equal, also when they were built in steps, and a text on the
+/// heap has none.
+#[test]
+fn short_keys_tell_texts_apart() {
+    let build = |text: &str| {
+        let mut characters = text.chars();
+        let mut built = ClusterText::from(characters.next().expect("not empty"));
+        characters.for_each(|character| built.push(character));
+        built
+    };
+    let texts = ["\u{301}", "\u{302}", "\u{301}\u{302}", "\u{302}\u{301}", "\u{301}\u{301}", "a"];
+    for (index, text) in texts.iter().enumerate() {
+        assert_eq!(build(text).short_key(), ClusterText::from(Box::from(*text)).short_key());
+        for other in &texts[..index] {
+            assert_ne!(build(text).short_key(), build(other).short_key(), "{text:?} {other:?}");
+        }
+    }
+    assert!(build(&"\u{301}".repeat(11)).short_key().is_some());
+    assert_eq!(build(&"\u{301}".repeat(12)).short_key(), None);
+}

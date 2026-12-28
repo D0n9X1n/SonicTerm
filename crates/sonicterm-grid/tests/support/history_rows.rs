@@ -63,6 +63,15 @@ pub(super) fn share_style(style: &Cell) {
     panic!("a style that comes back gets shared cells");
 }
 
+/// Send `lines` to history until the marked letters in them share cells, for the same reason.
+pub(super) fn share_letters(lines: &[&str]) {
+    let mut grid = Grid::new(COLUMNS, 1);
+    for line in (0..8).flat_map(|_| lines) {
+        write_row(&mut grid, 0, line);
+        grid.scroll_up(1);
+    }
+}
+
 pub(super) fn write_row(grid: &mut Grid, row: u16, text: &str) {
     grid.goto(row, 0);
     let link = text.find("https://");

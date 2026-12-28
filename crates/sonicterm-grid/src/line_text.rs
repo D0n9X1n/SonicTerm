@@ -41,6 +41,19 @@ impl RowBuffers {
         }
     }
 
+    /// Make the first `stored` cells copies of the last one, and keep the boxes they owned. When the last
+    /// one owns a box itself, no cell is a blank to go on with, and all are dropped.
+    pub(super) fn blank_prefix(&mut self, cells: &mut Vec<Cell>, stored: usize) {
+        let Some(fill) = cells.last().filter(|fill| !fill.has_fat()).cloned() else {
+            // When: the last cell has a box, or there is none, the buffer alone is left.
+            self.empty(cells);
+            return;
+        };
+        for cell in &mut cells[..stored] {
+            self.replace(cell, fill.clone());
+        }
+    }
+
     /// Keep `cell` for its box when it owns only one and there is room, else drop it.
     #[inline]
     fn keep(&mut self, cell: Cell) {
@@ -132,6 +145,7 @@ pub(crate) fn character_columns(character: char) -> usize {
     match character {
         ' '..='~' => 1,
         '\u{2500}'..='\u{259f}' => 1,
+        '\u{300}'..='\u{36f}' => 0,
         '\u{3041}'..='\u{3096}'
         | '\u{30a1}'..='\u{30fa}'
         | '\u{4e00}'..='\u{9fff}'
