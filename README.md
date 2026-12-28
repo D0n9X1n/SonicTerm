@@ -27,7 +27,7 @@
 - **Native, not a web page.** One small app per platform, every cell, glyph and overlay drawn on the GPU (Metal, D3D12, Vulkan), with a full software path on Windows when there is no GPU.
 - **Fast.** Best in 11 of 12 measurements against Windows Terminal, WezTerm and Rio on Windows, and in 10 of 12 against Ghostty, Alacritty and WezTerm on a Mac. On both it starts first, prints fastest, uses the least CPU for output and has the lowest peak memory. [See the numbers](wiki/Performance-History.md).
 - **Built for agents.** Kitty, Sixel and iTerm2 images inline, Mermaid diagrams as pictures, agents in split panes, and an [MCP server](wiki/MCP-Server.md) that lets an agent drive the terminal.
-- **Modern comforts.** A command palette for every action, tabs you drag between windows, broadcast input, READONLY mode, and clickable file paths.
+- **Modern comforts.** A command palette for every action, tabs you drag between windows, a status line, broadcast input, READONLY mode, and clickable file paths.
 - **Bounded memory.** Grids, images, captures and PTY queues each keep their own limits; **Memory Usage** opens a copyable report of what each subsystem holds.
 - **Config is just files.** Plain TOML in `~/.sonicterm`, thirteen light and dark themes previewed live, no preferences pane.
 
@@ -75,6 +75,10 @@ Same bytes, grid, font and rounds for every terminal on a machine. The Windows m
   <tr>
     <td width="50%"><a href="assets/screenshots/read-only-search.png"><img src="assets/screenshots/read-only-search.png" alt="SonicTerm in READONLY mode, searching a source file with highlighted matches" width="100%"/></a><br/><sub><b>READONLY search</b> — dig through scrollback without typing into the shell.</sub></td>
     <td width="50%"><a href="assets/screenshots/file-detection.png"><img src="assets/screenshots/file-detection.png" alt="SonicTerm detecting an underlined file path and previewing its resolved absolute path" width="100%"/></a><br/><sub><b>Clickable paths</b> — hold <kbd>Cmd</kbd> to preview, click to reveal, never to run.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="assets/screenshots/status-line.png"><img src="assets/screenshots/status-line.png" alt="SonicTerm status line above tmux panes" width="100%"/></a><br/><sub><b>Status line</b> — what only the terminal knows: modes, frame time, memory, scroll position. Turn it on with <b>Toggle Status Line</b>.</sub></td>
+    <td width="50%"><a href="assets/screenshots/broadcast-input.gif"><img src="assets/screenshots/broadcast-input.gif" alt="SonicTerm broadcast input demo" width="100%"/></a><br/><sub><b>Broadcast input</b> — type once in every pane of a tab, with <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> (<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> on Windows and Linux).</sub></td>
   </tr>
 </table>
 
