@@ -316,58 +316,6 @@ impl Grid {
         self.bump();
     }
 
-    /// Clear every soft-wrap boundary, in history and on screen, and resize and stamp every
-    /// history row to `history_cols`, in one pass over history. A visible row is stamped only when
-    /// its wrap was cleared, and the revision advances only then.
-    pub(super) fn clear_soft_wraps_and_resize_history(&mut self, history_cols: usize) {
-        let wrap_seq = self.content_seq.saturating_add(1).min(MAX_LINE_CONTENT_SEQ);
-        let history_cleared =
-            Self::fused_history_pass(&mut self.scrollback, history_cols, wrap_seq);
-        let stamped_history = !self.scrollback.is_empty();
-        if stamped_history {
-            // The pass stamped with the sequence it previewed; claim it now.
-            self.content_seq = wrap_seq;
-        }
-        let visible_has_wrap = self.rows_iter().any(Line::soft_wrapped_from_previous);
-        if !visible_has_wrap && !history_cleared {
-            // When: neither `visible_has_wrap` nor `history_cleared`, wrap identities are unchanged.
-            return;
-        }
-        // Visible rows share the sequence history already claimed, or draw their own.
-        let seq = if stamped_history {
-            wrap_seq
-        } else {
-            // When: `stamped_history` is false, history drew no sequence for visible rows to share.
-            self.next_content_seq()
-        };
-        for index in 0..self.visible.len() {
-            if self.visible[index].set_soft_wrapped_from_previous(false) {
-                self.visible[index].edit().set_content_seq(seq);
-                self.row_content_seq[index] = seq;
-                self.mark_row(index as u16);
-            }
-        }
-        self.bump();
-    }
-
-    /// The history half of [`Self::clear_soft_wraps_and_resize_history`]: clear each row's wrap,
-    /// resize it to `cols` and stamp it with `seq`.
-    /// Returns whether any wrap was cleared.
-    pub(super) fn fused_history_pass(scrollback: &mut History, cols: usize, seq: u64) -> bool {
-        // `update_each` recounts each row after the change, so the history's totals stay exact.
-        let cleared = scrollback.update_each(|row| {
-            let unwrapped = row.set_soft_wrapped_from_previous(false);
-            let line = row.edit();
-            line.resize(cols, Cell::default());
-            line.set_content_seq(seq);
-            unwrapped
-        });
-        scrollback.reconsider_cold();
-        #[cfg(test)]
-        HISTORY_PASSES.with(|passes| passes.set(passes.get() + 1));
-        cleared
-    }
-
     #[inline]
     pub(super) fn content_changed_range(&mut self, low: u16, high_inclusive: u16) {
         if self.row_content_seq.is_empty() {
@@ -411,12 +359,6 @@ impl Grid {
     pub(super) fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Fused history passes on this thread, so a test can count walks over history per resize.
-    pub(crate) static HISTORY_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

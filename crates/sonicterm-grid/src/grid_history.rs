@@ -34,7 +34,7 @@ impl Grid {
     }
 
     /// Count `removed` rows as gone and move what names an absolute row up with the rows that stay.
-    fn note_evicted(&mut self, removed: u64) {
+    pub(super) fn note_evicted(&mut self, removed: u64) {
         self.scrollback_evicted = self.scrollback_evicted.saturating_add(removed);
         self.rebase_prompts_after_drain(removed);
         self.rebase_semantic(removed);

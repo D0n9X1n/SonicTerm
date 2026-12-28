@@ -889,6 +889,9 @@ mod grid_screens;
 
 #[path = "grid_graphemes.rs"]
 mod grid_graphemes;
+#[path = "grid_rewrap.rs"]
+mod grid_rewrap;
+pub use grid_rewrap::{CellAnchor, ResizeHost};
 
 #[path = "grid_write.rs"]
 mod grid_write;
@@ -924,10 +927,6 @@ pub use grid_semantic::{
 #[cfg(test)]
 #[path = "grid_test_support.rs"]
 mod grid_test_support;
-
-#[cfg(test)]
-#[path = "grid_resize_reference.rs"]
-mod grid_resize_reference;
 
 #[cfg(test)]
 #[path = "grid_differential_tests.rs"]

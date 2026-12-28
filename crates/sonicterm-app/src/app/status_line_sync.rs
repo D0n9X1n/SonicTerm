@@ -379,7 +379,7 @@ impl App {
                     renderer.padding_top_px(),
                     renderer.padding_bottom_px(),
                 ];
-                resize_panes_to_rects(&window.panes, &rects, cell_width, cell_height, inset);
+                resize_panes_to_rects(window, &rects, cell_width, cell_height, inset);
                 window.adopt_display_changes();
                 window.mark_redraw(RedrawCause::Topology);
                 if window.frame_deadlines_allowed() {

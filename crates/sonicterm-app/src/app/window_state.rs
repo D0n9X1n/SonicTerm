@@ -460,13 +460,8 @@ impl WindowState {
                         })
                     });
                 if let Some((outer, cell_width_px, cell_height_px, inset)) = metrics {
-                    resize_panes_to_rects(
-                        &self.panes,
-                        &tab.tree.layout(outer),
-                        cell_width_px,
-                        cell_height_px,
-                        inset,
-                    );
+                    let rects = tab.tree.layout(outer);
+                    resize_panes_to_rects(self, &rects, cell_width_px, cell_height_px, inset);
                 }
             }
         }

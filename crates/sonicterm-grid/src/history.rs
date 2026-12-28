@@ -79,6 +79,11 @@ pub(crate) struct History {
 }
 
 impl History {
+    /// An empty history with room for `row_count` rows, so filling it does not reserve twice.
+    pub(crate) fn with_capacity(row_count: usize) -> Self {
+        Self { rows: VecDeque::with_capacity(row_count), ..Self::default() }
+    }
+
     /// The summed cost of every row, read in O(1).
     pub(crate) fn totals(&self) -> RowCost {
         self.totals
@@ -190,13 +195,6 @@ impl History {
         }
     }
 
-    /// Give every cold row another turn. A new width changes what packing each row saves, and which
-    /// rows had their turn before depends on how far packing lagged behind the output.
-    pub(crate) fn reconsider_cold(&mut self) {
-        self.next_cold = 0;
-        self.skipped = 0..0;
-    }
-
     /// Pack the row at `index`, or widen `skipped` to it while a view reads it.
     fn pack_or_skip(&mut self, index: usize) {
         if !self.pack_row(index) {
@@ -231,6 +229,22 @@ impl History {
         self.next_cold = self.next_cold.saturating_sub(1);
         self.skipped = self.skipped.start.saturating_sub(1)..self.skipped.end.saturating_sub(1);
         Some(row)
+    }
+
+    /// Remove and return the newest row, for a screen that takes it back.
+    pub(crate) fn pop_back(&mut self) -> Option<RowSlot> {
+        let row = self.rows.pop_back()?;
+        self.totals = self.totals.sub(RowCost::of(&row));
+        let len = self.rows.len();
+        self.next_cold = self.next_cold.min(len);
+        self.skipped = self.skipped.start.min(len)..self.skipped.end.min(len);
+        Some(row)
+    }
+
+    /// Every row, oldest first, for a rewrap that builds a new history from them. Each row is let go as
+    /// it is read, so the two together hold little more than one.
+    pub(crate) fn into_slots(self) -> std::collections::vec_deque::IntoIter<RowSlot> {
+        self.rows.into_iter()
     }
 
     /// Remove the oldest `count` rows, subtracting their cost first; the caller may reuse or drop

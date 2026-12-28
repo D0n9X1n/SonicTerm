@@ -718,15 +718,18 @@ fn a_resize_records_its_parser_hold_only_with_counters() {
         });
         pane
     };
-    let panes: HashMap<u64, PaneState> = [(1, pane_with(true)), (2, pane_with(false))].into();
+    let (mut app, ..) = app_with_main_and_child();
+    let window = app.main_mut().unwrap();
+    window.panes.insert_for_test(1, pane_with(true));
+    window.panes.insert_for_test(2, pane_with(false));
     let rect = sonicterm_ui::pane::Rect::new(0.0, 0.0, 200.0, 100.0);
     for width_px in [200.0, 160.0] {
         let rects = [(1, sonicterm_ui::pane::Rect { w: width_px, ..rect }), (2, rect)];
-        resize_panes_to_rects(&panes, &rects, 10.0, 20.0, [0.0; 4]);
+        resize_panes_to_rects(window, &rects, 10.0, 20.0, [0.0; 4]);
     }
     // Two resizes of the counted pane; the uncounted pane shares the stats and adds nothing.
     assert_eq!(stats.resize_hold.snapshot().count(), 2);
-    assert_eq!(panes[&1].parser.lock().grid().cols, 16);
+    assert_eq!(window.panes[&1].parser.lock().grid().cols, 16);
 }
 
 use crate::app::{overlays::FieldImeAnchor, redraw::FrameSettlement, visible_frame::DisplayFrame};

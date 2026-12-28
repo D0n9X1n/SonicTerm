@@ -67,6 +67,8 @@ mod line_tail;
 use line_tail::{uniform_before, StampedStorage};
 pub(crate) use line_tail::{Facts, MAX_LINE_CONTENT_SEQ};
 
+#[path = "line_extent.rs"]
+mod line_extent;
 #[path = "line_fill.rs"]
 mod line_fill;
 #[cfg(test)]

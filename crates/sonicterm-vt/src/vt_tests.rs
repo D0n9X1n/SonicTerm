@@ -63,7 +63,8 @@ fn parser_resize_does_not_resurrect_margins_or_reset_other_state() {
         parser.advance(format!("\x1b[{rows};1HX\r\n").as_bytes());
         assert_eq!(parser.grid().row(rows - 2)[0].fg, Color::Indexed(1));
     }
-    assert_eq!(parser.grid().scrollback_len(), 3);
+    // Three line feeds scrolled, and the higher screen took one row back.
+    assert_eq!(parser.grid().scrollback_len(), 2);
     parser.advance(b"\x1b[2;");
     parser.resize(11, 6);
     parser.advance(b"4r");

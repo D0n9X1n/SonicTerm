@@ -274,6 +274,7 @@ mod pane_overlay;
 mod pane_priority;
 mod pane_publication;
 mod pane_refresh;
+mod resize_anchors;
 use pane_refresh::propagate_theme_to_pane_parsers;
 pub use pane_refresh::{
     invalidate_selection_for_content, mark_all_panes_dirty, resize_all_panes,

@@ -249,22 +249,17 @@ impl App {
             // When: `windows` no longer holds `window_id`, there is nothing to size.
             return;
         };
-        if let Some(geometry) = self.window_geometry(window_id) {
-            let rects = Self::compute_tab_pane_rects(
-                window,
-                tab_index,
-                geometry.viewport,
-                geometry.renderer,
-            );
-            resize_panes_to_rects(
-                &window.panes,
-                &rects,
-                geometry.cell_w,
-                geometry.cell_h,
-                geometry.inset,
-            );
-        }
         let visible = window.tabs.active_index() == tab_index;
+        let sizes = self.window_geometry(window_id).map(|geometry| {
+            let (viewport, renderer) = (geometry.viewport, geometry.renderer);
+            let rects = Self::compute_tab_pane_rects(window, tab_index, viewport, renderer);
+            (rects, geometry.cell_w, geometry.cell_h, geometry.inset)
+        });
+        if let (Some((rects, cell_w, cell_h, inset)), Some(window)) =
+            (sizes, self.registry.windows.get_mut(&window_id))
+        {
+            resize_panes_to_rects(window, &rects, cell_w, cell_h, inset);
+        }
         if is_main {
             // Own the new pane now, as a keyboard split does, so its memory has an owner.
             self.reconcile_pane_owners();

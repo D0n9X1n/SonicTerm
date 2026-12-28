@@ -178,7 +178,7 @@ fn check_projected_hover_split(child: bool) {
     window.cursor_pos = (235.0, 30.0);
     window.tab_states[0].active_pane = left;
     let tree = &window.tab_states[0].tree;
-    crate::app::resize_panes_to_rects(&window.panes, &tree.layout(prior), 10.0, 20.0, [0.0; 4]);
+    crate::app::resize_panes_to_rects(window, &tree.layout(prior), 10.0, 20.0, [0.0; 4]);
     window.panes[&right].parser.lock().advance(
         b"\x1b[2;4H\x1b]8;;https://prior.example/\x07A\x1b]8;;\x07\
               \x1b[2;9H\x1b]8;;https://incoming.example/\x07B\x1b]8;;\x07",
@@ -194,7 +194,7 @@ fn check_projected_hover_split(child: bool) {
     assert!(hit.cells.contains(1, 3));
 
     let rects = window.tab_states[0].tree.layout(incoming);
-    crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+    crate::app::resize_panes_to_rects(window, &rects, 10.0, 20.0, [0.0; 4]);
     assert!(window.adopt_display_changes());
     let frame = DisplayFrame::capture(window, incoming).unwrap().unwrap();
     assert!(!previous.is_current(window));
@@ -265,7 +265,7 @@ fn projected_hover_geometry_includes_the_new_surface_strip() {
         let window = app.registry.windows.get_mut(&owner).unwrap();
         window.cursor_pos = (335.0, 30.0);
         let rects = window.tab_states[0].tree.layout(incoming);
-        crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+        crate::app::resize_panes_to_rects(window, &rects, 10.0, 20.0, [0.0; 4]);
         window.panes[&right]
             .parser
             .lock()
@@ -332,7 +332,7 @@ fn projected_hover_geometry_tracks_divider_motion_and_frozen_dimensions() {
     let outer = Rect::new(0.0, 0.0, 400.0, 120.0);
     let capture = |window: &mut WindowState| {
         let rects = window.tab_states[0].tree.layout(outer);
-        crate::app::resize_panes_to_rects(&window.panes, &rects, 10.0, 20.0, [0.0; 4]);
+        crate::app::resize_panes_to_rects(window, &rects, 10.0, 20.0, [0.0; 4]);
         window.reconcile_display_views();
         DisplayFrame::capture(window, outer).unwrap().unwrap()
     };
@@ -367,7 +367,7 @@ fn projected_hover_geometry_matches_lent_pixels_padding_and_snapped_edges() {
     let padding = [2.25, 4.75, 3.0, 5.0];
     let cell = (7.3, 20.0);
     let rects = window.tab_states[0].tree.layout(outer);
-    crate::app::resize_panes_to_rects(&window.panes, &rects, cell.0, cell.1, padding);
+    crate::app::resize_panes_to_rects(window, &rects, cell.0, cell.1, padding);
     window.reconcile_display_views();
     let frame = DisplayFrame::capture(window, outer).unwrap().unwrap();
     let projected = frame.project(window).unwrap();

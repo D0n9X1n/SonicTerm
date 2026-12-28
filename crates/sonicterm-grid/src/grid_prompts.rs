@@ -212,53 +212,65 @@ impl Grid {
         }
     }
 
-    /// Check the old geometry before resizing. A surviving blank suffix is evidence only when
-    /// no input mark or nonblank draft cell was clipped; a severed wide lead is clipped too.
-    pub(super) fn invalidate_input_on_clip(&mut self, cols: u16, rows: u16) {
-        if cols >= self.cols && rows >= self.rows {
-            // When: cols and rows only grow, padding does not remove evidence or restore a lost proof.
-            return;
-        }
-        let Some(prompt) =
-            self.prompts.back().filter(|prompt| !prompt.output_seen && !prompt.input_proof_lost)
-        else {
-            // When: there is no pre-C prompt with intact evidence, the clip cannot revoke readiness.
+    /// The newest prompt while a command can still be typed at it and its marks locate the input.
+    fn intact_input(&mut self) -> Option<&mut PromptRegion> {
+        self.prompts.back_mut().filter(|prompt| !prompt.output_seen && !prompt.input_proof_lost)
+    }
+
+    /// Whether any row from `first` on has a character at or right of column `from(row)`.
+    fn has_text(&self, first: u64, from: impl Fn(u64) -> usize) -> bool {
+        let end = self.scrollback.len() as u64 + self.visible.len() as u64;
+        (first..end).any(|abs| {
+            self.row_at_abs(abs).is_none_or(|row| {
+                row.get_range(from(abs), row.len()).any(|cell| cell.ch != ' ' && cell.ch != '\0')
+            })
+        })
+    }
+
+    /// Give up the proof of a blank input line before every row is cut at `cols`, if the mark or a
+    /// character of a draft is cut with it. Blank columns alone prove nothing afterwards.
+    pub(super) fn lose_input_right_of(&mut self, cols: u16) {
+        let input = self.intact_input().and_then(|prompt| prompt.input_start);
+        let Some((input_row, input_col)) = input.filter(|_| cols < self.cols) else {
+            // When: there is no `input` to cut or `cols` cuts nothing, the proof stands.
             return;
         };
-        let history = self.scrollback.len() as u64;
-        let bottom = history + u64::from(rows);
-        let lost = prompt.start_row.is_some_and(|row| row >= bottom)
-            || prompt.input_start.is_some_and(|(input_row, input_col)| {
-                if input_row >= bottom || input_col >= cols {
-                    // When: input_row or input_col is clipped, padding must never resurrect B.
-                    return true;
-                }
-                // A width shrink may also truncate input in retained history. Height alone can only
-                // discard the visible rows past the new bottom; never rescan surviving history for it.
-                let first = if cols < self.cols { input_row } else { bottom };
-                (first..history + u64::from(self.rows)).any(|abs| {
-                    let Some(row) = self.row_at_abs(abs) else {
-                        // When: row_at_abs cannot locate a possible draft row, its contents are unproven.
-                        return true;
-                    };
-                    let from = draft_start(abs, input_row, input_col);
-                    let edge = usize::from(cols) - 1;
-                    let clipped = if abs >= bottom {
-                        0
-                    } else if row.get(edge).is_some_and(|cell| cell.flags.contains(CellFlags::WIDE))
-                    {
-                        // When: the edge retains a WIDE lead, resize blanks it with its clipped continuation.
-                        edge
-                    } else {
-                        // When: the edge holds no severed wide cell, only columns past it disappear.
-                        edge + 1
-                    };
-                    row.get_range(from.max(clipped), row.len())
-                        .any(|cell| cell.ch != ' ' && cell.ch != '\0')
-                })
-            });
-        if lost {
-            self.prompts.back_mut().expect("tested newest prompt").input_proof_lost = true;
+        let edge = usize::from(cols) - 1;
+        let clipped = |abs| {
+            // A wide character that starts in the last column is cut too.
+            let split = self
+                .row_at_abs(abs)
+                .and_then(|row| row.get(edge))
+                .is_some_and(|cell| cell.flags.contains(CellFlags::WIDE));
+            draft_start(abs, input_row, input_col).max(edge + usize::from(!split))
+        };
+        let lost = input_col >= cols || self.has_text(input_row, clipped);
+        if let Some(prompt) = self.intact_input() {
+            prompt.input_proof_lost = lost;
+        }
+    }
+
+    /// Forget every mark on rows from absolute row `bottom` on, which are about to be cut off, and give
+    /// up the proof of a blank input line if it needs one of those rows.
+    pub(super) fn cut_marks_below(&mut self, bottom: u64) {
+        let draft = self.has_text(bottom, |_| 0);
+        if let Some(prompt) = self.intact_input() {
+            let below = |row: u64| row >= bottom;
+            prompt.input_proof_lost = prompt.start_row.is_some_and(below)
+                || prompt.input_start.is_some_and(|(row, _)| draft || below(row));
+        }
+        let kept = |row: &u64| *row < bottom;
+        for prompt in &mut self.prompts {
+            prompt.start_row = prompt.start_row.filter(kept);
+            prompt.input_start = prompt.input_start.filter(|(row, _)| kept(row));
+            prompt.output_start_row = prompt.output_start_row.filter(kept);
+            prompt.end_row = prompt.end_row.filter(kept);
+        }
+        let semantic = &mut self.semantic;
+        semantic.last_secondary_row = semantic.last_secondary_row.filter(kept);
+        if semantic.anchor.is_some_and(|row| !kept(&row)) {
+            semantic.anchor = None;
+            semantic.generation = semantic.generation.saturating_add(1);
         }
     }
 

@@ -164,6 +164,17 @@ the view returns to the pinned row, shifted by any history dropped in the meanti
 The pinned row travels with its pane into other tabs and windows. Scrolling to the
 bottom, or submitting input with Enter, follows live output again.
 
+### Resize a pane
+
+A new width wraps long lines again, in scrollback too, so a narrower pane shows the whole line on
+more rows and a wider one joins them. A lower pane keeps the newest output and moves older rows
+into scrollback; a higher one brings them back. The selection, a view scrolled into history, the
+current search match and images stay on their text. Full-screen programs draw themselves again.
+The line you are typing is left to the shell when it marks its prompt; without the marks, some
+prompts leave a part of the old one behind, as in other terminals.
+
+On Windows a higher pane shows blank rows instead of bringing scrollback back.
+
 ### Search retained output
 
 Search scans the active pane's retained scrollback and current screen, not just

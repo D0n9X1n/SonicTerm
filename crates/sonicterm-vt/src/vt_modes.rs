@@ -327,12 +327,21 @@ impl Performer {
         }
     }
 
-    /// Keep the primary screen's saved cursor on its row after `rows` rows scrolled away above it; one
-    /// whose row left the screen goes to the top.
-    pub(super) fn move_saved_cursor_up(&mut self, rows: u64) {
-        if let Some(saved) = &mut self.saved_cursors[0] {
-            let row = u64::from(saved.position.row).saturating_sub(rows);
-            saved.position.row = u16::try_from(row).unwrap_or(u16::MAX);
+    /// The cell the primary screen's saved cursor is on, for a resize to move.
+    pub(super) fn saved_cursor_anchor(&self) -> Option<CellAnchor> {
+        let Pos { row, col } = self.saved_cursors[0]?.position;
+        let row = self.grid.primary_screen().scrollback_len() as u64 + u64::from(row);
+        Some(CellAnchor { row: Some(row), col, past_end: col >= self.grid.cols })
+    }
+
+    /// Put the primary screen's saved cursor where a resize moved it. `first_line` is the lifetime
+    /// number of the row that anchors count from. A row that left the screen becomes the top one, and
+    /// one that was cut off is clamped when the cursor is restored.
+    pub(super) fn move_saved_cursor(&mut self, moved: CellAnchor, first_line: u64) {
+        let top = self.grid.primary_screen().lines_scrolled();
+        if let (Some(saved), Some(row)) = (&mut self.saved_cursors[0], moved.row) {
+            let row = (first_line + row).saturating_sub(top);
+            saved.position = Pos { row: u16::try_from(row).unwrap_or(u16::MAX), col: moved.col };
         }
     }
 

@@ -428,7 +428,7 @@ impl App {
             // When: metrics are absent, there are no cell dimensions to refit against.
             return;
         };
-        super::resize_panes_to_rects(&window.panes, &rects, cell_width, cell_height, inset);
+        super::resize_panes_to_rects(window, &rects, cell_width, cell_height, inset);
         window.adopt_display_changes();
         window.mark_redraw(RedrawCause::Topology);
         if window.frame_deadlines_allowed() {

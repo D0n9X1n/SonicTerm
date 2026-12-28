@@ -1,0 +1,59 @@
+//! Where a row's text ends, read from its storage and not from every blank column behind it, and
+//! whether the last column of the row above is part of the line it continues.
+
+use super::{Cell, CellFlags, Line, LineStorage};
+
+/// Whether `cell` can be dropped from the end of a line: no character, no link, and no line drawn under or
+/// through it. A background color alone does not keep it, or every painted row would wrap.
+fn droppable(cell: &Cell) -> bool {
+    let drawn =
+        CellFlags::UNDERLINE | CellFlags::STRIKETHROUGH | CellFlags::WIDE | CellFlags::WIDE_CONT;
+    matches!(cell.ch, ' ' | '\0') && !cell.has_fat() && !cell.flags.intersects(drawn)
+}
+
+impl Line {
+    /// Whether the row above ends in a blank column only because the wide character this row starts
+    /// with did not fit there. That column is no part of the line.
+    #[must_use]
+    pub fn wrap_padded(&self) -> bool {
+        self.row.wrap_padded()
+    }
+
+    /// Mark a soft-wrapped row as [`Self::wrap_padded`]; ending the wrap ends this too.
+    pub(crate) fn set_wrap_padded(&mut self) {
+        self.row.set_wrap_padded();
+    }
+
+    /// Columns from the row's start through its last cell that is not blank.
+    pub(crate) fn text_columns(&self) -> usize {
+        // Every form but Flat and Cluster stores its last cell once for all columns up to the width.
+        let (stored, len) = match self.row.storage() {
+            LineStorage::Flat(cells) => ((self.row.tail_start() + 1).min(cells.len()), cells.len()),
+            LineStorage::Packed { row, len } => (row.codes.len().min(*len), *len),
+            LineStorage::Colored(row) => (row.stored(), row.width()),
+            LineStorage::Trimmed { cells, len } => (cells.len(), *len),
+            LineStorage::Cluster(runs) => {
+                // When: storage is Cluster, whole runs are dropped from the end.
+                let mut len = self.len();
+                for run in runs.iter().rev() {
+                    if !droppable(&run.cell) {
+                        // When: droppable is false, the text ends with this run.
+                        break;
+                    }
+                    len -= run.count;
+                }
+                return len;
+            }
+        };
+        match self.get_range(0, stored).rposition(|cell| !droppable(cell)) {
+            // The last stored cell repeats to the width.
+            Some(last) if last + 1 == stored => len,
+            Some(last) => last + 1,
+            None => 0,
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "line_extent_tests.rs"]
+mod line_extent_tests;

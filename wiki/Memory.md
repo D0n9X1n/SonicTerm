@@ -100,7 +100,7 @@ combining marks, or non-default underline metadata.
 `Grid::freeze_view` captures just the rows in one viewport, including any
 visible history. It shares the rows with the grid, not the whole scrollback.
 Writing a shared row detaches it from the view. A height-only resize keeps
-unchanged rows shared. Optional compaction skips pinned rows and accounts for
+unchanged rows shared. A new width stamps every row, so rows a view holds are copied. Optional compaction skips pinned rows and accounts for
 their full capacity. A view can still read a row after the grid evicts it.
 
 Before a display publication pins a primary-screen row, the grid can store
@@ -113,7 +113,7 @@ row's uniform blank end is remembered, the check reads the text and not the
 blank columns of a wide window.
 Raw viewport captures and search loans do not request it.
 
-Each viewport slot packs the displayed row's 46-bit content stamp and a dirty
+Each viewport slot packs the displayed row's 45-bit content stamp and a dirty
 bit into one 64-bit integer. The dirty bit and a separate 64-bit dirty stamp refer to the
 live row at the same index, even when it is offscreen. The shared line keeps
 its own soft-wrap flag.
@@ -221,9 +221,9 @@ cadence only for that explicit erasure; ordinary FIFO row reuse retains the
 rare-attribute bytes, updated wherever a row enters, leaves or changes, so a
 budget check or a reported figure reads them instead of summing every history
 row; only the visible rows are walked. History-prefix removal updates exact eviction identity and
-prompt coordinates, including prompts stored with the saved primary. Shrinking
-columns repairs only a clipped wide lead at each new row edge, preserving
-compact runs and existing capacity hysteresis rather than flattening history.
+prompt coordinates, including prompts stored with the saved primary. A new
+width rebuilds only the rows whose line does not fit, one row at a time, and packs them again at
+once; the others keep their compact form and the existing capacity hysteresis, so history is never expanded.
 
 ### Ownership model
 

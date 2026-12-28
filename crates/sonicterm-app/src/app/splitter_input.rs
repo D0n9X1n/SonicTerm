@@ -98,7 +98,7 @@ impl App {
                     .map(|state| state.tree.layout(outer))
                     .unwrap_or_default();
                 if let Some(window) = self.main_mut() {
-                    crate::app::resize_panes_to_rects(&window.panes, &rects, cell_w, cell_h, inset);
+                    crate::app::resize_panes_to_rects(window, &rects, cell_w, cell_h, inset);
                     window.adopt_display_changes();
                 }
             }

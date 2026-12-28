@@ -1,6 +1,7 @@
 //! Pins `Parser::resize`: when the window loses rows, rows above the cursor scroll into history so
 //! the newest output and the cursor's row stay visible, with or without a shell's prompt marks;
-//! nothing is blanked; and the alternate screen is cut at the bottom.
+//! nothing is blanked; and the alternate screen is cut at the bottom. A new width wraps the output
+//! again and leaves the prompt a shell edits to that shell.
 
 use super::*;
 
@@ -157,4 +158,40 @@ fn a_saved_cursor_moves_with_its_row() {
     parser.resize(20, 1);
     parser.advance(b"\x1b8");
     assert_eq!(cursor(&parser), (0, 1));
+}
+
+#[test]
+fn a_saved_cursor_moves_with_its_text_when_lines_wrap_again() {
+    // `?1049` saves the cursor on the primary screen, whose lines wrap again while a full-screen
+    // program runs. The restore must find the same place in the text.
+    let sizes = [(5, 6), (30, 6), (4, 3), (12, 6)];
+    for count in 1..=sizes.len() {
+        let mut parser = Parser::new(Grid::new(12, 6));
+        parser.advance(b"0123456789AB\r\nlong output\r\n$ vi\x1b[?1049hfull screen");
+        for (cols, rows) in &sizes[..count] {
+            parser.resize(*cols, *rows);
+        }
+        let (cols, rows) = sizes[count - 1];
+        let mut shown = Parser::new(Grid::new(cols, rows));
+        shown.advance(b"0123456789AB\r\nlong output\r\n$ vi!");
+        parser.advance(b"\x1b[?1049l!");
+        assert_eq!(all_rows(&parser), all_rows(&shown), "{cols}x{rows}");
+    }
+}
+
+#[test]
+fn output_wraps_again_and_a_marked_prompt_does_not() {
+    // A shell that marks its input draws it again after the size change, from the row it was on.
+    let mut parser = Parser::new(Grid::new(10, 5));
+    let prompt = format!("{}$ {}", mark("A"), mark("B"));
+    parser.advance(format!("0123456789ABC\r\n{prompt}echo 12345").as_bytes());
+    assert_eq!(all_rows(&parser), ["0123456789", "ABC", "$ echo 123", "45", ""]);
+    parser.resize(6, 5);
+    assert_eq!(all_rows(&parser), ["012345", "6789AB", "C", "$ echo", "45"]);
+    assert_eq!(cursor(&parser), (4, 2));
+    // Without the marks the whole line wraps.
+    let mut plain = Parser::new(Grid::new(10, 5));
+    plain.advance(b"0123456789ABC\r\n$ echo 12345");
+    plain.resize(6, 5);
+    assert_eq!(all_rows(&plain), ["012345", "6789AB", "C", "$ echo", " 12345", ""]);
 }

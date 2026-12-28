@@ -36,7 +36,7 @@ SonicTerm 不支持的序列会被读到结束符后丢弃，其内容不会打�
 | `52 ; kinds ; base64` / `?` | 写入或读取剪贴板 | W G K（W：仅写入） | `c`、`s`、数字 `0`–`9` 与空的 kinds 字段表示剪贴板；Linux 上 `p` 指 primary 选区。不带数据或数据为空的 `52;c` 清空剪贴板。写入遵循 `osc52`，读取遵循 `osc52_read`（默认 `ask`，会打开确认页）。每个读取回复携带的标签见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN)。 |
 | `1337 ; Copy=:base64` | 写入剪贴板（iTerm2） | G | 与 OSC 52 写入使用同一策略；值为空或 `?` 时不写入。 |
 | `5522 ; …` | kitty 剪贴板协议 | G K | `write`、`wdata`、`walias` 与 `read`，类型列表（`.`）与会话授权。D-6d：省略无法映射或超出名称上限的类型；只有 Windows 替换无效 UTF-8，PNG 使用注册格式而不转换为 DIB。X11 程序提供一小时后过期；Wayland 需要 XWayland。各平台写入、读取与列出的 MIME 类型见[终端 IO 与 VT](Terminal-IO-and-VT-zh-CN)。 |
-| `133 ; A/B/C/D/L/N/P/I` | Shell 提示符标记 | W G K | 点击提示符会移动光标：提示符设置了 `click_events` 时发送 SGR 按下事件，否则按 `[terminal] click_to_move` 发送方向键（`special_key=1` 时发送 kitty 的按键），备用屏幕上不移动。行数缩小时保留光标行，除非提示符设置 `redraw=0`（`redraw=1` 与 `redraw=last` 效果相同）；Windows 上保持普通裁剪。启用长命令通知时，`C;cmdline_url=` 为其提供命令。 |
+| `133 ; A/B/C/D/L/N/P/I` | Shell 提示符标记 | W G K | 点击提示符会移动光标：提示符设置了 `click_events` 时发送 SGR 按下事件，否则按 `[terminal] click_to_move` 发送方向键（`special_key=1` 时发送 kitty 的按键），备用屏幕上不移动。编辑输入行时改变宽度，提示符会被裁剪而不是换行，因为 shell 会重新绘制它：`redraw=1` 时是整个提示符，`redraw=last` 时是它的最后一行。设置 `redraw=0` 时以及在 Windows 上，它与其他文本一样换行。启用长命令通知时，`C;cmdline_url=` 为其提供命令。 |
 | `9 ; 12` | 提示符开始（ConEmu） | G | |
 | `1337 ; File=…` | 内联图片 | W | |
 | `1337 ; SetUserVar=name=base64` | 用户变量 | W K | 在 `list_panes` 中提供给 agent。 |

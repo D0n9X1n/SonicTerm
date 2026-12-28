@@ -423,7 +423,7 @@ fn resize_trimmed_grid(prefix: &str, width: u16, tail: Cell) -> Grid {
 }
 
 /// A distinct pad adds one run, not a copy of each linked tail cell. A pinned original keeps
-/// its stamp and its own charge while the live history row changes width in one history pass.
+/// its stamp and its own charge while the live history row changes width without a copy of its cells.
 #[test]
 fn resize_trimmed_history_charges_runs_and_preserves_the_frozen_original() {
     let mut tail = rich_scroll_fill();
@@ -439,12 +439,9 @@ fn resize_trimmed_history_charges_runs_and_preserves_the_frozen_original() {
         let slots = retention.retained_amount().bytes;
         let displaced = grid.retained_amount_by_region().history.bytes;
         assert_eq!(displaced, SharedLine::BYTES + (prefix.len() + 1) * size_of::<Cell>() + fat);
-        let passes = || crate::grid::grid_dirty::HISTORY_PASSES.with(std::cell::Cell::get);
         for width in [201, 200, 201, 240] {
-            let before = passes();
             let stamp = grid.content_seq();
             grid.resize(width, 1);
-            assert_eq!(passes() - before, 1);
             let row = grid.scrollback_row(0).unwrap();
             let mut expected: Vec<_> = original.iter().cloned().collect();
             expected.resize(usize::from(width), Cell::default());
@@ -478,17 +475,16 @@ fn resize_trimmed_history_charges_runs_and_preserves_the_frozen_original() {
 /// Clipping the continuation must repair the lead, and regrowth must not restore discarded cells.
 #[test]
 fn resize_trimmed_history_repairs_a_clipped_wide_pair() {
-    let mut grid = resize_trimmed_grid("INFO界", 200, rich_scroll_fill());
-    grid.resize(201, 1);
-    let row = grid.scrollback_row(0).unwrap();
+    let grid = resize_trimmed_grid("INFO界", 200, rich_scroll_fill());
+    let mut row = grid.scrollback_row(0).unwrap().clone();
+    row.resize(201, Cell::default());
     assert!(row.is_clustered());
     assert_eq!(row.approx_byte_size(), 8 * size_of::<Cluster>());
     assert!(row[4].flags.contains(CellFlags::WIDE));
     assert!(row[5].flags.contains(CellFlags::WIDE_CONT));
-    grid.resize(5, 1);
-    assert_eq!(grid.scrollback_row(0).unwrap()[4], Cell::default());
-    grid.resize(201, 1);
-    let row = grid.scrollback_row(0).unwrap();
+    row.resize(5, Cell::default());
+    assert_eq!(row[4], Cell::default());
+    row.resize(201, Cell::default());
     assert_eq!(row.len(), 201);
     assert!(row.get_range(0, 4).cloned().eq("INFO".chars().map(plain)));
     assert!(row.iter().skip(4).all(|cell| *cell == Cell::default()));

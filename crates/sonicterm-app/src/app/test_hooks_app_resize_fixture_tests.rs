@@ -187,16 +187,23 @@ fn a_pane_resize_carries_the_cell_size_to_the_pty() {
         recorded.lock().push((cols, rows, cell_px));
         original(cols, rows, cell_px)
     });
-    let panes: HashMap<u64, PaneState> = [(7, pane)].into();
+    let mut app = App::new(
+        sonicterm_cfg::theme::Theme::default(),
+        sonicterm_cfg::config::Config::default(),
+        sonicterm_cfg::keymap::Keymap::default(),
+    );
+    app.__test_seed_tab("main");
+    let window = app.main_mut().expect("the seeded window");
+    window.panes.attach_new(7, pane);
     let rect = |scale: f32| sonicterm_ui::pane::Rect::new(0.0, 0.0, 600.0 * scale, 400.0 * scale);
 
-    resize_all_panes(&panes, 60, 20);
+    resize_all_panes(&window.panes, 60, 20);
     for scale in [1.0, 2.0] {
         let cell = (9.6 * scale, 20.4 * scale);
         let rects = [(7, rect(scale))];
-        crate::app::resize_panes_to_rects(&panes, &rects, cell.0, cell.1, [0.0; 4]);
+        crate::app::resize_panes_to_rects(window, &rects, cell.0, cell.1, [0.0; 4]);
     }
-    resize_all_panes(&panes, 50, 10);
+    resize_all_panes(&window.panes, 50, 10);
     assert_eq!(
         *sizes.lock(),
         [(60, 20, (0, 0)), (62, 19, (10, 20)), (62, 19, (19, 41)), (50, 10, (19, 41))]

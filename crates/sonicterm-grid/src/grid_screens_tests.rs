@@ -2,31 +2,25 @@ use super::*;
 use crate::grid::grid_test_support::*;
 
 #[test]
-fn column_shrink_repairs_wide_tails_in_visible_history_and_saved_primary() {
-    // All grid-owned row buffers share Line's clipped-pair rule and cannot resurrect clipped text.
+fn a_narrower_alternate_screen_cuts_a_wide_character_whole() {
+    // The alternate screen is clipped: half a character never stays, and a wider screen does not bring
+    // it back. The primary screen below it wraps the same text and keeps it.
     let mut grid = Grid::new(4, 2);
-    for row in 0..2 {
-        grid.goto(row, 0);
+    let print = |grid: &mut Grid| {
         for character in ['a', 'b', '中'] {
             grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
         }
-    }
-    grid.scroll_up(1);
+    };
+    print(&mut grid);
+    let primary = grid.row(0).clone();
     grid.enter_alt_screen();
-    for character in ['a', 'b', '中'] {
-        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
-    }
+    print(&mut grid);
     grid.resize(3, 2);
     assert_eq!(grid.row(0)[2], Cell::default());
-    let primary = grid.alt_screen.as_ref().unwrap();
-    assert_eq!(primary.row(0)[2], Cell::default());
-    assert_eq!(primary.scrollback_row(0).unwrap()[2], Cell::default());
     grid.resize(4, 2);
+    assert!(grid.row(0).get_range(2, 4).all(|cell| *cell == Cell::default()));
     grid.leave_alt_screen();
-    for line in grid.rows_iter().chain(grid.scrollback_iter()) {
-        assert_eq!(line[2], Cell::default());
-        assert_eq!(line[3], Cell::default());
-    }
+    assert_eq!(grid.row(0), &primary);
 }
 
 /// Exact alternate-screen save and restore preserves proven rows but changes buffer identity.
@@ -46,21 +40,6 @@ fn alternate_screen_round_trip_preserves_provenance_with_new_epochs() {
     grid.leave_alt_screen();
     assert!(grid.row(1).soft_wrapped_from_previous());
     assert_ne!(grid.screen_epoch(), alternate_epoch);
-}
-
-/// Geometry changes invalidate provenance in visible rows and retained history.
-#[test]
-fn resize_clears_all_wrap_provenance_without_growing_line_headers() {
-    let mut grid = Grid::new(4, 2);
-    grid.set_scrollback_limit(8);
-    grid.set_soft_wrapped_from_previous(1, true);
-    grid.scroll_up(1);
-    grid.set_soft_wrapped_from_previous(1, true);
-
-    grid.resize(5, 2);
-
-    assert!(grid.rows_iter().all(|row| !row.soft_wrapped_from_previous()));
-    assert!(grid.scrollback_iter().all(|row| !row.soft_wrapped_from_previous()));
 }
 
 #[test]

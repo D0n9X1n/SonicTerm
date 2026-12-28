@@ -726,7 +726,7 @@ impl App {
                     renderer.padding_top_px(),
                     renderer.padding_bottom_px(),
                 ];
-                resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+                resize_panes_to_rects(child, &rects, cell_width, cell_height, inset);
                 child.reconcile_display_views();
             }
         }

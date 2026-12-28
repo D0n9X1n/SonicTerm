@@ -338,6 +338,22 @@ impl Selection {
         .with_content_fingerprint(grid)
     }
 
+    /// This selection after a resize of `grid` moved its ends to `start` and `end`, which count the rows
+    /// evicted since [`Self::scrollback_evicted`] as still there. `None` once one of its rows is gone.
+    #[must_use]
+    pub fn moved(mut self, start: (u64, u16), end: (u64, u16), grid: &Grid) -> Option<Selection> {
+        let evicted = grid.scrollback_evicted() - self.scrollback_evicted;
+        self.start = (start.0.checked_sub(evicted)?, start.1);
+        self.end = (end.0.checked_sub(evicted)?, end.1);
+        self.scrollback_evicted = grid.scrollback_evicted();
+        self.content_seq = grid.content_seq();
+        // The cells are the same on other rows, so what was bound to the old rows is bound again.
+        Some(match self.content_fingerprint {
+            Some(_) => self.with_content_fingerprint(grid),
+            None => self,
+        })
+    }
+
     /// Serialize the covered cells from `grid`. Rows are scrollback-ABSOLUTE
     /// and read via [`Grid::row_at_abs`]; a row past the bottom of the
     /// available buffer (`None`) ends the walk.

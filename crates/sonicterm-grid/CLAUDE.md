@@ -13,6 +13,8 @@ tracking, wide-character handling, and hyperlink references.
   gives a program's own styles (24-bit colors, backgrounds) blocks of codes once they keep coming back.
 - `line_text.rs` - the bottom row written as codes from its first character, and its copy into history.
 - `grid_graphemes.rs` - joining a character to the cell before it, and grapheme clusters (mode 2027).
+- `line_extent.rs` - where a row's text ends, and whether the row above it ends in padding.
+- `grid_rewrap.rs` - every resize: wrapping lines at a new width, and the row the screen starts at.
 - `line_fill.rs` - bitwise comparing, writing and releasing of fill copies.
 - `grid_tabs.rs` - tab stops, shared by both screens and kept across a resize.
 - `hyperlink.rs` - hyperlink metadata.
@@ -35,11 +37,18 @@ cargo test -p sonicterm-grid
 - `cursor.col == cols` means a wrap is pending. Read a column for display or an edit through
   `physical_cursor_col`. No EL or ED clears the pending wrap, and EL 0 and ED 0 keep that last
   character.
-- A height-only resize keeps every wrap mark and makes no resize pass over history; only the memory
-  budget's own compaction may visit it.
+- A resize never changes the primary screen's text, and `grid_rewrap_tests.rs` compares the logical
+  lines before and after to hold that. Move a row whose line fits both widths; copy the others one row
+  at a time and pack history rows at once. Whatever names a cell must move too: add it to `anchors_with`
+  if the grid holds it, or pass it as a `CellAnchor`. Anchors count rows without the evictions of the
+  resize itself. A height-only resize copies nothing and visits only the rows that cross the boundary.
+- `ResizeHost::Console` must place rows as the pinned pseudoconsole does, or its cursor and ours
+  differ. Read its `ResizeWindow` and `TextBuffer::Reflow` before changing which row the screen starts at.
+- `Line::wrap_padded` says that the last column of the row above is blank only because a wide character
+  did not fit. Join rows without that column.
 - `Line::soft_wrapped_from_previous` is incoming logical-line provenance. Set it
   only on an actual margin wrap; hard linefeeds, scrolling, inserted or deleted
-  lines, whole-row screen erases, recycled rows, a width change, `row_mut`, and uncertain
+  lines, whole-row screen erases, recycled rows, a clip to a new width, `row_mut`, and uncertain
   row surgery clear affected boundaries conservatively. As in xterm and WezTerm,
   only the wrapping row's last column carries the continuation:
   `revoke_successor_wrap` runs only when an edit changes that column (a write

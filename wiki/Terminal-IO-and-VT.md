@@ -200,8 +200,8 @@ requested columns and rows, and the error, and further failures stay silent
 until a resize succeeds and clears the latch. Warning suppression never
 suppresses a resize attempt: an invalid size and a successful duplicate are the
 only requests that do not reach the native call, and the IO boundary decides
-both, not the warning latch. Rows that `Parser::resize` (below) moved into history
-stay there when the native call then fails; nothing is undone.
+both, not the warning latch. Rows that `Parser::resize_for` (below) moved or wrapped
+stay as they are when the native call then fails; nothing is undone.
 
 If `[terminal].shell` is absent:
 
@@ -1130,26 +1130,64 @@ IND/NEL use default fill. NEL always returns to column zero; LF, VT and FF do on
 ANSI newline mode. Hard advances
 cancel delayed wrap and clear the destination's automatic-wrap provenance.
 
-Hosts resize through `Parser::resize`, which reuses grid bounds and resets
+Hosts resize through `Parser::resize_for`, which reuses grid bounds and resets
 scrolling margins when the effective row or column count changes. This includes
 margins set by bare `CSI r`. Duplicate-size requests preserve a valid partial
 region. Resize does not home the cursor or reset rendition, keyboard protocols,
-existing history, or an incomplete escape sequence; primary-screen scrolling
+or an incomplete escape sequence; primary-screen scrolling
 still adds history, while proper subregions and the alternate screen do not.
-A change of height alone keeps every automatic-wrap mark and does not resize the
-history rows, which are visited only when the memory budget calls for compaction; a change of width clears the marks, because rows are not reflowed.
+A resize never changes the text of the primary screen, shown or saved below a
+full-screen program. It only changes which rows the text is on. The alternate
+screen is clipped or padded, because its program draws it again.
 
-A lower screen keeps the newest output. The cut first takes the blank rows below the last
-row with text. If that is not enough, rows from the top scroll through the ordinary scroll
-path, into history, or are discarded when scrollback is off, until the text fits or the
-cursor's row is the top one. Only then are rows below it cut. The shell's prompt marks play no
-part in this. Prompt regions, the semantic anchor and the primary screen's saved cursor
-(DECSC and `?1049`) move up with their rows, so `run_command` reads the prompt's `B` where
-its row now is. The primary screen saved below a full-screen program is treated the same way.
-The alternate screen is cut at the bottom, because its program draws it again.
+**A new width** wraps lines again. Rows joined by automatic-wrap marks are one line, in
+history as on the screen. The grid joins them, drops only the blank end of the line and
+splits it at the new width.
 
-Every system uses this rule. On Windows the bundled pseudoconsole keeps its own copy of the
-screen, moves that copy's rows by the same rule and sends nothing for them, so no row appears twice.
+- Blank cells at the end of a line are dropped where they do not fit, also when they have a
+  background color. Underlined, struck-through and linked blanks count as text.
+- A wide character never splits. If only one column is left, that column stays blank and the
+  next row is marked, so joining the two rows later adds no space. A grid one column wide
+  keeps the character in its one column.
+- Links, underline styles and colors, combining marks and all other attributes stay on their
+  characters.
+- The cell under the cursor counts as text, so the cursor keeps its distance from the text
+  before it. A full row still owes its wrap.
+- A row whose line fits both widths is moved, not copied. The other rows are read cell by cell
+  into one new row at a time, and history rows are packed again at once, so a long history is
+  never expanded. If the narrow screen needs more rows than history may hold, the oldest go.
+- A line whose start already left history is wrapped as far as it is kept, and its first row
+  keeps its mark.
+
+**The prompt a shell is editing** is the exception. While the semantic mode is input (after
+OSC 133 `B` or `I`), the shell draws its prompt again on SIGWINCH and counts its rows by the
+old width. Those rows are clipped or padded and not wrapped: from the prompt's anchor with
+`redraw=1`, from the first row of the cursor's line with `redraw=last`. With `redraw=0`, and
+for a shell that sends no such marks, the prompt wraps like any other text. A shell that then
+draws a prompt with a filled first line or a right prompt again can leave a part of the old one above it.
+
+**A new height** moves the boundary between history and the screen. A lower screen keeps the
+newest output. The cut first takes the blank rows below the last
+row with text. If that is not enough, rows from the top move into history, or are discarded
+when scrollback is off, until the text fits or the
+cursor's row is the top one. Only then are rows below it cut. A higher screen takes rows back
+from history if the text reached its last row, so making a pane lower and higher again changes
+nothing. A screen with blank rows below its text, such as a cleared one, gets blank rows instead.
+
+**What names a cell** moves with its text: prompt regions, the semantic anchor, the pinned
+run, the primary screen's saved cursor (DECSC and `?1049`), and, in the app, the selection, the
+top row of a view scrolled into history, the focused search match, the copy-mode cursor and
+quick-select labels, and images. The app gives those to the grid as `CellAnchor` values and
+reads them back under the same parser lock (`resize_anchors.rs`). A selection drag still ends.
+A `size_generation` that advanced tells any other holder of a row and column that they may name
+different text.
+
+**On Windows** the pseudoconsole keeps its own copy of the screen, without history. It wraps
+and moves the rows of that copy itself, by the rules above, and sends nothing for them, so no
+row appears twice. The grid follows it (`ResizeHost::Console`), with two differences: it never
+takes rows back from history, which the console does not know, and it wraps a marked prompt too.
+A line that began in history can still take one row more or less than in the console, which
+asks for the cursor position before a program next reads it.
 
 OSC handling has a bounded shell-integration scope, not full WezTerm parity.
 OSC 0/1/2/7/8 use a raw collector capped at 16 KiB for the whole payload, avoiding
@@ -1294,7 +1332,7 @@ URI to 8 KiB and client id to 1 KiB.
     changes nothing, not even the cursor.
   - Options are read from their first occurrence; a malformed value is unset. `k` takes `i`,
     `r`, `c` or `s`; `redraw` takes `0`, `1` or `last`; `click_events` `1` or `2`; `cl`
-    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` is stored and changes no resize; the
+    `line`, `m`, `v` or `w`; `special_key` `0` or `1`. `redraw` decides which rows a new width leaves to the shell; the
     click options drive prompt click-to-move ([Usage](Usage)). `aid` and
     `err` are ignored, and WezTerm's `D;<code>;aid=…` keeps its positional exit code.
   - Command text is taken only from an authenticated `C`. `cmdline=` (bash `printf %q`
@@ -1320,7 +1358,7 @@ URI to 8 KiB and client id to 1 KiB.
     | `I` input to end of line | yes | no | yes | yes |
     | options when absent on `A` | kept | reset | not read | reset |
     | `click_events`, `cl`, `special_key` | read | read | `cl` parsed | read; see below |
-    | `redraw` on a rows shrink | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | no: every value keeps the newest rows and blanks nothing |
+    | `redraw` on a resize | reflows, then blanks the prompt (`1`) or its last line (`last`) | saves and restores the prompt rows; `0` turns it off | no | clips the prompt (`1`) or its last line (`last`) instead of wrapping it, only while input is edited; blanks nothing; `0` wraps it |
     | `C` `cmdline`, `cmdline_url` | parsed | shown | no | authenticated `C` only, shown when opted in |
     | `9;12` | as `A` | no | no | as `A` without options, no region |
   - Prompt click-to-move, set by `[terminal] click_to_move` ([Configuration](Configuration)):
@@ -1860,10 +1898,10 @@ A row the parser writes is a flat `Vec<Cell>`, except that plain text on the bot
 screen with history is written as packed text from its first character. A row in history can be packed text,
 runs of equal cells, or a trimmed prefix; [Memory](Memory) gives the rules. Every form
 iterates and hashes identically.
-A column shrink checks only the new rightmost cell and replaces a clipped
-`WIDE` lead with the resize fill in every form. Complete pairs remain
-intact across visible, history, and saved-primary rows. This is not reflow:
-regrowth cannot resurrect clipped text or invent its continuation.
+Where a row is clipped, on the alternate screen or in a prompt that is being edited, only the
+new rightmost cell is checked, and a clipped `WIDE` lead becomes the resize fill in every form.
+Widening the row again does not bring clipped text back. All other rows wrap again, as described
+under the resize rules above.
 
 Every content mutation advances the grid revision, marks affected rows, and
 stamps changed content. Cursor-only and presentation-only changes do not advance

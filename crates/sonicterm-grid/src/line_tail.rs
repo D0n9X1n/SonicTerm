@@ -25,8 +25,11 @@ const PLAIN_MASK: u64 = TAIL_CODES << PLAIN_SHIFT;
 const UNBOXED: u64 = 1 << 46;
 /// Everything known about the cells, which any change not described to this module forgets.
 const FACTS_MASK: u64 = TAIL_MASK | PLAIN_MASK | UNBOXED;
+/// The row above ends in a blank column that is no part of the line both belong to, because the wide
+/// character this row starts with did not fit there. Set only with the wrap mark.
+const WRAP_PADDED: u64 = 1 << 45;
 /// The largest content stamp a row can hold; a stamp saturates here instead of reaching the flags.
-pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = UNBOXED - 1;
+pub(crate) const MAX_LINE_CONTENT_SEQ: u64 = WRAP_PADDED - 1;
 
 /// What a row knew about its cells before a writer borrowed some of them.
 #[derive(Clone, Copy)]
@@ -297,7 +300,17 @@ impl StampedStorage {
     }
 
     pub(super) fn set_soft_wrapped(&mut self, wrapped: bool) {
-        self.stamp = self.stamp & !SOFT_WRAPPED_FROM_PREVIOUS | u64::from(wrapped) << 63;
+        self.stamp =
+            self.stamp & !(SOFT_WRAPPED_FROM_PREVIOUS | WRAP_PADDED) | u64::from(wrapped) << 63;
+    }
+
+    pub(super) fn wrap_padded(&self) -> bool {
+        self.stamp & WRAP_PADDED != 0
+    }
+
+    pub(super) fn set_wrap_padded(&mut self) {
+        debug_assert!(self.soft_wrapped());
+        self.stamp |= WRAP_PADDED;
     }
 
     /// Forget the stamp, the wrap mark and all but that no cell owns rare attributes.

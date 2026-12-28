@@ -527,10 +527,10 @@ Each exit reports a typed `PresentOutcome`, listed under Presentation outcomes i
 Grid geometry accounts for retained row allocations, not only visible
 `cols × rows`. A material column shrink compacts rows. Adjacent resize changes
 keep reusable capacity to avoid repeated allocation. Reducing the scrollback
-limit releases excess `VecDeque` capacity. Column shrink checks only each new
-right edge for a clipped `WIDE` lead and replaces it with the resize fill;
-complete pairs and compact storage survive. The same `Line` operation covers
-visible, history, and saved-primary rows without reflow or later resurrection.
+limit releases excess `VecDeque` capacity. A new width wraps the primary screen's
+lines again, history included. Rows whose line fits both widths keep their storage; the
+others are rebuilt one row at a time and packed at once. The alternate screen is clipped: each
+row's new right edge is checked for a clipped `WIDE` lead, which becomes the resize fill.
 
 Clipboard serialization keeps isolated or incomplete right-edge box drawing.
 It removes only a coherent multi-row side that ends in a lower-right frame
@@ -995,8 +995,9 @@ and the last successful size stays cached. The first request always reaches the
 native call, because the cache starts empty rather than seeded from the spawn
 dimensions.
 
-The host first resizes the grid through `Parser::resize`, on every system. A lower screen
-keeps its newest rows. Grid
+The host first resizes the grid through `Parser::resize_for`, which wraps lines again and
+keeps the newest rows ([Terminal IO and VT](Terminal-IO-and-VT)), and moves what the window
+holds by row and column with it (`resize_anchors.rs`). Grid
 bounds apply, and an effective row or
 column change clears parser-owned scrolling margins without homing the cursor.
 Duplicate-size relayouts preserve partial margins. The grid is never rolled back

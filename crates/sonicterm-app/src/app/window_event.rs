@@ -296,9 +296,9 @@ impl App {
                         ],
                     )
                 });
-                if let (Some(((cell_w, cell_h), inset)), Some(panes)) = (metrics, self.main_panes())
+                if let (Some(((cell_w, cell_h), inset)), Some(window)) = (metrics, self.main_mut())
                 {
-                    crate::app::resize_panes_to_rects(panes, &rects, cell_w, cell_h, inset);
+                    crate::app::resize_panes_to_rects(window, &rects, cell_w, cell_h, inset);
                 }
                 super::mcp::resize::applied(self, win_id, size);
                 // Cell geometry changed — force the next render to

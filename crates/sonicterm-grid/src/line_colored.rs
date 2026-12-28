@@ -122,6 +122,11 @@ impl ColoredRow {
         self.width_and_codes.shrink_to_fit();
     }
 
+    /// Columns stored; the last one repeats to the width.
+    pub(super) fn stored(&self) -> usize {
+        self.width_and_codes.len() - 1
+    }
+
     /// The logical width.
     #[inline]
     pub(super) fn width(&self) -> usize {

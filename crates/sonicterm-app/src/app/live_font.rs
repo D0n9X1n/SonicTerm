@@ -86,7 +86,7 @@ impl App {
                 continue;
             };
             let rects = App::compute_pane_rects_for(child);
-            resize_panes_to_rects(&child.panes, &rects, cell_width, cell_height, inset);
+            resize_panes_to_rects(child, &rects, cell_width, cell_height, inset);
             child.adopt_display_changes();
         }
     }

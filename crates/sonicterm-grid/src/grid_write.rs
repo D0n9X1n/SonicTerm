@@ -594,6 +594,11 @@ impl Grid {
             if self.autowrap {
                 self.wrap_linefeed_with(wrap_region, wrap_fill.clone());
                 self.cursor.col = 0;
+                let line = self.visible[usize::from(self.cursor.row)].edit();
+                if line.soft_wrapped_from_previous() {
+                    // The column left blank above belongs to no character of the line.
+                    line.set_wrap_padded();
+                }
             } else {
                 // When: `self.autowrap` is false on overflow, overwrite the final column.
                 self.cursor.col = self.cols.saturating_sub(1);

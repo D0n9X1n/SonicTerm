@@ -20,7 +20,9 @@ use std::{
 
 use crossbeam_channel::Sender;
 use sonicterm_grid::{
-    grid::{Cell, CellFlags, Color, Grid, Pos, SemanticMode, UnderlineStyle},
+    grid::{
+        Cell, CellAnchor, CellFlags, Color, Grid, Pos, ResizeHost, SemanticMode, UnderlineStyle,
+    },
     hyperlink::{HyperlinkId, HyperlinkRegistry, MAX_HYPERLINK_CLIENT_ID_BYTES},
 };
 // Governor accounting type, consumed rather than republished.
@@ -526,18 +528,35 @@ impl Parser {
         &mut self.performer.grid
     }
 
-    /// Resize the grid, and reset scrolling margins only when bounded cell dimensions change. A lower
-    /// screen keeps the newest output and the cursor's row; see [`Grid::resize`].
+    /// [`Self::resize_for`] a pseudoterminal, with nothing outside the parser to move.
     pub fn resize(&mut self, cols: u16, rows: u16) {
-        let before = (self.performer.grid.cols, self.performer.grid.rows);
-        let scrolled = self.performer.grid.primary_screen().lines_scrolled();
-        self.performer.grid.resize(cols, rows);
-        let scrolled = self.performer.grid.primary_screen().lines_scrolled() - scrolled;
-        self.performer.move_saved_cursor_up(scrolled);
-        if before != (self.performer.grid.cols, self.performer.grid.rows) {
+        self.resize_for(ResizeHost::Pty, cols, rows, &mut []);
+    }
+
+    /// Resize the grid as [`Grid::resize_for`] does, moving `anchors` and the saved cursor of the
+    /// primary screen with their text, and reset scrolling margins when the bounded size changes.
+    pub fn resize_for(
+        &mut self,
+        host: ResizeHost,
+        cols: u16,
+        rows: u16,
+        anchors: &mut [CellAnchor],
+    ) {
+        let performer = &mut self.performer;
+        let before = (performer.grid.cols, performer.grid.rows);
+        let first_line = performer.grid.primary_screen().row_token(0).line;
+        let mut moved = anchors.to_vec();
+        moved.extend(performer.saved_cursor_anchor());
+        performer.grid.resize_for(host, cols, rows, &mut moved);
+        let (ours, saved) = moved.split_at(anchors.len());
+        anchors.copy_from_slice(ours);
+        if let [saved] = saved {
+            performer.move_saved_cursor(*saved, first_line);
+        }
+        if before != (performer.grid.cols, performer.grid.rows) {
             // Absolute margins must not survive a change to the bounded screen dimensions.
-            self.performer.scroll_top = None;
-            self.performer.scroll_bottom = None;
+            performer.scroll_top = None;
+            performer.scroll_bottom = None;
         }
     }
 

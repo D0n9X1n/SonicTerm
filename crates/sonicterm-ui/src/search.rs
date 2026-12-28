@@ -459,6 +459,23 @@ impl SearchState {
         Some(hit)
     }
 
+    /// The cell the focused match starts at, by the rows `grid` has now, for a resize to move.
+    #[must_use]
+    pub fn focus_cell(&self, grid: &Grid) -> Option<(u64, u16)> {
+        let removed = grid.scrollback_evicted().checked_sub(self.scrollback_evicted)?;
+        let same_screen = !grid.is_alt() && self.screen_epoch == grid.screen_epoch();
+        let hit = self.focus_after_eviction(same_screen, removed)?;
+        Some((u64::from(hit.row), hit.col_start))
+    }
+
+    /// Keep the focus on the match that starts at `cell` through the next refresh. Its row counts from
+    /// when `evicted` rows had left history.
+    pub fn keep_focus_at(&mut self, (row, col): (u64, u16), evicted: u64) {
+        let row = u32::try_from(row + (evicted - self.scrollback_evicted));
+        self.pending_focus =
+            row.ok().map(|row| MatchRange::on_row(row, col, col.saturating_add(1)));
+    }
+
     fn restore_focus(&mut self, anchor: Option<MatchRange>) {
         self.current = if self.matches.is_empty() {
             None

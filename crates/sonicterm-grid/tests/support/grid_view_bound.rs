@@ -1,7 +1,7 @@
 //! Maximum geometry under the grid heap suite's thread-local counting allocator.
 
 use super::{
-    alloc_events, budget, plain, Cell, CellFlags, CountCell, Grid, HyperlinkId, LOCAL_BYTES,
+    alloc_events, budget, plain, Cell, CellFlags, CountCell, Grid, HyperlinkId, Line, LOCAL_BYTES,
 };
 use sonicterm_grid::grid::{Color, UnderlineStyle, MAX_CELL_EXTRAS_BYTES};
 
@@ -67,7 +67,11 @@ pub(super) fn maximum_generations() {
             check_view_heap(&grid, baseline);
         }
         grid.leave_alt_screen();
-        assert!(grid.rows_iter().all(|row| row[79].ch == 'c' && row[80] == Cell::default()));
+        // The cursor is on the first line, so the narrow screen kept 128 rows from there on: two lines of
+        // 52 rows and 24 rows of the third. The wide one joined them again.
+        let text = |row: &Line| row.iter().take_while(|cell| cell.ch == 'c').count();
+        assert!(grid.rows_iter().take(4).map(text).eq([4096, 4096, 24 * 80, 0]));
+        assert!(grid.rows_iter().skip(4).all(|row| text(row) == 0));
         check_view_heap(&grid, baseline);
         for abs in 0..128 {
             assert!(first.row_at_abs(abs).unwrap().iter().all(|cell| *cell == rich));
