@@ -368,6 +368,10 @@ status-name-mode = 模式
 status-name-zoom = 缩放
 status-name-window = 窗口
 
+# A config, theme or keymap file that did not load
+load-problem-line = { $file } 第 { $line } 行：{ $reason }
+load-problem = { $file }：{ $reason }
+
 # Save Current Settings
 settings-saved = 已保存当前设置
 settings-save-failed = 无法保存当前设置；现有配置未更改

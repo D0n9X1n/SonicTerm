@@ -179,4 +179,5 @@ next frame uses the new colors.
 At startup, a missing, unreadable, or malformed selected theme logs a warning
 and falls back to bundled `wezterm`. During **Reload Config** or an
 `apply_theme` action, a failed theme load logs the error and leaves the current
-rendered theme active.
+rendered theme active. A failure at startup or on a reload also shows a
+notification; see [Configuration](Configuration#files-that-do-not-load).

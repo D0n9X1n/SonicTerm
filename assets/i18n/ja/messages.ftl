@@ -368,6 +368,10 @@ status-name-mode = モード
 status-name-zoom = ズーム
 status-name-window = ウィンドウ
 
+# A config, theme or keymap file that did not load
+load-problem-line = { $file } の { $line } 行目: { $reason }
+load-problem = { $file }: { $reason }
+
 # Save Current Settings
 settings-saved = 現在の設定を保存しました
 settings-save-failed = 現在の設定を保存できません。既存の設定は変更されていません

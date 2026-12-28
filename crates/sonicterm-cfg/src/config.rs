@@ -758,11 +758,13 @@ impl Config {
             // When: `path` is absent, use built-in defaults rather than treating first launch as a load error.
             return Ok(Self::default());
         }
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("parse {path:?}"))?;
+        let text = crate::file_problem::read_file(path)?;
+        let mut cfg: Self = crate::file_problem::parse_file(&text, path)?;
         cfg.window.normalize_padding();
         cfg.font.normalize();
-        cfg.status_line.validate().with_context(|| format!("validate {path:?}"))?;
+        cfg.status_line
+            .validate()
+            .with_context(|| crate::file_problem::LoadStep::new("validate", path, None))?;
         Ok(cfg)
     }
 

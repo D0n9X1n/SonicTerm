@@ -441,7 +441,7 @@ fn a_reload_reapplies_theme_and_keymap_even_when_their_names_are_unchanged() {
     let seen = loaded.clone();
     app.configs.keymap_loader = Some(Box::new(move |_path: &std::path::Path| {
         seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(Keymap::default())
+        Ok((Keymap::default(), None))
     }));
 
     // Same names as the live config — the old name-comparison guard would

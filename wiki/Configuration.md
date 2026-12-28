@@ -394,6 +394,18 @@ Restart SonicTerm when you need the complete native-window change, not only the
 live renderer policy. A live `subpixel_aa` change invalidates and redraws the
 presented frame without rebuilding fonts, raster tiles, or either atlas.
 
+### Files that do not load
+
+At startup, a config file with a mistake is not used: SonicTerm starts with the
+defaults. On a reload it changes nothing, and the settings in use stay. Either way
+the frontmost window shows a notification with the file's name, the line and the
+reason, such as `sonicterm.toml, line 12: wrong type: string, expected f32`. It never
+shows text from the file. The theme and keymap files are reported the same way, one
+line for each file. The notification closes after five seconds, or as soon as a
+reload loads every file. The [status line](#status_line)'s `health` segment and the
+About window keep the error until that file loads. A check of `[status_line]` values
+names the key instead of the line.
+
 ### Saving current settings
 
 Save also writes `[font] family` when the file already names one, updating it in

@@ -368,6 +368,10 @@ status-name-mode = Mode
 status-name-zoom = Zoom
 status-name-window = Window
 
+# A config, theme or keymap file that did not load
+load-problem-line = { $file }, line { $line }: { $reason }
+load-problem = { $file }: { $reason }
+
 # Save Current Settings
 settings-saved = Current settings saved
 settings-save-failed = Unable to save current settings; existing config unchanged

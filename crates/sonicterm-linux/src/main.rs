@@ -340,7 +340,7 @@ fn run_linux(mode: StartupMode) -> Result<i32> {
     if mode == StartupMode::Interactive {
         let theme_loader: sonicterm_app::ThemeLoader =
             Box::new(|name| Theme::load_name_or_path(name, &asset_dir()));
-        let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_strict);
+        let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_reporting);
         // Only the palette command reaches this backend; installing it changes nothing.
         shell = shell
             .with_asset_loaders(theme_loader, keymap_loader)

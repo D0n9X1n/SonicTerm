@@ -591,5 +591,7 @@ Negotiated Kitty encoding is unchanged.
 At startup, invalid TOML or a missing `[meta]` table falls back to the bundled
 platform keymap. During reload, the current in-memory keymap remains active
 instead. A structurally valid keymap handles bad actions per binding: SonicTerm
-logs a warning, skips that binding, and keeps the rest. A successful reload also
-updates command-palette shortcut hints.
+logs a warning, skips that binding, and keeps the rest. A notification names the
+file, the line and the reason in each case, for a skipped binding the line of its
+action; see [Configuration](Configuration#files-that-do-not-load). A successful reload
+also updates command-palette shortcut hints.

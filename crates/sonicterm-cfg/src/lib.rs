@@ -6,6 +6,7 @@
 pub mod assets;
 pub mod config;
 pub mod detached_spawn;
+pub mod file_problem;
 pub mod keymap;
 pub mod launch_url;
 pub mod status_line;

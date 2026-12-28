@@ -208,6 +208,7 @@ impl App {
                 keymap_loader: None,
                 runtime_config_path: None,
                 startup_loads: None,
+                load_problems: Default::default(),
                 theme_picker: None,
             },
             fonts: super::font_state::FontState {

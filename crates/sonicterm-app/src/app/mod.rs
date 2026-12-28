@@ -138,7 +138,8 @@ const FOREGROUND_PROCESS_TTL: std::time::Duration = std::time::Duration::from_mi
 /// Loader callback type used by the platform shell to reload a theme by name.
 pub type ThemeLoader = Box<dyn Fn(&str) -> Result<Theme> + Send + 'static>;
 /// Loader callback type used by the platform shell to reload a resolved keymap path.
-pub type KeymapLoader = Box<dyn Fn(&Path) -> Result<Keymap> + Send + 'static>;
+pub type KeymapLoader =
+    Box<dyn Fn(&Path) -> Result<(Keymap, Option<anyhow::Error>)> + Send + 'static>;
 /// Platform policy that resolves unsupported config values and returns diagnostics.
 ///
 /// Implementations must be idempotent: normalizing an already-normalized config
@@ -244,6 +245,7 @@ mod about;
 mod about_window;
 mod keymap_dispatch;
 mod live_font;
+mod load_problems;
 mod locale;
 mod mcp;
 mod media;

@@ -166,4 +166,5 @@ SonicTerm 还会清除文字与行 cache，让下一帧使用新颜色。
 
 启动时，如果所选主题不存在、不可读或 TOML 格式错误，SonicTerm 会记录 warning，
 并回退到内置 `wezterm`。执行 **Reload Config** 或 `apply_theme` action 时，主题
-加载失败会记录错误，并继续显示当前主题。
+加载失败会记录错误，并继续显示当前主题。启动或重载时的失败还会显示一条通知；见
+[配置](Configuration-zh-CN#无法加载的文件)。

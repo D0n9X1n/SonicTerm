@@ -246,7 +246,7 @@ fn main() -> Result<std::process::ExitCode> {
     // strict variants so user-visible errors are surfaced after startup.
     let theme_loader: sonicterm_app::ThemeLoader =
         Box::new(|name: &str| Theme::load_name_or_path(name, &asset_dir()));
-    let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_strict);
+    let keymap_loader: sonicterm_app::KeymapLoader = Box::new(Keymap::load_reporting);
     #[cfg(target_os = "macos")]
     {
         // The native NSMenu MUST be installed AFTER winit has built

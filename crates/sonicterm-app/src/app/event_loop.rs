@@ -727,7 +727,6 @@ impl App {
         self.registry.main_window_id = Some(main_id);
         let checks_started = std::time::Instant::now();
         self.record_startup_load_errors();
-        self.show_mcp_read_notice_if_due();
         self.note_startup(checks_started, |spans| &mut spans.load_checks_ns);
         // Both pacing clocks start at one instant, so neither paces a new window differently.
         let created_at = std::time::Instant::now();
@@ -814,6 +813,10 @@ impl App {
         let spawn_started = std::time::Instant::now();
         self.seed_initial_tabs();
         self.note_startup(spawn_started, |spans| &mut spans.pane_spawn_ns);
+        // A notification lives in its window, so both wait until the window is registered; a file
+        // that did not load matters more, so it is shown last.
+        self.show_mcp_read_notice_if_due();
+        self.show_load_problems();
         // The first tab now names the window, before it is shown or a smoke reads it back.
         let _ = self.sync_native_title(main_id, Instant::now(), true);
         if self.services.runtime_smoke.is_some()

@@ -412,10 +412,10 @@ impl App {
                 self.configs
                     .keymap_loader
                     .as_ref()
-                    .map_or_else(|| Keymap::load_strict(km_path), |loader| loader(km_path))
+                    .map_or_else(|| Keymap::load_reporting(km_path), |loader| loader(km_path))
             });
             match loaded {
-                Some(Ok(keymap)) => {
+                Some(Ok((keymap, skipped))) => {
                     tracing::info!(
                         "reload: keymap -> {} ({} bindings)",
                         keymap.meta.name,
@@ -424,7 +424,7 @@ impl App {
                     self.interaction.palette_pointer_capture = None;
                     self.interaction.command_palette.set_keymap(&keymap, &self.i18n);
                     self.keymap = keymap;
-                    self.set_keymap_reload_error(None);
+                    self.set_keymap_reload_error(skipped.as_ref());
                 }
                 Some(Err(error)) => {
                     tracing::warn!("reload: keymap {:?} failed: {error:#}", km_path);
@@ -787,6 +787,7 @@ impl App {
                 self.set_config_reload_error(Some(&error));
             }
         }
+        self.show_load_problems();
     }
 
     /// Open the user's config file. The log keeps only the root cause of a failure, because the

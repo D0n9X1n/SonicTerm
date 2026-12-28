@@ -476,5 +476,7 @@ keypad_mode = "numeric"
 
 启动时，如果 TOML 无效或缺少 `[meta]`，SonicTerm 会回退到当前平台的内置 keymap。
 重载时遇到同样错误，会继续使用内存中的当前 keymap。结构正确的 keymap 会按 binding
-处理错误 action：SonicTerm 记录 warning，只跳过该 binding，并保留其它 binding。
+处理错误 action：SonicTerm 记录 warning，只跳过该 binding，并保留其它 binding。每种情况都会
+显示一条通知，写明文件名、行号和原因；被跳过的 binding 写明其 action 所在的行。见
+[配置](Configuration-zh-CN#无法加载的文件)。
 重载成功后，命令面板中的快捷键提示也会更新。

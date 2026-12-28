@@ -251,9 +251,8 @@ impl Theme {
 
     /// Strict load of a theme from a TOML file at `path`.
     pub fn load_strict(path: &Path) -> Result<Self> {
-        let text = std::fs::read_to_string(path).with_context(|| format!("read {path:?}"))?;
-        let theme: Self = toml::from_str(&text).with_context(|| format!("parse {path:?}"))?;
-        Ok(theme)
+        let text = crate::file_problem::read_file(path)?;
+        crate::file_problem::parse_file(&text, path)
     }
 
     /// Infallible loader. On any error, logs a warning at
