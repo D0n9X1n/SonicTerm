@@ -25,41 +25,26 @@
 ## Why SonicTerm
 
 - **Native, not a web page.** One small app per platform, every cell, glyph and overlay drawn on the GPU (Metal, D3D12, Vulkan), with a full software path on Windows when there is no GPU.
-- **Fast.** Best in 11 of 12 measurements against Windows Terminal, WezTerm and Rio on Windows, and in 10 of 12 against Ghostty, Alacritty and WezTerm on a Mac. On both it starts first, prints fastest, uses the least CPU for output and has the lowest peak memory. [See the numbers](wiki/Performance-History.md).
+- **Fast.** First to start, quick to print and light on CPU and memory. It leads the terminals we measured on Mac and Windows, [in our benchmark and in theirs](#faster-than-the-terminals-you-know).
 - **Built for agents.** Kitty, Sixel and iTerm2 images inline, Mermaid diagrams as pictures, agents in split panes, and an [MCP server](wiki/MCP-Server.md) that lets an agent drive the terminal.
 - **Modern comforts.** A command palette for every action, tabs you drag between windows, a status line, broadcast input, READONLY mode, and clickable file paths.
 - **Bounded memory.** Grids, images, captures and PTY queues each keep their own limits; **Memory Usage** opens a copyable report of what each subsystem holds.
 - **Config is just files.** Plain TOML in `~/.sonicterm`, thirteen light and dark themes previewed live, no preferences pane.
 
-## How fast
+## Faster than the terminals you know
 
-🟢 marks the best result in each row.
+**SonicTerm beats Ghostty, Alacritty and WezTerm on a Mac, and Windows Terminal, WezTerm and Rio on Windows.** And not only in our own benchmark: it also wins the ones that kitty and Alacritty publish.
 
-| Median on a GitHub-hosted Windows machine without a GPU | SonicTerm 1.6.6 | Windows Terminal | WezTerm | Rio |
-| --- | ---: | ---: | ---: | ---: |
-| Start to program running | 🟢 **146 ms** | 279 ms | 241 ms | 253 ms |
-| Plain text output | 🟢 **162 MiB/s** | 157 MiB/s | 5.0 MiB/s | 99 MiB/s |
-| Colored output | 🟢 **78 MiB/s** | 63 MiB/s | 6.0 MiB/s | 45 MiB/s |
-| Full-screen output | 🟢 **151 MiB/s** | 126 MiB/s | 20 MiB/s | 87 MiB/s |
-| CPU per MiB of output | 🟢 **7.6 ms** | 12.9 ms | 377 ms | 29.0 ms |
-| CPU while idle | 🟢 **0%** | 3.4% | 5.5% | 0.6% |
-| Reply to a program, p50 | 0.15 ms | 0.14 ms | 🟢 **0.13 ms** | 0.24 ms |
-| Memory after 80 MiB of output | 🟢 **23.9 MiB** | 24.9 MiB | 449 MiB | 364 MiB |
-| Peak memory | 🟢 **25.1 MiB** | 26.4 MiB | 450 MiB | 372 MiB |
+| SonicTerm is best in | Our benchmark | kitty's and Alacritty's benchmarks |
+| --- | :---: | :---: |
+| **Mac** | 🟢 **14 of 18** | 🟢 **14 of 18** |
+| **Windows** | 🟢 **14 of 18** | 🟢 **17 of 18** |
 
-| Median on a GitHub-hosted Mac | SonicTerm 1.6.6 | Ghostty | Alacritty | WezTerm |
-| --- | ---: | ---: | ---: | ---: |
-| Plain text output | 🟢 **87 MiB/s** | 64 MiB/s | 48 MiB/s | 21 MiB/s |
-| Colored output | 🟢 **82 MiB/s** | 64 MiB/s | 49 MiB/s | 30 MiB/s |
-| Full-screen output | 🟢 **77 MiB/s** | 66 MiB/s | 50 MiB/s | 12 MiB/s |
-| CPU per MiB of output | 🟢 **22.2 ms** | 31.7 ms | 31.5 ms | 73.4 ms |
-| CPU while idle | 1.1% | 🟢 **0.4%** | 0.6% | 1.1% |
-| Reply to a program, p50 | 🟢 **0.17 ms** | 0.20 ms | 0.29 ms | 23.3 ms |
-| Start to program running | 🟢 **332 ms** | 493 ms | 409 ms | 338 ms |
-| Memory after 80 MiB of output | 46 MiB | 🟢 **44 MiB** | 54 MiB | 75 MiB |
-| Peak memory | 🟢 **47 MiB** | 62 MiB | 55 MiB | 85 MiB |
+- **Your work starts sooner.** A program runs in a new SonicTerm window before it does in any other terminal we measured.
+- **Your CPU stays free.** On Windows, SonicTerm prints the same output with half the CPU of Windows Terminal.
+- **Your memory stays yours.** On a Mac, its peak memory is less than half of Ghostty's.
 
-Same bytes, grid, font and rounds for every terminal on a machine. The Windows machine has no GPU, so its numbers do not show how a terminal does with one. The full tables, every row SonicTerm does not win and how it was measured are on the [Performance](wiki/Performance-History.md) page.
+**[See every number](wiki/Performance-History.md)**, how it was measured, and the few rows we have yet to win.
 
 ## A closer look
 

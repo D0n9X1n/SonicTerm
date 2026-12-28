@@ -80,6 +80,10 @@ class Allowed:
     reason: str
 
 
+# A line that names where a table comes from: one run of this repository and the names of its jobs.
+_RUN_LINK = r"https://github\.com/D0n9X1n/SonicTerm/actions/runs/[0-9]+"
+_JOB_NAME = r"`(?:[A-Za-z][A-Za-z -]{0,28}[0-9]?|[0-9])`"
+_JOB_NAMES = rf"{_JOB_NAME}(?:(?:, | and | to |、| 和 | 至 ){_JOB_NAME})*"
 ALLOWED = (
     Allowed("crates/sonicterm-text/src/start_size_inputs_recorded.rs", r"job [0-9]{12} line [0-9]+",
             "recorded atlas working sets carry the CI job and log line each row was read from; the provenance "
@@ -91,6 +95,10 @@ ALLOWED = (
     Allowed("wiki/Development-and-Release-zh-CN.md", r"`#1234`、`issue 1234`", "the step's own example of what it flags"),
     Allowed("wiki/Release-Process.md", r"`Refs #123`", "an example of a commit keyword that does not close"),
     Allowed("wiki/Release-Process-zh-CN.md", r"`Refs #123`", "an example of a commit keyword that does not close"),
+    Allowed("wiki/Performance-History.md", rf"^From \[this pipeline run\]\({_RUN_LINK}\), jobs? {_JOB_NAMES}\.$",
+            "each table links the run its numbers are from, and the line holds nothing else"),
+    Allowed("wiki/Performance-History-zh-CN.md", rf"^来自\[这次流水线运行\]\({_RUN_LINK}\)的任务 {_JOB_NAMES}。$",
+            "each table links the run its numbers are from, and the line holds nothing else"),
 )
 
 
