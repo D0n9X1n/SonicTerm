@@ -106,46 +106,88 @@ impl Anchors {
     }
 }
 
-/// Where rewrapped rows go: history, until the first row that comes from the screen.
+/// Where rewrapped rows go. The last ones wait until it is certain whether the new screen shows them, so
+/// history gives up only what it cannot hold, and never more than a screen of rows waits.
 struct Rewrapped {
     history: History,
-    screen: VecDeque<RowSlot>,
+    /// The rows below `history`, for the screen.
+    waiting: VecDeque<RowSlot>,
     /// Rows history may hold.
     limit: usize,
+    /// Rows the new screen has.
+    height: u64,
     evicted: u64,
-    /// Rows made so far, evicted ones included.
+    /// Rows made so far, evicted and cut ones included.
     rows: u64,
+    /// The row after the last one with text or the cursor.
+    text_end: u64,
+    /// Rows made from history, which are stored compactly.
+    compact_rows: u64,
     content_seq: u64,
     /// An emptied row buffer.
     spare: Vec<Cell>,
 }
 
 impl Rewrapped {
-    fn push(&mut self, slot: RowSlot, from_history: bool) {
+    /// Add a row below the others. `cursor` is the cursor's new row, once that is known.
+    fn push(&mut self, slot: RowSlot, from_history: bool, has_text: bool, cursor: Option<u64>) {
+        let row = self.rows;
         self.rows += 1;
-        if !from_history || !self.screen.is_empty() {
-            // When: from_history is false or `screen` has rows, the row is below all of history.
-            self.screen.push_back(slot);
-            return;
+        self.compact_rows += u64::from(from_history);
+        if has_text || from_history {
+            // The cursor is below all of history, so its row or a later one ends the text.
+            self.text_end = self.rows;
         }
-        self.history.push_back(slot);
-        if self.history.len() > self.limit {
-            // A narrow screen can need many more rows than history holds, so the oldest go at once.
-            drop(self.history.pop_front());
-            self.evicted += 1;
+        // The screen starts at the cursor's row at the latest, so rows a screen below it are cut.
+        if cursor.is_none_or(|cursor| row < cursor + self.height) {
+            self.waiting.push_back(slot);
+        }
+        // It starts no higher than this, whatever else follows.
+        let top = self.text_end.saturating_sub(self.height).min(cursor.unwrap_or(u64::MAX));
+        while self.evicted + (self.history.len() as u64) < top {
+            let Some(slot) = self.waiting.pop_front() else {
+                // When: pop_front finds no row, all of them are history already.
+                break;
+            };
+            self.retire(slot);
         }
     }
 
-    /// Store a new row. One for history is stored compactly at once.
-    fn push_line(&mut self, mut line: Line, from_history: bool) {
+    /// Move a row into history, or let it go if history holds none.
+    fn retire(&mut self, mut slot: RowSlot) {
+        let row = self.evicted + self.history.len() as u64;
+        if self.history.len() >= self.limit {
+            // When: history.len() is at `limit`, its oldest row goes for this one.
+            self.evicted += 1;
+            if self.history.pop_front().is_none() {
+                // When: pop_front finds no row, `limit` is zero and the row itself goes.
+                return;
+            }
+        }
+        if row >= self.compact_rows {
+            if let Some(line) = slot.unique() {
+                let mut buffers = RowBuffers::default();
+                line.settle_text(&mut buffers);
+                self.compact(line);
+            }
+        }
+        self.history.push_back(slot);
+    }
+
+    fn compact(&mut self, line: &mut Line) {
+        if let Some(ejected) = line.compact_for_history(&mut None, &mut RowBuffers::default()) {
+            self.spare = ejected.cells;
+        }
+    }
+
+    /// Store a new row. One from history is stored compactly at once.
+    fn push_line(&mut self, mut line: Line, from_history: bool, cursor: Option<u64>) {
         line.set_content_seq(self.content_seq);
         if from_history {
-            if let Some(ejected) = line.compact_for_history(&mut None, &mut RowBuffers::default()) {
-                self.spare = ejected.cells;
-            }
+            self.compact(&mut line);
             line.pack_cold();
         }
-        self.push(RowSlot::Owned(line), from_history);
+        self.push(RowSlot::Owned(line), from_history, true, cursor);
     }
 }
 
@@ -163,15 +205,15 @@ struct OpenRow {
 
 impl OpenRow {
     /// Finish this row and start the next one of the same line.
-    fn wrap(&mut self, from_history: bool, out: &mut Rewrapped) {
+    fn wrap(&mut self, from_history: bool, anchors: &Anchors, out: &mut Rewrapped) {
         let padded = self.cells.len() < self.width;
-        self.finish(out);
+        self.finish(anchors, out);
         self.from_history = from_history;
         self.continues = true;
         self.pads_previous = padded;
     }
 
-    fn finish(&mut self, out: &mut Rewrapped) {
+    fn finish(&mut self, anchors: &Anchors, out: &mut Rewrapped) {
         self.cells.resize(self.width, Cell::default());
         let mut spare = std::mem::take(&mut out.spare);
         spare.clear();
@@ -181,7 +223,7 @@ impl OpenRow {
         if self.pads_previous {
             line.set_wrap_padded();
         }
-        out.push_line(line, self.from_history);
+        out.push_line(line, self.from_history, anchors.new[CURSOR].row);
     }
 
     /// Copy the first `end` cells of `row`, wrapping where the new width asks for it, and move its
@@ -199,9 +241,10 @@ impl OpenRow {
                 .flatten()
                 .filter(|next| next.flags.contains(CellFlags::WIDE_CONT) && column + 1 < end);
             // On a screen one column wide, a wide character takes that column.
-            let columns = if second.is_some() && self.width > 1 { 2 } else { 1 };
+            let wide = second.is_some() || cell.flags.contains(CellFlags::NARROWED);
+            let columns = if wide && self.width > 1 { 2 } else { 1 };
             if self.cells.len() + columns > self.width {
-                self.wrap(row.from_history, out);
+                self.wrap(row.from_history, anchors, out);
             }
             while let Some(&index) = anchors.order[places.clone()].first() {
                 let offset = usize::from(anchors.old[index].col) - column;
@@ -215,11 +258,16 @@ impl OpenRow {
             let mut lead = cell.clone();
             if second.is_some() {
                 cells.next();
-                lead.flags.set(CellFlags::WIDE, columns == 2);
                 column += 1;
             }
+            if wide {
+                lead.flags.set(CellFlags::WIDE, columns == 2);
+                lead.flags.set(CellFlags::NARROWED, columns == 1);
+            }
+            let second =
+                (columns == 2).then(|| second.cloned().unwrap_or_else(|| second_half(&lead)));
             self.cells.push(lead);
-            self.cells.extend(second.filter(|_| columns == 2).cloned());
+            self.cells.extend(second);
             column += 1;
         }
         // Anchors behind the copied cells: in the blank end of the line, or on padding before its next row.
@@ -234,6 +282,16 @@ impl OpenRow {
             }
         }
     }
+}
+
+/// The cell behind the wide `lead`, which has its look and link and no character.
+fn second_half(lead: &Cell) -> Cell {
+    let mut second = lead.clone();
+    second.ch = ' ';
+    second.set_extras(None);
+    second.flags.remove(CellFlags::WIDE);
+    second.flags.insert(CellFlags::WIDE_CONT);
+    second
 }
 
 /// An old row whose cells are copied.
@@ -355,7 +413,7 @@ impl Grid {
                 self.lose_input_right_of(cols);
             }
             let mut moved = self.anchors_with(anchors, cols);
-            let (end, gone) = self.rewrap(cols, shell_rows.unwrap_or(u64::MAX), &mut moved);
+            let (end, gone) = self.rewrap(cols, rows, shell_rows.unwrap_or(u64::MAX), &mut moved);
             text_end = end;
             top = moved.new[TOP].row.expect("a screen has a first row");
             let place = moved.new[CURSOR];
@@ -405,6 +463,9 @@ impl Grid {
         self.size_generation = self.size_generation.saturating_add(1);
         // Waiting buffers have the old width.
         self.row_buffers = RowBuffers::default();
+        // Slots of a larger screen count against the memory budget, and history would pay for them.
+        self.visible.shrink_to(usize::from(rows));
+        self.row_content_seq.shrink_to(usize::from(rows));
         self.dirty_rows.resize(usize::from(rows), true);
         self.dirty_stamps.resize(usize::from(rows), 0);
         self.row_content_seq.resize(usize::from(rows), self.content_seq);
@@ -471,27 +532,38 @@ impl Grid {
         self.semantic.last_secondary_row = semantic[1].row;
     }
 
-    /// Wrap all rows again at `cols`. Rows from absolute row `shell_rows` on are clipped instead.
-    /// Returns the row after the last one with text or the cursor, and how many rows had to go because
-    /// history was full. The screen can have any number of rows afterwards.
-    fn rewrap(&mut self, cols: u16, shell_rows: u64, anchors: &mut Anchors) -> (u64, u64) {
+    /// Wrap all rows again at `cols` for a screen of `height` rows. Rows from absolute row `shell_rows` on
+    /// are clipped instead. Returns the row after the last one with text or the cursor, and how many rows
+    /// had to go because history was full. History then has only rows above the new screen, and
+    /// `visible` starts with the rest of them.
+    fn rewrap(
+        &mut self,
+        cols: u16,
+        height: u16,
+        shell_rows: u64,
+        anchors: &mut Anchors,
+    ) -> (u64, u64) {
         let width = usize::from(cols);
         let first_line = self.first_line();
         let history = std::mem::take(&mut self.scrollback);
         let history_rows = history.len() as u64;
         let mut out = Rewrapped {
             history: History::with_capacity(history.len()),
-            screen: VecDeque::with_capacity(self.visible.len()),
+            waiting: VecDeque::with_capacity(self.visible.len()),
             limit: self.scrollback_limit,
+            height: u64::from(height),
             evicted: 0,
             rows: 0,
+            text_end: 0,
+            compact_rows: 0,
             content_seq: self.next_content_seq(),
             spare: Vec::new(),
         };
         let screen = std::mem::take(&mut self.visible);
         let mut rows = history.into_slots().chain(screen).zip(0u64..).peekable();
         let mut open: Option<OpenRow> = None;
-        let mut text_end = 0;
+        // Only in a grid of one column does a row that fits hold a character that wants another.
+        let narrow = self.cols == 1;
         while let Some((mut slot, index)) = rows.next() {
             let here = anchors.on_row(index);
             let from_history = index < history_rows;
@@ -503,7 +575,9 @@ impl Grid {
                 .map(|(slot, _)| slot.read())
                 .filter(|next| next.soft_wrapped_from_previous());
             let used = slot.read().text_columns().max(anchors.cursor_columns(&here));
-            if clipped || (open.is_none() && next.is_none() && used <= width) {
+            let narrowed = narrow
+                && slot.read().get(0).is_some_and(|cell| cell.flags.contains(CellFlags::NARROWED));
+            if clipped || (open.is_none() && next.is_none() && used <= width && !narrowed) {
                 // When: the row is `clipped`, or its line fits both widths, the row itself moves.
                 anchors.place_unmoved(here, out.rows);
                 slot.resize_to_cols(cols);
@@ -511,17 +585,14 @@ impl Grid {
                     slot.set_soft_wrapped_from_previous(false);
                 }
                 slot.edit().set_content_seq(out.content_seq);
-                out.push(slot, from_history);
-                if used > 0 {
-                    text_end = out.rows;
-                }
+                out.push(slot, from_history, used > 0, anchors.new[CURSOR].row);
                 continue;
             }
             #[cfg(test)]
             COPIED_ROWS.set(COPIED_ROWS.get() + 1);
             let line = slot.read();
             let row = OldRow { line, from_history, ends_line: next.is_none(), anchors: here };
-            let end = next.map_or(used, |next| line.len() - usize::from(next.wrap_padded()));
+            let end = next.map_or(used, |next| line.line_columns(Some(next)));
             let new = open.get_or_insert_with(|| OpenRow {
                 cells: Vec::with_capacity(width),
                 width,
@@ -534,18 +605,17 @@ impl Grid {
                 // Blanks behind the text can have a color. They are kept where they fit.
                 let room = width - new.cells.len();
                 new.cells.extend(line.get_range(end, end + room).cloned());
-                new.finish(&mut out);
+                new.finish(anchors, &mut out);
                 open = None;
-                text_end = out.rows;
             }
         }
         self.scrollback = out.history;
-        self.visible = out.screen;
+        self.visible = out.waiting;
         self.visible_may_wrap = true;
         self.row_content_seq = vec![out.content_seq; self.visible.len()].into();
         // Rows keep their lifetime numbers up to the first one that changed.
         self.lines_scrolled = first_line + out.evicted + self.scrollback.len() as u64;
-        (text_end, out.evicted)
+        (out.text_end, out.evicted)
     }
 
     /// Move the boundary between history and the screen until history has `top` rows, not counting

@@ -46,7 +46,9 @@ cargo test -p sonicterm-grid
 - `ResizeHost::Console` must place rows as the pinned pseudoconsole does, or its cursor and ours
   differ. Read its `ResizeWindow` and `TextBuffer::Reflow` before changing which row the screen starts at.
 - `Line::wrap_padded` says that the last column of the row above is blank only because a wide character
-  did not fit. Join rows without that column.
+  did not fit. Whatever joins rows into one text reads `Line::line_columns` of each, without that column.
+- `CellFlags::NARROWED` marks a wide character in the one column of a grid one column wide. Only a rewrap
+  reads it, to give the character its second column back.
 - `Line::soft_wrapped_from_previous` is incoming logical-line provenance. Set it
   only on an actual margin wrap; hard linefeeds, scrolling, inserted or deleted
   lines, whole-row screen erases, recycled rows, a clip to a new width, `row_mut`, and uncertain

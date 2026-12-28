@@ -592,11 +592,12 @@ impl Grid {
         let mut effective_width = if width > self.cols { 1 } else { width };
         if self.cursor.col + effective_width > self.cols {
             if self.autowrap {
+                // Text from before in the skipped column is part of the line, a blank there is not.
+                let pads = self.visible[usize::from(self.cursor.row)].read().ends_blank();
                 self.wrap_linefeed_with(wrap_region, wrap_fill.clone());
                 self.cursor.col = 0;
                 let line = self.visible[usize::from(self.cursor.row)].edit();
-                if line.soft_wrapped_from_previous() {
-                    // The column left blank above belongs to no character of the line.
+                if pads && line.soft_wrapped_from_previous() {
                     line.set_wrap_padded();
                 }
             } else {
@@ -607,7 +608,7 @@ impl Grid {
         }
         let (row, column) = (self.cursor.row as usize, self.cursor.col as usize);
         let mut clean_flags = flags;
-        clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT);
+        clean_flags.remove(CellFlags::WIDE | CellFlags::WIDE_CONT | CellFlags::NARROWED);
         if self.insert_mode {
             // The character takes room of its own; the cells it moves past the margin are dropped.
             let blank = Cell::plain(' ', fg, bg, clean_flags);
@@ -626,12 +627,9 @@ impl Grid {
             line.put(index, blank);
         }
 
-        let cell_flags = if effective_width == 2 {
-            clean_flags | CellFlags::WIDE
-        } else {
-            // When: `effective_width != 2`, retain the ordinary cell flags.
-            clean_flags
-        };
+        let mut cell_flags = clean_flags;
+        cell_flags.set(CellFlags::WIDE, effective_width == 2);
+        cell_flags.set(CellFlags::NARROWED, width > self.cols);
         let mut lead = Cell::plain(character, fg, bg, cell_flags);
         Self::apply_rare_attrs(&mut lead, hyperlink, underline_style, underline_color);
         line.put(column, lead);

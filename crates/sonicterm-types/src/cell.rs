@@ -81,6 +81,9 @@ bitflags::bitflags! {
         const PROMPT_INPUT  = 1 << 10;
         /// A line along the top of the cell.
         const OVERLINE      = 1 << 11;
+        /// A wide character that has only the one column of a grid one column wide. It is drawn and
+        /// read as any other cell, and takes its second column when the grid has one for it.
+        const NARROWED      = 1 << 12;
     }
 }
 

@@ -30,7 +30,8 @@ const WINDOW: u32 = 1024;
 /// ever reach [`SIGHTINGS`] together.
 const COUNTERS: usize = WINDOW as usize;
 /// The flags a style can have here: all but the overline, for which its number has no bit left.
-const FLAGS: CellFlags = CellFlags::all().difference(CellFlags::OVERLINE);
+const FLAGS: CellFlags =
+    CellFlags::all().difference(CellFlags::OVERLINE).difference(CellFlags::NARROWED);
 
 /// The style each block belongs to, or zero.
 static OWNERS: [AtomicU64; BLOCKS] = [const { AtomicU64::new(0) }; BLOCKS];

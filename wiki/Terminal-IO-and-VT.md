@@ -1147,15 +1147,17 @@ splits it at the new width.
 - Blank cells at the end of a line are dropped where they do not fit, also when they have a
   background color. Underlined, struck-through and linked blanks count as text.
 - A wide character never splits. If only one column is left, that column stays blank and the
-  next row is marked, so joining the two rows later adds no space. A grid one column wide
-  keeps the character in its one column.
+  next row is marked, so joining the two rows later adds no space. If a program left text in that
+  column, the row is not marked and the text stays. A grid one column wide keeps the character
+  in its one column, marked `NARROWED`, and it takes two again when the grid is wider.
 - Links, underline styles and colors, combining marks and all other attributes stay on their
   characters.
 - The cell under the cursor counts as text, so the cursor keeps its distance from the text
   before it. A full row still owes its wrap.
 - A row whose line fits both widths is moved, not copied. The other rows are read cell by cell
   into one new row at a time, and history rows are packed again at once, so a long history is
-  never expanded. If the narrow screen needs more rows than history may hold, the oldest go.
+  never expanded. The last rows wait until it is certain which of them the new screen shows; no more
+  than a screen of them waits. If the rows above that screen are more than history may hold, the oldest go.
 - A line whose start already left history is wrapped as far as it is kept, and its first row
   keeps its mark.
 

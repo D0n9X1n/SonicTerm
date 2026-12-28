@@ -42,9 +42,19 @@ fn lines(grid: &Grid) -> (Vec<Vec<Cell>>, (usize, usize)) {
             lines.push(Vec::new());
         }
         if index as u64 == grid.cursor_absolute_row() {
-            cursor = (lines.len() - 1, lines.last().unwrap().len() + usize::from(grid.cursor.col));
+            let narrowed = row[0].flags.contains(CellFlags::NARROWED) && grid.cursor.col > 0;
+            let col = usize::from(grid.cursor.col) + usize::from(narrowed);
+            cursor = (lines.len() - 1, lines.last().unwrap().len() + col);
         }
-        lines.last_mut().unwrap().extend(row.iter().cloned());
+        // A wide character in a grid of one column stands for its two cells.
+        for cell in row.iter() {
+            let mut cell = cell.clone();
+            let narrowed = cell.flags.contains(CellFlags::NARROWED);
+            cell.flags.remove(CellFlags::NARROWED);
+            cell.flags.set(CellFlags::WIDE, narrowed || cell.flags.contains(CellFlags::WIDE));
+            let second = narrowed.then(|| second_half(&cell));
+            lines.last_mut().unwrap().extend([cell].into_iter().chain(second));
+        }
     }
     for line in &mut lines {
         let blank = |cell: &Cell| cell.ch == ' ' && !cell.has_fat() && cell.flags.is_empty();
@@ -130,6 +140,114 @@ fn wide_characters_move_whole_and_leave_no_space_behind() {
     // One column holds one character, whatever its width.
     spaced.resize(1, 7);
     assert_eq!(rows(&spaced).concat(), "a+b+c++中+");
+}
+
+/// The column a wide character skips can hold text from before. Only a blank one is left out of the line.
+#[test]
+fn a_wide_character_that_wraps_past_text_leaves_the_text() {
+    let mut grid = Grid::new(30, 4);
+    let line = "x".repeat(29) + "Z";
+    print(&mut grid, &line);
+    grid.goto(0, 29);
+    print(&mut grid, "中");
+    assert_eq!(rows(&grid)[..2], [line.clone(), "+中".into()]);
+    assert!(!grid.row(1).wrap_padded());
+    grid.resize(40, 4);
+    assert_eq!(rows(&grid)[0], line + "中");
+    // The second half of a wide character is not blank either.
+    let mut grid = Grid::new(4, 4);
+    print(&mut grid, "ab文");
+    grid.goto(0, 3);
+    print(&mut grid, "中");
+    grid.resize(8, 4);
+    assert_eq!(rows(&grid)[0], "ab文中");
+    // A colored blank is one: a color alone never keeps a column.
+    let mut grid = Grid::new(3, 4);
+    for character in "ab".chars() {
+        grid.put_char(character, Color::Default, Color::Indexed(4), CellFlags::empty());
+    }
+    grid.row_mut(0)[2].bg = Color::Indexed(4);
+    print(&mut grid, "中");
+    grid.resize(8, 4);
+    assert_eq!(rows(&grid)[0], "ab中");
+}
+
+/// A wide character in the one column of a narrow grid takes two again when there is room, wherever it
+/// was printed, and so does a narrow character that a mark made wide.
+#[test]
+fn a_wide_character_leaves_a_grid_of_one_column_whole() {
+    let mut grid = Grid::new(3, 4);
+    print(&mut grid, "中x\n文");
+    let before = lines(&grid);
+    grid.resize(1, 5);
+    assert_eq!(rows(&grid), ["中", "+x", "文", "+", ""], "the cursor's cell counts as text");
+    grid.resize(3, 4);
+    assert_eq!(lines(&grid), before);
+    assert_sound(&grid, "wide again");
+    let mut narrow = Grid::new(1, 4);
+    print(&mut narrow, "中");
+    assert!(narrow.join_cluster('\u{301}', None, Cell::default()));
+    print(&mut narrow, "\n❤");
+    assert!(narrow.join_cluster('\u{fe0f}', None, Cell::default()));
+    narrow.resize(3, 4);
+    for row in 0..2 {
+        let flags: Vec<_> = narrow.row(row).iter().map(|cell| cell.flags).collect();
+        assert_eq!(flags, [CellFlags::WIDE, CellFlags::WIDE_CONT, CellFlags::empty()], "{row}");
+        assert!(narrow.row(row)[0].extras().is_some() && narrow.row(row)[1].extras().is_none());
+    }
+}
+
+/// History gives up only the rows that no longer fit once the new height has taken its share, however
+/// the width changed at the same time.
+#[test]
+fn a_taller_screen_takes_its_rows_before_history_gives_any_up() {
+    for host in [ResizeHost::Pty, ResizeHost::Console] {
+        let mut grid = Grid::new(4, 2);
+        grid.set_scrollback_limit(1);
+        print(&mut grid, "abcd\nx\ny");
+        assert_eq!((grid.scrollback_len(), grid.scrollback_evicted()), (1, 0));
+        grid.resize_for(host, 2, 4, &mut []);
+        // A console keeps its first row, so both halves of the line are history there.
+        let (kept, evicted) = if host == ResizeHost::Pty {
+            (vec!["ab", "+cd", "x", "y"], 0)
+        } else {
+            (vec!["+cd", "x", "y", "", ""], 1)
+        };
+        assert_eq!(
+            (rows(&grid), grid.scrollback_evicted()),
+            (kept.iter().map(|row| row.to_string()).collect(), evicted)
+        );
+        assert_sound(&grid, "taller");
+    }
+    // Without history the screen still keeps what fits on it.
+    let mut grid = Grid::new(4, 2);
+    grid.set_scrollback_limit(0);
+    print(&mut grid, "abcd\ny");
+    grid.resize(2, 3);
+    assert_eq!(rows(&grid), ["ab", "+cd", "y"]);
+}
+
+/// A full wide screen makes half a million rows of one column. The ones no screen can show are not kept
+/// waiting, and the emptied slots do not cost history its rows.
+#[test]
+fn a_very_narrow_screen_reserves_no_more_rows_than_it_shows() {
+    let mut grid = Grid::new(MAX_GRID_AXIS, 128);
+    grid.set_scrollback_limit(20_000);
+    print(&mut grid, &"0123456789abcdef".repeat(usize::from(MAX_GRID_AXIS) * 128 / 16));
+    grid.resize(1, 128);
+    assert_eq!((grid.scrollback_len(), grid.budget_trimmed_rows()), (20_000, 0));
+    assert!(grid.visible.capacity() <= 256, "{}", grid.visible.capacity());
+    assert!(grid.row_content_seq.capacity() <= 256, "{}", grid.row_content_seq.capacity());
+    let tail: String = rows(&grid)[20_112..].concat();
+    assert_eq!(tail, "+0+1+2+3+4+5+6+7+8+9+a+b+c+d+e+f");
+    // With the cursor at the top, the rows below the screen are cut and not kept either.
+    let mut grid = Grid::new(MAX_GRID_AXIS, 128);
+    print(&mut grid, &"0123456789abcdef".repeat(usize::from(MAX_GRID_AXIS) * 128 / 16));
+    grid.goto(0, 0);
+    grid.resize(1, 128);
+    assert_eq!((grid.scrollback_len(), grid.cursor), (0, Pos::default()));
+    assert!(grid.visible.capacity() <= 256);
+    assert_eq!(rows(&grid)[127], "+f");
 }
 
 /// Links, underlines, colors and combining marks stay on their characters.
@@ -484,8 +602,7 @@ fn a_resize_never_changes_the_text() {
                     let _ = grid.freeze_display_view(None);
                 }
                 _ => {
-                    // One column cannot hold a wide character, so that width changes the text.
-                    let cols = 2 + random.below(24) as u16;
+                    let cols = 1 + random.below(24) as u16;
                     let lines_high = 1 + random.below(9) as u16;
                     // Rows below the cursor are cut when it is near the top, so go to the text's end.
                     if !grid.pending_wrap() || grid.used_rows() > grid.cursor.row + 1 {

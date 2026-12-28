@@ -173,6 +173,8 @@ fn adjacent_column_resize_preserves_populated_history_capacity() {
         cells[0].ch = char::from(b'a' + (index % 26) as u8);
         grid.scrollback.push_back(RowSlot::Owned(Line::from_flat(cells)));
     }
+    // Output that filled history left the cursor on the last row.
+    grid.goto(23, 0);
     let retained_before =
         grid.scrollback_iter().map(Line::approx_capacity_byte_size).sum::<usize>();
 

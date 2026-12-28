@@ -10,7 +10,7 @@ use sonicterm_grid::line::{shared_table_bytes, Line, LineStorage};
 
 #[path = "support/heap_counter.rs"]
 mod heap_counter;
-use heap_counter::{alloc_events, live};
+use heap_counter::{alloc_events, live, PEAK};
 #[path = "support/grid_ops.rs"]
 mod grid_ops;
 use grid_ops::GridPair;
@@ -383,4 +383,24 @@ fn custom_tab_stops_are_charged_until_they_are_reset() {
     grid.reset_tab_stops();
     assert_eq!(charged(&grid), plain);
     check_heap(&grid, baseline);
+}
+
+/// A full wide screen makes half a million rows of one column, of which the screen and history keep a
+/// few thousand. The rest never wait in memory together.
+#[test]
+fn a_very_narrow_resize_never_holds_every_row() {
+    let mut grid = Grid::new(4096, 128);
+    for row in 0..128 {
+        for column in 0..4096_u32 {
+            grid.row_mut(row)[column as usize] = plain(char::from(b'a' + (column % 26) as u8));
+        }
+    }
+    grid.goto(127, 4095);
+    let start = live();
+    PEAK.set(start);
+    grid.resize(1, 128);
+    assert_eq!(grid.scrollback_len(), 1_000);
+    // The old screen is let go row by row, so the new rows need little room beside it.
+    let grown = PEAK.get() - start;
+    assert!(grown < 1 << 20, "{grown} bytes");
 }

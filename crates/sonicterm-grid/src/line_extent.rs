@@ -27,6 +27,18 @@ impl Line {
         self.row.set_wrap_padded();
     }
 
+    /// Columns of this row that belong to its line, when `below` is the row after it. All of them do, except
+    /// for the last one if `below` is [`Self::wrap_padded`]: text that joins the two rows leaves it out.
+    #[must_use]
+    pub fn line_columns(&self, below: Option<&Line>) -> usize {
+        self.len().saturating_sub(usize::from(below.is_some_and(Line::wrap_padded)))
+    }
+
+    /// Whether the last column holds nothing that a line would lose with it.
+    pub(crate) fn ends_blank(&self) -> bool {
+        self.len().checked_sub(1).and_then(|last| self.get(last)).is_none_or(droppable)
+    }
+
     /// Columns from the row's start through its last cell that is not blank.
     pub(crate) fn text_columns(&self) -> usize {
         // Every form but Flat and Cluster stores its last cell once for all columns up to the width.
