@@ -5,12 +5,12 @@
     "runner": "ubuntu22-container/X64"
   },
   "tolerance_pp": 1.0,
-  "reason": "The MCP server became its own crate, sonicterm-mcp-server, so it needs its own floor; every other floor is unchanged. Measured by https://github.com/D0n9X1n/SonicTerm/actions/runs/51884248402 attempt 1, job linux-coverage, evidence artifact rust-logic-coverage-evidence-51884248402-1, on x86_64-unknown-linux-gnu on ubuntu22-container/X64 (image ubuntu:22.04) with rustc 1.101.0 (4fe83d837 2026-12-22) and cargo-llvm-cov 0.9.1, at commit fa2bc3299ce3c532574f2a12581763015590c52f, the test merge of pull-request head 419edee95cc570abb403e5daa46ef6b529830d3f.",
+  "reason": "Tests added since these limits were recorded cover far more of each crate; every other floor is unchanged. Measured by https://github.com/D0n9X1n/SonicTerm/actions/runs/52191834925 attempt 1, job linux-coverage, evidence artifact rust-logic-coverage-evidence-52191834925-1, on x86_64-unknown-linux-gnu on ubuntu22-container/X64 (image ubuntu:22.04) with rustc 1.101.0 (4fe83d837 2026-12-22) and cargo-llvm-cov 0.9.1, at commit fbf0c0a41b25e0c78f6e72cdacde924b76c40178, the test merge of pull-request head 27bd5092a581cd9c7c0ad2dee98bf7069bc8b479.",
   "crates": {
     "sonicterm-app": {
-      "lines": 36754,
-      "covered": 25748,
-      "percent": 70.05
+      "lines": 54570,
+      "covered": 43873,
+      "percent": 80.4
     },
     "sonicterm-block-glyph": {
       "lines": 4812,
@@ -28,9 +28,9 @@
       "percent": 96.65
     },
     "sonicterm-font": {
-      "lines": 6708,
-      "covered": 5051,
-      "percent": 75.3
+      "lines": 6840,
+      "covered": 5497,
+      "percent": 80.37
     },
     "sonicterm-font-config": {
       "lines": 317,
@@ -38,19 +38,19 @@
       "percent": 93.06
     },
     "sonicterm-freetype": {
-      "lines": 76,
-      "covered": 74,
-      "percent": 97.37
+      "lines": 125,
+      "covered": 123,
+      "percent": 98.4
     },
     "sonicterm-gpu": {
-      "lines": 15844,
-      "covered": 9344,
-      "percent": 58.98
+      "lines": 20336,
+      "covered": 13354,
+      "percent": 65.67
     },
     "sonicterm-grid": {
-      "lines": 2494,
-      "covered": 2234,
-      "percent": 89.57
+      "lines": 5162,
+      "covered": 4938,
+      "percent": 95.66
     },
     "sonicterm-io": {
       "lines": 1843,
@@ -63,19 +63,19 @@
       "percent": 53.73
     },
     "sonicterm-logging": {
-      "lines": 2214,
-      "covered": 1841,
-      "percent": 83.15
+      "lines": 2146,
+      "covered": 1819,
+      "percent": 84.76
     },
     "sonicterm-mac": {
-      "lines": 242,
-      "covered": 150,
-      "percent": 61.98
+      "lines": 244,
+      "covered": 165,
+      "percent": 67.62
     },
     "sonicterm-mcp": {
-      "lines": 295,
-      "covered": 207,
-      "percent": 70.17
+      "lines": 411,
+      "covered": 335,
+      "percent": 81.51
     },
     "sonicterm-mcp-server": {
       "lines": 4968,
@@ -93,29 +93,29 @@
       "percent": 89.04
     },
     "sonicterm-text": {
-      "lines": 1431,
-      "covered": 1282,
-      "percent": 89.59
+      "lines": 1555,
+      "covered": 1421,
+      "percent": 91.38
     },
     "sonicterm-types": {
-      "lines": 666,
-      "covered": 634,
-      "percent": 95.2
+      "lines": 893,
+      "covered": 869,
+      "percent": 97.31
     },
     "sonicterm-ui": {
-      "lines": 7166,
-      "covered": 6614,
-      "percent": 92.3
+      "lines": 9057,
+      "covered": 8609,
+      "percent": 95.05
     },
     "sonicterm-vt": {
-      "lines": 2206,
-      "covered": 1953,
-      "percent": 88.53
+      "lines": 5339,
+      "covered": 5157,
+      "percent": 96.59
     },
     "sonicterm-windows": {
-      "lines": 260,
-      "covered": 166,
-      "percent": 63.85
+      "lines": 267,
+      "covered": 177,
+      "percent": 66.29
     }
   },
   "not_measured": {
