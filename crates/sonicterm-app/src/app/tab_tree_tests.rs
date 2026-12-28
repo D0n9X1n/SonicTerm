@@ -32,10 +32,9 @@ fn each_change_draws_a_fresh_revision() {
     seen.push(tree.revision());
     assert!(tree.resize_split(1, Direction::Right, 0.1));
     seen.push(tree.revision());
-    // The vertical divider sits at the split ratio's x; a hit there names it.
-    let seam = tree.splitter_rects(OUTER, 1.0)[0].rect;
-    let hit =
-        tree.hit_splitter(OUTER, 1.0, seam.x + seam.w / 2.0, OUTER.h / 2.0).expect("on the seam");
+    // The vertical divider sits where the second pane starts; a hit there names it.
+    let seam_x = tree.layout(OUTER)[1].1.x;
+    let hit = tree.hit_splitter(OUTER, 1.0, seam_x, OUTER.h / 2.0).expect("on the seam");
     let splitter = hit.id;
     assert!(tree.resize_splitter_by_delta(&splitter, OUTER, 5.0, 0.0));
     seen.push(tree.revision());

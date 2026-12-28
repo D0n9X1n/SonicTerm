@@ -91,7 +91,7 @@ pub struct PaletteLayout {
     /// Index of the highlighted row inside `rows`, if it is visible.
     pub selected_row: Option<usize>,
     /// Marker-free text of the query field: the typed query, or the page's title. The renderer
-    /// places its own caret from [`command_palette_query_caret_prefix`].
+    /// places its own caret from [`super::command_palette_query_display`].
     pub query_label: String,
     /// Dim text shown while an editable query is empty.
     pub query_placeholder: Option<String>,

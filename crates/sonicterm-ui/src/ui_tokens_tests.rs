@@ -37,10 +37,9 @@ fn with_alpha_preserves_unpremultiplied_color() {
 fn palette_derives_from_theme_channels() {
     let theme = Theme::default();
     let palette = UiPalette::from_theme(&theme);
-    assert_eq!(palette.bg_elevated, color::hex(&theme.colors.background.0));
     assert_eq!(palette.text_primary, color::hex(&theme.colors.foreground.0));
     close(palette.selection[3], 0.26);
-    close(palette.border_focus[3], 0.65);
+    close(palette.border_subtle[3], 0.08);
 }
 
 /// In every bundled theme the chrome background (tab bar, status strip, titlebar band) is the

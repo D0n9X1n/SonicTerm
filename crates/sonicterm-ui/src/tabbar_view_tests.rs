@@ -195,25 +195,15 @@ fn insertion_preview_shifts_only_tabs_at_or_after_the_slot() {
 }
 
 #[test]
-fn active_indicator_and_accent_follow_the_active_widget() {
+fn active_indicator_follows_the_active_widget() {
     let layout = TabBarLayout::compute(&tab_bar(&["one", "two"]), 400.0);
     let active = layout.tabs[1].bg_rect;
 
     assert_eq!(layout.active_indicator_rect(), Some(active));
-    assert_eq!(
-        layout.active_accent_rect(),
-        Some(Rect {
-            x: active.x + ACTIVE_TOP_ACCENT_INSET,
-            y: active.y + 1.0,
-            w: active.w - ACTIVE_TOP_ACCENT_INSET * 2.0,
-            h: ACTIVE_TOP_ACCENT_H,
-        })
-    );
 
     let mut stale = layout;
     stale.active = Some(99);
     assert_eq!(stale.active_indicator_rect(), None);
-    assert_eq!(stale.active_accent_rect(), None);
 }
 
 #[test]
@@ -258,8 +248,8 @@ fn drop_slots_switch_at_midpoints_and_insertion_positions_clamp() {
 }
 
 #[test]
-fn tear_out_and_inset_helpers_cover_their_threshold_branches() {
-    // The detector uses the provided bar bounds while inset helpers retain their layout contracts.
+fn tear_out_and_bar_height_cover_their_threshold_branches() {
+    // The detector uses the provided bar bounds; the bar height follows the font size.
     let layout = TabBarLayout::compute(&tab_bar(&["one"]), 400.0);
     assert_eq!(detect_tear_out(3, (12.0, 79.999), &layout), None);
     assert_eq!(
@@ -272,10 +262,6 @@ fn tear_out_and_inset_helpers_cover_their_threshold_branches() {
 
     assert_eq!(tab_bar_height(10.0), 36.0);
     assert_eq!(tab_bar_height(15.0), 42.0);
-    assert_eq!(tab_bar_top_inset(false, 3.0), 3.0);
-    assert_eq!(tab_bar_top_inset(true, 3.0), TAB_BAR_HEIGHT + 3.0);
-    assert_eq!(tab_bar_top_inset_with_titlebar(false, 3.0, 24.0), 27.0);
-    assert_eq!(tab_bar_top_inset_with_titlebar(true, 3.0, 24.0), 67.0);
 }
 
 /// A bar whose tabs carry the content widths the renderer would have stored for them.

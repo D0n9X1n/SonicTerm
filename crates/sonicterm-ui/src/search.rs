@@ -678,39 +678,6 @@ impl SearchState {
         self.update_scroll_request();
     }
 
-    /// Focus the first match that starts strictly after cell (`row`, `col`),
-    /// wrapping to the first match when none does, and request a scroll to it.
-    pub fn next_from(&mut self, row: u32, col: u16) {
-        if self.matches.is_empty() {
-            // When: matches contains no entry after the given cell or anywhere
-            // else, so clear the focus and the scroll request.
-            self.current = None;
-            self.requested_scroll_row = None;
-            return;
-        }
-        self.current =
-            self.matches.iter().position(|hit| (hit.row, hit.col_start) > (row, col)).or(Some(0));
-        self.update_scroll_request();
-    }
-
-    /// Focus the last match that starts strictly before cell (`row`, `col`),
-    /// wrapping to the final match when none does, and request a scroll to it.
-    pub fn prev_from(&mut self, row: u32, col: u16) {
-        if self.matches.is_empty() {
-            // When: matches contains no entry before the given cell, and none
-            // to wrap onto either; clear the focus and scroll request.
-            self.current = None;
-            self.requested_scroll_row = None;
-            return;
-        }
-        self.current = self
-            .matches
-            .iter()
-            .rposition(|hit| (hit.row, hit.col_start) < (row, col))
-            .or_else(|| self.matches.len().checked_sub(1));
-        self.update_scroll_request();
-    }
-
     /// The currently focused match, or `None` when nothing is focused or the
     /// stored index no longer addresses an entry in `matches`.
     pub fn current_match(&self) -> Option<MatchRange> {
@@ -726,30 +693,6 @@ impl SearchState {
         let total = self.matches.len();
         let cur = self.current.map(|index| index + 1).unwrap_or(0);
         format!("{cur} of {total}")
-    }
-
-    /// True if the given match lives in scrollback (above the viewport).
-    pub fn is_in_scrollback(&self, hit: &MatchRange) -> bool {
-        hit.row < self.scrollback_len
-    }
-
-    /// Translate an absolute match row into a visible-row index, or `None`
-    /// when the match is in scrollback (off the viewport).
-    pub fn match_visible_row(&self, hit: &MatchRange) -> Option<u16> {
-        let visible_start = self.scrollback_len;
-        if hit.row < visible_start {
-            // When: hit sits above visible_start in scrollback history, so it has
-            // no on-screen row to report.
-            return None;
-        }
-        let visible_row = hit.row - visible_start;
-        if visible_row < self.visible_rows as u32 {
-            Some(visible_row as u16)
-        } else {
-            // When: visible_row lands past visible_rows, below the viewport captured at
-            // the last refresh, so there is no visible index for it.
-            None
-        }
     }
 
     fn update_scroll_request(&mut self) {

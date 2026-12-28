@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-description = "SonicTerm Terminal — pure-data UI state and layout (tabs, panes, selection, search, palette, overlays, ui_tokens). No winit, no wgpu, no glyphon."
+description = "SonicTerm Terminal — pure-data UI state and layout (tabs, panes, selection, search, palette, overlays, ui_tokens). No winit, no wgpu."
 
 [lints]
 workspace = true
@@ -17,9 +17,7 @@ workspace = true
 sonicterm-types.workspace = true
 sonicterm-cfg.workspace = true
 # sonicterm-grid is a pure-data crate (Grid/Cell/CellFlags) — selection.rs and
-# search.rs need it. This is a deliberate deviation from the PR-5 plan,
-# which listed only {sonicterm-types, sonicterm-cfg}; sonicterm-grid is data-only
-# (no wgpu/winit/glyphon) so the "pure UI state, no GPU" invariant holds.
+# search.rs need it. It depends on neither wgpu nor winit.
 sonicterm-grid.workspace = true
 # The engine behind `regex`: only it can search one part of a text while `^`, `$` and `\b` still see
 # the text around that part. Its features match what `regex` enables.

@@ -126,9 +126,6 @@ pub struct Tab {
     pub marks: TabMarks,
     /// When the tab last newly got each kind of mark, which a visit does not clear; travels with it.
     pub mark_stamps: MarkStamps,
-    /// Path or scheme-like icon hint ("github", "chrome", "bilibili", ...).
-    /// The render layer maps this to a glyph/asset.
-    pub icon_hint: Option<String>,
     /// Latest successful measurement of this tab's drawn content.
     measured: Option<ContentMeasure>,
     /// Measurement the tab bar lays out with. It trails `measured` while the
@@ -154,7 +151,6 @@ impl Tab {
             command: CommandStatus::default(),
             marks: TabMarks::default(),
             mark_stamps: MarkStamps::default(),
-            icon_hint: None,
             measured: None,
             laid_out: None,
         }

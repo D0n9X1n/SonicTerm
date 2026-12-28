@@ -100,7 +100,6 @@ fn search_highlight_and_copy_agree_on_a_decomposed_cluster() {
     let found = search.current_match().expect("the NFC query finds the NFD text");
     assert_eq!(found, MatchRange::on_row(1, 0, 4));
     assert_eq!(search.visible_match_range(0, grid.rows), (0, 1));
-    assert_eq!(search.match_visible_row(&found), Some(1));
     let mut selection = crate::selection::Selection::new(u64::from(found.row), found.col_start);
     selection.extend(u64::from(found.row), found.col_end - 1);
     assert_eq!(selection.as_text(&grid), "cafe\u{301}");

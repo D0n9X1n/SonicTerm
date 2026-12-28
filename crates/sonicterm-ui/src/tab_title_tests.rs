@@ -468,13 +468,6 @@ fn mixed_case(alias: &str) -> String {
 }
 
 #[test]
-fn display_labels_prefix_only_tabs_after_the_first() {
-    assert_eq!(tab_display_label(0, "first"), "first");
-    assert_eq!(tab_display_label(1, "second"), "│ second");
-    assert_eq!(tab_display_label(12, "later"), "│ later");
-}
-
-#[test]
 fn cwd_takes_precedence_and_is_reduced_to_two_components() {
     let title =
         format_tab_title(2, Some("/Users/alice/project/"), Some("NVIM"), Some("ignored raw title"));

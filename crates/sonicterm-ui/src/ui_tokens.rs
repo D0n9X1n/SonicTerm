@@ -1,4 +1,4 @@
-//! Chrome colors from [`UiPalette::from_theme`], compatibility colors and corner radii.
+//! Chrome colors from [`UiPalette::from_theme`].
 //!
 //! Colors are stored as **linear-sRGB premultiplied `[r, g, b, a]`** so they
 //! can be uploaded to wgpu without further conversion. The [`color::hex`]
@@ -17,24 +17,14 @@ pub use palette::{contrast, PaletteColors, HINT_CONTRAST, LABEL_CONTRAST};
 pub struct UiPalette {
     pub accent: [f32; 4],
     pub bg_base: [f32; 4],
-    pub bg_elevated: [f32; 4],
     pub bg_surface: [f32; 4],
     pub bg_hover: [f32; 4],
-    pub bg_active: [f32; 4],
     pub border_subtle: [f32; 4],
-    pub border_strong: [f32; 4],
-    pub border_focus: [f32; 4],
     pub text_primary: [f32; 4],
     pub text_secondary: [f32; 4],
-    pub text_muted: [f32; 4],
-    pub text_faint: [f32; 4],
     pub danger: [f32; 4],
-    pub accent_orange: [f32; 4],
-    pub accent_purple: [f32; 4],
     pub scrim: [f32; 4],
     pub selection: [f32; 4],
-    pub search_match: [f32; 4],
-    pub search_current: [f32; 4],
 }
 
 impl UiPalette {
@@ -45,24 +35,14 @@ impl UiPalette {
     ///   `#7aa2f7` for tokyo-night.
     /// - `bg_base`       — `theme.colors.tab.bar_bg` as the theme sets it: the chrome background
     ///   of the tab bar, status strip and titlebar band.
-    /// - `bg_elevated`   — `theme.colors.background` (i.e. base).
     /// - `bg_surface`    — `theme.colors.background` shifted +5% lightness.
     /// - `bg_hover`      — `foreground` @ 6% alpha.
-    /// - `bg_active`     — accent @ 14% alpha.
     /// - `border_subtle` — `foreground` @ 8% alpha.
-    /// - `border_strong` — `foreground` @ 12% alpha.
-    /// - `border_focus`  — accent @ 65% alpha.
     /// - `text_primary`  — `theme.colors.foreground`.
     /// - `text_secondary`— `foreground` darkened 15%.
-    /// - `text_muted`    — `theme.colors.bright.black`.
-    /// - `text_faint`    — `bright.black` darkened 15%.
     /// - `danger`        — `theme.colors.ansi.red`.
-    /// - `accent_orange` — `theme.colors.bright.yellow`.
-    /// - `accent_purple` — `theme.colors.ansi.magenta`.
     /// - `scrim`         — pure black @ 28% alpha (theme-independent).
     /// - `selection`     — accent @ 26% alpha.
-    /// - `search_match`  — `theme.colors.ansi.yellow` @ 28% alpha.
-    /// - `search_current`— `theme.colors.bright.yellow` @ 42% alpha.
     pub fn from_theme(theme: &Theme) -> Self {
         Self::from_theme_with_strong_focus(theme, false)
     }
@@ -78,35 +58,22 @@ impl UiPalette {
             // saturation rather than the boosted accessibility variant.
             color::hex(&theme_colors.tab.active_fg.0)
         };
-        let bg_elevated = color::hex(&theme_colors.background.0);
         let bg_base = color::hex(&theme_colors.tab.bar_bg.0);
         let bg_surface = color::hex_with_lightness_delta(&theme_colors.background.0, 0.05);
         let fg = color::hex(&theme_colors.foreground.0);
         let text_secondary = color::hex_with_lightness_delta(&theme_colors.foreground.0, -0.15);
-        let muted = color::hex(&theme_colors.bright.black.0);
-        let text_faint = color::hex_with_lightness_delta(&theme_colors.bright.black.0, -0.15);
 
         Self {
             accent,
             bg_base,
-            bg_elevated,
             bg_surface,
             bg_hover: color::with_alpha(fg, 0.06),
-            bg_active: color::with_alpha(accent, 0.14),
             border_subtle: color::with_alpha(fg, 0.08),
-            border_strong: color::with_alpha(fg, 0.12),
-            border_focus: color::with_alpha(accent, 0.65),
             text_primary: fg,
             text_secondary,
-            text_muted: muted,
-            text_faint,
             danger: color::hex(&theme_colors.ansi.red.0),
-            accent_orange: color::hex(&theme_colors.bright.yellow.0),
-            accent_purple: color::hex(&theme_colors.ansi.magenta.0),
             scrim: color::with_alpha(color::hex("#000000"), 0.28),
             selection: color::with_alpha(accent, 0.26),
-            search_match: color::with_alpha(color::hex(&theme_colors.ansi.yellow.0), 0.28),
-            search_current: color::with_alpha(color::hex(&theme_colors.bright.yellow.0), 0.42),
         }
     }
 }
@@ -367,167 +334,6 @@ pub mod color {
             hue_to_rgb(lower, upper, hue - 1.0 / 3.0),
         )
     }
-
-    // --- Token accessors -------------------------------------------------
-    //
-    // These are `pub fn` (not `pub const`) because the sRGB→linear transform
-    // involves `f32::powf`, which is not stable in const context. The
-    // compiler inlines and folds each call.
-    //
-    // DEPRECATED: these constants are baked Tokyo Night values. New code
-    // should derive chrome colors from the active theme via
-    // [`UiPalette::from_theme`] (see crate root).
-
-    /// `#0B0E14` fully opaque — base window background.
-    #[allow(non_snake_case)]
-    #[deprecated(
-        note = "Use UiPalette::from_theme(theme).bg_base — chrome now follows the active theme"
-    )]
-    #[inline]
-    pub fn BG_BASE() -> [f32; 4] {
-        hex("#0B0E14FF")
-    }
-    /// `#10131A` @ 0.92 — elevated chrome (tab bar, overlays).
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BG_ELEVATED() -> [f32; 4] {
-        hex("#10131AEB")
-    }
-    /// `#111520` fully opaque — modal/surface backgrounds.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BG_SURFACE() -> [f32; 4] {
-        hex("#111520FF")
-    }
-    /// `#FFFFFF` @ 0.06 — hover overlay.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BG_HOVER() -> [f32; 4] {
-        hex("#FFFFFF0F")
-    }
-    /// `#7AA2F7` @ 0.14 — active/selected tint.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BG_ACTIVE() -> [f32; 4] {
-        hex("#7AA2F724")
-    }
-    /// `#FFFFFF` @ 0.08 — subtle separator/border.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BORDER_SUBTLE() -> [f32; 4] {
-        hex("#FFFFFF14")
-    }
-    /// `#FFFFFF` @ 0.12 — emphasised border.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BORDER_STRONG() -> [f32; 4] {
-        hex("#FFFFFF1F")
-    }
-    /// `#7AA2F7` @ 0.65 — focused element ring.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn BORDER_FOCUS() -> [f32; 4] {
-        hex("#7AA2F7A6")
-    }
-    /// `#DDE6FF` — primary text.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn TEXT_PRIMARY() -> [f32; 4] {
-        hex("#DDE6FFFF")
-    }
-    /// `#A9B1D6` — secondary text.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn TEXT_SECONDARY() -> [f32; 4] {
-        hex("#A9B1D6FF")
-    }
-    /// `#7F849C` — muted text.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn TEXT_MUTED() -> [f32; 4] {
-        hex("#7F849CFF")
-    }
-    /// `#565F89` — faint text (placeholders, hints).
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn TEXT_FAINT() -> [f32; 4] {
-        hex("#565F89FF")
-    }
-    /// `#7AA2F7` — primary accent (blue).
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn ACCENT_BLUE() -> [f32; 4] {
-        hex("#7AA2F7FF")
-    }
-    /// `#BB9AF7` — secondary accent (purple).
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn ACCENT_PURPLE() -> [f32; 4] {
-        hex("#BB9AF7FF")
-    }
-    /// `#FF9E64` — tertiary accent (orange).
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn ACCENT_ORANGE() -> [f32; 4] {
-        hex("#FF9E64FF")
-    }
-    /// `#F7768E` — destructive/danger.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn DANGER() -> [f32; 4] {
-        hex("#F7768EFF")
-    }
-    /// `#05070D` @ 0.28 — modal scrim.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn SCRIM() -> [f32; 4] {
-        hex("#05070D47")
-    }
-    /// `#7AA2F7` @ 0.26 — text selection highlight.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn SELECTION() -> [f32; 4] {
-        hex("#7AA2F742")
-    }
-    /// `#E0AF68` @ 0.28 — search match highlight.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn SEARCH_MATCH() -> [f32; 4] {
-        hex("#E0AF6847")
-    }
-    /// `#FF9E64` @ 0.42 — current search match highlight.
-    #[allow(non_snake_case)]
-    #[deprecated(note = "Use UiPalette::from_theme(theme) — chrome now follows the active theme")]
-    #[inline]
-    pub fn SEARCH_CURRENT() -> [f32; 4] {
-        hex("#FF9E646B")
-    }
-}
-
-/// Corner-radius scale.
-pub mod radius {
-    pub const SM: f32 = 6.0;
-    pub const MD: f32 = 10.0;
-    pub const LG: f32 = 14.0;
-    pub const XL: f32 = 16.0;
 }
 
 #[cfg(test)]

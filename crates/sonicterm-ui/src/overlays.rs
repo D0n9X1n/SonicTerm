@@ -1,5 +1,4 @@
-//! Pure layout helpers for the three state-only overlays drawn over the
-//! terminal grid:
+//! Pure layout helpers for the overlays drawn over the terminal grid:
 //!
 //! 1. Command palette — centered modal with a query field and a filtered,
 //!    grouped list. State lives in
@@ -7,19 +6,17 @@
 //! 2. Search bar — bottom-right single-line status with `N/M` match
 //!    counter. State lives in [`crate::search::SearchState`] (one per
 //!    tab).
-//! 3. IME preedit — below the cursor, with an underline. State lives in
-//!    [`crate::ime::ImeState`].
+//! 3. Notification bubble and link preview, which carry their own text.
 //!
 //! No GPU types here — these helpers compute coordinates from a viewport
 //! size + the state and return rectangles + label strings. The renderer
-//! turns them into `QuadInstance`s and glyphon `TextArea`s. Pure logic
+//! turns them into `QuadInstance`s and glyph instances. Pure logic
 //! keeps the path covered by unit tests without a wgpu device.
 //!
 //! Coordinate system: physical pixels, origin top-left (the same system
 //! [`crate::tabbar_view`] uses).
 
 use crate::command_palette::CommandPalette;
-use crate::ime::ImeState;
 use crate::search::SearchState;
 use crate::tabbar_view::Rect;
 
@@ -383,20 +380,10 @@ pub fn command_palette_query_display(palette: &CommandPalette, preedit: &str) ->
 
 /// Render the palette query as marker-free display text with any `preedit`
 /// spliced at the caret or over the selection. The renderer draws the caret
-/// at [`command_palette_query_caret_prefix`], so a literal `▏` in the query stays text.
+/// at [`FieldDisplay::caret`], so a literal `▏` in the query stays text.
 #[must_use]
 pub fn command_palette_query_label(palette: &CommandPalette, preedit: &str) -> String {
     command_palette_query_display(palette, preedit).text
-}
-
-/// Portion of the palette query label that precedes the caret, including any
-/// `preedit` text. The renderer measures this string to position the block
-/// caret, so it is cut from the same display mapping as the full query label.
-#[must_use]
-pub fn command_palette_query_caret_prefix(palette: &CommandPalette, preedit: &str) -> String {
-    let mut display = command_palette_query_display(palette, preedit);
-    display.text.truncate(display.caret);
-    display.text
 }
 
 /// Prompt that precedes the query in [`search_bar_label`].
@@ -430,73 +417,6 @@ pub fn search_bar_label(search: &SearchState, preedit: &str) -> String {
     format!("{SEARCH_BAR_PROMPT}{} · {cur}/{total}", display.text)
 }
 
-/// The portion of [`search_bar_label`] that precedes the non-spacing caret:
-/// the `/ ` prompt prefix, committed query prefix, and active preedit.
-/// Measuring this string's width gives the x-offset of the renderer-owned
-/// block before the committed suffix and match counter.
-///
-/// Both the block-cursor renderer (`sonicterm-gpu`) and the OS candidate
-/// area (`sonicterm-app`) measure this same string so they agree on the
-/// caret position regardless of how long the suffix grows.
-#[must_use]
-pub fn search_query_caret_prefix(search: &SearchState, preedit: &str) -> String {
-    let display = search_query_display(search, preedit);
-    format!("{SEARCH_BAR_PROMPT}{}", &display.text[..display.caret])
-}
-
 #[cfg(test)]
 #[path = "overlays_tests.rs"]
 mod overlays_tests;
-/// Layout of the IME preedit popover, placed just below the text cursor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ImePreeditLayout {
-    /// Background rectangle behind the preedit text.
-    pub bg: Rect,
-    /// Underline rectangle drawn at the bottom of `bg`.
-    pub underline: Rect,
-}
-
-impl ImePreeditLayout {
-    /// Place the preedit popover under the cursor cell. `cursor_x` and
-    /// `cursor_y` are the **top-left** of the cursor cell in physical
-    /// pixels; `cell_w` and `cell_h` are the cell size. Returns `None`
-    /// when there is no in-flight preedit text.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub fn compute(
-        ime: &ImeState,
-        cursor_x: f32,
-        cursor_y: f32,
-        cell_w: f32,
-        cell_h: f32,
-        window_w: f32,
-        window_h: f32,
-        scale: f32,
-    ) -> Option<ImePreeditLayout> {
-        let text = ime.preedit();
-        if text.is_empty() {
-            // When: ime holds no in-flight preedit text, so there is no
-            // composition box to draw under the cursor.
-            return None;
-        }
-        // SIZE sub-pads scale; cursor_x/cursor_y and the window clamps are
-        // POSITION terms and stay in window pixels.
-        let size_scale = scale.max(0.01);
-        let char_count = text.chars().count().max(1) as f32;
-        let width = (cell_w * char_count + 12.0 * size_scale).min(window_w.max(40.0));
-        let height = cell_h + 6.0 * size_scale;
-        let mut left = cursor_x;
-        let top = (cursor_y + cell_h).min((window_h - height).max(0.0));
-        if left + width > window_w {
-            left = (window_w - width).max(0.0);
-        }
-        let bg = Rect { x: left, y: top, w: width, h: height };
-        let underline = Rect {
-            x: bg.x + 2.0 * size_scale,
-            y: bg.y + bg.h - 2.0 * size_scale,
-            w: (bg.w - 4.0 * size_scale).max(0.0),
-            h: 2.0 * size_scale,
-        };
-        Some(ImePreeditLayout { bg, underline })
-    }
-}

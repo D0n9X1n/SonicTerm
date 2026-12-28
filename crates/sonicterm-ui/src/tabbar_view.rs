@@ -282,10 +282,6 @@ impl TabWidget {
     }
 }
 
-/// Back-compat alias for older render/test call sites. New code should treat
-/// each value as one whole [`TabWidget`].
-pub type TabRect = TabWidget;
-
 /// What part of the tab bar was clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabHit {
@@ -560,34 +556,6 @@ impl TabBarLayout {
         }
     }
 
-    /// Rect (in the same coordinate space as `self.tabs`) at which the
-    /// renderer should paint the active-tab top-accent bar. Returns
-    /// `None` when there is no active tab in the layout (empty bar) or
-    /// when the active index points past the laid-out tabs (defensive —
-    /// stale state must never paint an accent floating in the empty
-    /// right-edge area of the bar).
-    ///
-    /// The rect is anchored to the active tab's own `bg.x`/`bg.y` — it
-    /// MUST NOT be derived from `active_idx * tab_w`, because the bar
-    /// applies a left padding `BAR_LEFT_PAD` and per-tab spacing
-    /// `TAB_GAP` that the naive multiplication ignores.
-    #[must_use]
-    pub fn active_accent_rect(&self) -> Option<Rect> {
-        let active = self.active_widget()?;
-        // The active indicator must be clipped to the active tab's post-layout
-        // width. Do not derive it from the whole strip or shrink/grow it
-        // independently; wide two-tab Windows layouts exposed that drift as an
-        // orange line overshooting into empty chrome.
-        let scale = (active.bg_rect.h / (TAB_BAR_HEIGHT - 2.0 * TAB_VERT_INSET)).max(0.1);
-        let inset = ACTIVE_TOP_ACCENT_INSET * scale;
-        Some(Rect {
-            x: active.bg_rect.x + inset,
-            y: active.bg_rect.y + 1.0 * scale,
-            w: (active.bg_rect.w - inset * 2.0).max(0.0),
-            h: ACTIVE_TOP_ACCENT_H * scale,
-        })
-    }
-
     /// Full background rect for the active tab indicator/widget. This is the
     /// canonical rect for active-tab ownership; paint variants such as the
     /// 2px top accent derive from it instead of recomputing from tab index.
@@ -784,32 +752,6 @@ fn shrink_widest_to_fit(mut widths: Vec<f32>, budget_px: f32) -> Vec<f32> {
         *width_px = width_px.min(cap_px);
     }
     widths
-}
-
-/// Pure helper computing the top inset reserved above the grid for both
-/// the OS titlebar band (when an integrated titlebar pushes the content
-/// view under the native chrome) and the tab bar. Returns the titlebar
-/// inset alone when the tab bar is hidden, so the grid takes the row the
-/// bar would occupy. Exposed so tests can validate visibility wiring
-/// without needing a live GPU context.
-pub fn tab_bar_top_inset(visible: bool, padding: f32) -> f32 {
-    tab_bar_top_inset_with_titlebar(visible, padding, 0.0)
-}
-
-/// Same as [`tab_bar_top_inset`] but adds a reserved titlebar band on top.
-/// `titlebar_inset` is the height in logical pixels the OS reserves at the
-/// top of the content view (e.g. macOS traffic-lights strip when
-/// `with_fullsize_content_view(true)`). Pass 0 when the OS already keeps
-/// our content below its chrome.
-pub fn tab_bar_top_inset_with_titlebar(visible: bool, padding: f32, titlebar_inset: f32) -> f32 {
-    let bar = if visible {
-        TAB_BAR_HEIGHT + padding
-    } else {
-        // When: visible is false, the bar reserves nothing, so the grid
-        // recovers the row it used to occupy and only padding remains.
-        padding
-    };
-    titlebar_inset + bar
 }
 
 #[cfg(test)]
