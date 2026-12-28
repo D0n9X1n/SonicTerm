@@ -230,15 +230,9 @@ impl Performer {
     /// only the character that triggers a wrap is printed alone, because only a wrap can consume
     /// the scroll region and the styled erase cell.
     pub(super) fn print_ascii_run(&mut self, bytes: &[u8]) {
-        let plain = self.current_hyperlink.is_none()
-            && self.underline_style == UnderlineStyle::Single
-            && self.underline_color.is_none();
         let mut rest = bytes;
         while let Some(&first) = rest.first() {
-            if plain
-                && self.grid.pending_wrap()
-                && self.scroll_top.is_none()
-                && self.scroll_bottom.is_none()
+            if self.grid.pending_wrap() && self.scroll_top.is_none() && self.scroll_bottom.is_none()
             {
                 // Without margins the wrap needs only the fill, and then the run goes on in bulk.
                 self.grid.wrap_pending_line(self.erase_fill_cell());
@@ -252,7 +246,7 @@ impl Performer {
             }
             let (segment, after) = rest.split_at(room.min(rest.len()));
             rest = after;
-            if plain && self.put_ascii_segment(segment) {
+            if self.put_ascii_segment(segment) {
                 // When: put_ascii_segment took the whole segment, nothing in it is left to print.
                 continue;
             }
@@ -264,25 +258,59 @@ impl Performer {
         }
     }
 
-    /// Apply an SGR whose parameters are only digits and semicolons, or change nothing.
-    pub(super) fn apply_plain_sgr(&mut self, text: &[u8]) -> bool {
+    /// Run a whole CSI whose parameters are numbers and separators, when it changes colors, moves the
+    /// cursor or edits cells. Any other changes nothing here and belongs to vte.
+    pub(super) fn run_plain_csi(&mut self, text: &[u8], action: u8) -> bool {
+        // As many values as vte keeps, and for each whether a colon ties it to the one before.
         let mut values = [0u16; 32];
+        let mut tied = [false; 33];
         let mut count = 0;
+        let mut grouped = false;
         for &byte in text {
             match byte {
                 b'0'..=b'9' => {
                     values[count] =
                         values[count].saturating_mul(10).saturating_add(u16::from(byte - b'0'));
                 }
-                b';' if count + 1 < values.len() => count += 1,
+                b';' | b':' if count + 1 < values.len() => {
+                    count += 1;
+                    tied[count] = byte == b':';
+                    grouped |= tied[count];
+                }
                 _ => {
-                    // When: byte is no digit, or one parameter too many, vte decides what it means.
+                    // When: byte is neither, or one value too many, vte decides what it means.
                     return false;
                 }
             }
         }
+        if action != b'm' {
+            // When: action is not `m`, only a function without grouped values is run here.
+            if grouped {
+                return false;
+            }
+            let known = self.edit_screen(char::from(action), values[0], values[1]);
+            if known && action != b'b' {
+                self.reset_last_printed_char();
+            }
+            self.fast_path_ready |= known;
+            return known;
+        }
         self.reset_last_printed_char();
-        self.apply_sgr(values[..=count].iter().map(std::slice::from_ref));
+        let values = &values[..=count];
+        if grouped {
+            // A new parameter starts at each value that no colon ties to the one before.
+            self.apply_sgr(values.chunk_by({
+                let mut next = 0;
+                let tied = &tied;
+                move |_, _| {
+                    next += 1;
+                    tied[next]
+                }
+            }));
+        } else {
+            // When: grouped is false, every value is a parameter of its own.
+            self.apply_sgr(values.iter().map(std::slice::from_ref));
+        }
         self.fast_path_ready = true;
         true
     }
@@ -318,8 +346,25 @@ impl Performer {
 
     /// Write a segment that fits on the cursor's row at once, or return false with nothing changed.
     fn put_ascii_segment(&mut self, segment: &[u8]) -> bool {
-        if !self.grid.try_put_ascii_run(segment, self.fg, self.bg, self.graphic_flags()) {
-            // When: try_put_ascii_run refuses the row, the caller prints each character.
+        let plain = self.current_hyperlink.is_none()
+            && self.underline_style == UnderlineStyle::Single
+            && self.underline_color.is_none();
+        let flags = self.graphic_flags();
+        let taken = if plain {
+            self.grid.try_put_ascii_run(segment, self.fg, self.bg, flags)
+        } else {
+            self.grid.try_put_linked_ascii_run(
+                segment,
+                self.fg,
+                self.bg,
+                flags,
+                self.current_hyperlink,
+                self.underline_style,
+                self.underline_color,
+            )
+        };
+        if !taken {
+            // When: the row refuses the segment, the caller prints each character.
             return false;
         }
         // REP repeats the segment's last character, and an armed tap observes every graphic in order.

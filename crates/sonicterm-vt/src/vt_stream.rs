@@ -269,9 +269,8 @@ impl Parser {
                     };
                     self.performer.clear_decrqss();
                     offset += length;
-                    let parameters = &rest[2..length - 1];
-                    if rest[length - 1] == b'm' && self.performer.apply_plain_sgr(parameters) {
-                        // When: apply_plain_sgr took the sequence, nothing else needs to see it.
+                    if self.performer.run_plain_csi(&rest[2..length - 1], rest[length - 1]) {
+                        // When: run_plain_csi took the sequence, nothing else needs to see it.
                         continue;
                     }
                     self.inner.advance(&mut self.performer, &rest[..length]);

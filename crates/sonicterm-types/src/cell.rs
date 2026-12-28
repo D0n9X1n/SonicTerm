@@ -339,6 +339,19 @@ impl Cell {
         (self.ch, self.fg, self.bg, self.flags) = (plain.ch, plain.fg, plain.bg, plain.flags);
     }
 
+    /// Become a copy of `template`, in the box this cell already owns when both have one. A run of
+    /// linked or underlined text over other such text then allocates nothing.
+    #[doc(hidden)]
+    #[inline]
+    pub fn reuse_with(&mut self, template: &Self) {
+        match (&mut self.fat, &template.fat) {
+            (Some(own), Some(new)) => **own = FatAttributes::clone(new),
+            (own, new) => own.clone_from(new),
+        }
+        (self.ch, self.fg, self.bg, self.flags) =
+            (template.ch, template.fg, template.bg, template.flags);
+    }
+
     /// Heap bytes this cell owns for rare attributes: the box and any cluster text outside it.
     #[doc(hidden)]
     #[inline]

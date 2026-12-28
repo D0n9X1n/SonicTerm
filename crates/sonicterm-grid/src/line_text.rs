@@ -25,12 +25,13 @@ pub(crate) struct RowBuffers {
     codes: Option<Box<PackedRow>>,
     /// A whole row of default blanks.
     blank: Option<Vec<Cell>>,
-    /// Cells of evicted rows that own only a box, which the next combining mark can use.
+    /// Replaced cells that own only a box, which the next combining mark, link or underline color
+    /// can use.
     marked: Vec<Cell>,
 }
 
-/// The most boxes kept: what one full palette can hold.
-const MAX_MARKED_CELLS: usize = MAX_PALETTE_CELLS;
+/// The most boxes kept: about one row of linked text.
+const MAX_MARKED_CELLS: usize = 128;
 
 impl RowBuffers {
     /// Keep the boxes of an evicted packed row, whose buffers the arriving row takes next.
@@ -43,14 +44,35 @@ impl RowBuffers {
             // When: `fat` is zero, no cell owns a box.
             return;
         }
+        // A palette holds at most half of what is kept, which leaves boxes of other rows alone.
+        let limit = self.marked.len().max(MAX_PALETTE_CELLS);
         for index in (0..row.cells.len()).rev() {
-            if self.marked.len() < MAX_MARKED_CELLS
-                && row.cells[index].rare_heap_bytes() == MARK_BOX_BYTES
-            {
+            if self.marked.len() < limit && row.cells[index].rare_heap_bytes() == MARK_BOX_BYTES {
                 self.marked.push(row.cells.swap_remove(index));
                 row.fat -= MARK_BOX_BYTES as u32;
             }
         }
+    }
+
+    /// Put `cell` in the place of `slot`, and keep a box that `slot` owned.
+    #[inline]
+    pub(crate) fn replace(&mut self, slot: &mut Cell, cell: Cell) {
+        let old = std::mem::replace(slot, cell);
+        if self.marked.len() < MAX_MARKED_CELLS && old.rare_heap_bytes() == MARK_BOX_BYTES {
+            self.marked.push(old);
+        }
+    }
+
+    /// Make `slot` a copy of `template`, which owns a box, without allocating one when either `slot`
+    /// has a box or one is kept here.
+    #[inline]
+    pub(crate) fn copy_boxed(&mut self, slot: &mut Cell, template: &Cell) {
+        if !slot.has_fat() {
+            if let Some(kept) = self.marked.pop() {
+                *slot = kept;
+            }
+        }
+        slot.reuse_with(template);
     }
 
     /// Keep `cells`, a whole row of default blanks, unless one is already waiting.
@@ -111,6 +133,17 @@ pub(crate) fn character_columns(character: char) -> usize {
 }
 
 impl Line {
+    /// Move the boxes this flat row's cells own into `buffers`, before all of them are replaced.
+    pub(crate) fn keep_boxes(&mut self, buffers: &mut RowBuffers) {
+        if self.row.unboxed() || !matches!(self.row.storage(), LineStorage::Flat(_)) {
+            // When: the row is unboxed or not Flat, there is no box to move.
+            return;
+        }
+        for slot in self.as_vec_mut().iter_mut().filter(|slot| slot.has_fat()) {
+            buffers.replace(slot, Cell::default());
+        }
+    }
+
     /// Whether this is a flat row of default blanks that can become a text row.
     #[inline]
     pub(crate) fn starts_text(&self) -> bool {

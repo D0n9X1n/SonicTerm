@@ -916,6 +916,9 @@ mod vt_capture;
 #[path = "vt_dispatch.rs"]
 mod vt_dispatch;
 
+#[path = "vt_edits.rs"]
+mod vt_edits;
+
 #[path = "vt_osc.rs"]
 mod vt_osc;
 

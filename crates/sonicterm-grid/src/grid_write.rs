@@ -134,7 +134,7 @@ impl Grid {
             for (cell, &byte) in cells.iter_mut().zip(bytes) {
                 if overwrite == Overwrite::Dropping {
                     // The replaced cell may own rare attributes.
-                    *cell = template.clone();
+                    self.row_buffers.replace(cell, template.clone());
                 } else {
                     // When: `overwrite` is not Dropping, the replaced cell owns nothing.
                     crate::line::stamp_cell(cell, &template);
@@ -143,6 +143,55 @@ impl Grid {
             }
         }
         line.restore_facts(facts, start, end, plain);
+        line.set_content_seq(stamp);
+        self.finish_run(row, end, bytes.len() as u64);
+        true
+    }
+
+    /// [`Self::try_put_ascii_run`] for text with a link, an underline color or an underline style.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_put_linked_ascii_run(
+        &mut self,
+        bytes: &[u8],
+        fg: Color,
+        bg: Color,
+        flags: CellFlags,
+        hyperlink: Option<HyperlinkId>,
+        underline_style: UnderlineStyle,
+        underline_color: Option<Color>,
+    ) -> bool {
+        if bytes.is_empty()
+            || self.pending_wrap
+            || bytes.len() > usize::from(self.cols.saturating_sub(self.cursor.col))
+            || printable_ascii_len(bytes) != bytes.len()
+        {
+            // When: bytes are not a single printable span, leave wrap and controls to the parser.
+            return false;
+        }
+        let row = self.cursor.row;
+        let start = usize::from(self.cursor.col);
+        let end = start + bytes.len();
+        self.expand_text_row(row);
+        let line = self.visible[usize::from(row)].read();
+        let crate::line::LineStorage::Flat(cells) = line.storage() else {
+            // When: the line is not Flat, let the scalar writer expand it on demand.
+            return false;
+        };
+        if overwrite_kind(line, cells, start, end) == Overwrite::Repair {
+            // When: a wide pair is in the run, a neighboring column can need a repair.
+            return false;
+        }
+        let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);
+        let mut template = Cell::plain(' ', fg, bg, flags);
+        Self::apply_rare_attrs(&mut template, hyperlink, underline_style, underline_color);
+        let stamp = self.stamp_after(bytes.len() as u64);
+        let line = self.visible[usize::from(row)].edit();
+        let (cells, facts) = line.run_cells_mut(start, end);
+        for (cell, &byte) in cells.iter_mut().zip(bytes) {
+            self.row_buffers.copy_boxed(cell, &template);
+            cell.ch = char::from(byte);
+        }
+        line.restore_facts(facts.boxed_if(template.has_fat()), start, end, false);
         line.set_content_seq(stamp);
         self.finish_run(row, end, bytes.len() as u64);
         true

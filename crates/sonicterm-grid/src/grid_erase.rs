@@ -77,7 +77,9 @@ impl Grid {
     pub fn erase_line_with(&mut self, fill: Cell) {
         let row = self.cursor.row as usize;
         if !self.blank_text_row(row, 0, &fill) {
-            self.visible[row].edit_cells().fill_all(fill);
+            let line = self.visible[row].edit_cells();
+            line.keep_boxes(&mut self.row_buffers);
+            line.fill_all(fill);
         }
         self.mark_row(row as u16);
         self.content_changed_row(row as u16);
