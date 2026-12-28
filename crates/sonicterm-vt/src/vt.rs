@@ -214,6 +214,9 @@ pub enum VtEvent {
     /// escape sequence. Decoding/uploading it into the renderer is handled by
     /// higher layers.
     Media(MediaEvent),
+    /// An erase cleared cells that inline images may cover, or kitty's delete-all named them; the
+    /// host removes those images. Raised only in a pane that has received an image.
+    ImagesErased(ImageErase),
     /// DEC private mode ?25 — host should show/hide the cursor.
     CursorVisibility(bool),
     /// DECSCUSR (`CSI Ps SP q`) or RIS changed the program's cursor request; `None` restores the
@@ -263,43 +266,6 @@ struct MediaCapture {
     /// This capture's claim on its parser's staging pool, released when the
     /// capture is dropped or destructured into an event.
     reservation: StagingReservation,
-}
-
-/// Inline-media escape protocol.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaProtocol {
-    /// Sixel graphics payload from `DCS ... q`.
-    Sixel,
-    /// iTerm2 `OSC 1337 ; File=... : <base64>` inline file/image payload.
-    Iterm2File,
-    /// Kitty graphics payload from `APC G...`.
-    Kitty,
-}
-
-/// Captured media payload plus protocol metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MediaEvent {
-    /// Protocol that produced this payload.
-    pub protocol: MediaProtocol,
-    /// Cursor row when the media sequence completed.
-    pub row: u16,
-    /// Cursor column when the media sequence completed.
-    pub col: u16,
-    /// Protocol-specific metadata before the binary/base64 payload. For Kitty
-    /// this is the comma-separated control section; for iTerm2 this is the
-    /// `File=...` attribute section; for Sixel this is currently empty.
-    pub metadata: String,
-    /// Raw protocol payload bytes, capped at 16 MiB to keep untrusted PTY output
-    /// from growing memory without bound.
-    ///
-    /// Always the whole payload the sequence carried. A payload that could not
-    /// be staged whole is not dispatched at all — see
-    /// [`Parser::cancel_capture`] for why a fragment is worse than nothing —
-    /// so a consumer never has to ask whether what it received is complete.
-    pub data: Vec<u8>,
-    /// The grid's [`Grid::lines_scrolled`] when the sequence completed, so the host can move an
-    /// image anchored at `row` up with the text it was drawn beside as the screen scrolls.
-    pub scroll_mark: u64,
 }
 
 /// Command lifecycle events surfaced from OSC 133 shell-integration markers.
@@ -841,6 +807,10 @@ struct Performer {
     /// Set when a Sixel or iTerm2 image is queued, ending the advance prefix after it so the host
     /// moves the cursor past the image before the text after it is parsed.
     image_yield: bool,
+    /// Set by the first media event: until then an erase has no image to remove.
+    may_hold_images: bool,
+    /// The last erase the host was told, until a later media event: repeating it removes nothing.
+    told_image_erase: Option<ImageErase>,
 }
 
 /// Maximum depth of the kitty keyboard flag stack. The protocol allows nested
@@ -920,6 +890,9 @@ mod vt_kitty_cursor;
 #[path = "vt_image_cursor.rs"]
 mod vt_image_cursor;
 
+#[path = "vt_media.rs"]
+mod vt_media;
+
 #[path = "vt_tap.rs"]
 mod vt_tap;
 
@@ -945,6 +918,7 @@ pub use vt_kitty_clipboard::{
     MAX_KITTY_CLIPBOARD_MIME_BYTES, MAX_KITTY_CLIPBOARD_PACKET_BYTES,
     MAX_KITTY_CLIPBOARD_PASSWORD_BYTES,
 };
+pub use vt_media::{EraseScope, ImageErase, MediaEvent, MediaProtocol};
 pub use vt_pointer_shape::{pointer_shape_of_snapshot, PointerShape};
 pub use vt_program_status::{
     ProgramStatus, StatusKind, StatusRecord, StatusState, StatusSummary, StatusTop,

@@ -128,7 +128,7 @@ fn malformed_values_are_invalid_and_unknown_keys_are_ignored() {
 
 #[test]
 fn delete_selectors_map_to_the_supported_subset() {
-    // The id selectors distinguish keeping pixels from freeing them; d=a is unsupported.
+    // Each selector distinguishes keeping pixels from freeing them; d=c is unsupported.
     let by_id = KittyCommand::parse(b"a=d,d=i,i=2").expect("valid");
     assert_eq!((by_id.action, by_id.delete), (KittyAction::Delete, Some(KittyDelete::ById)));
     assert_eq!(
@@ -136,9 +136,23 @@ fn delete_selectors_map_to_the_supported_subset() {
         Some(KittyDelete::ByIdFree)
     );
     assert_eq!(
-        KittyCommand::parse(b"a=d,d=a").expect("valid").delete,
+        KittyCommand::parse(b"a=d,d=c").expect("valid").delete,
         Some(KittyDelete::Unsupported)
     );
+    // Without a selector a delete names every visible placement; no other action does.
+    for (control, frees) in [
+        ("a=d", Some(false)),
+        ("a=d,d=a", Some(false)),
+        ("a=d,d=A", Some(true)),
+        ("a=d,d=i,i=2", None),
+        ("a=d,d=c", None),
+        ("a=p,i=2", None),
+    ] {
+        let command = KittyCommand::parse(control.as_bytes()).expect("valid");
+        assert_eq!(command.deletes_visible(), frees, "{control}");
+        let text = command.control_text();
+        assert_eq!(KittyCommand::parse(text.as_bytes()).unwrap().delete, command.delete);
+    }
 }
 
 #[test]

@@ -193,7 +193,7 @@ fn deleting_one_placement_keeps_the_others_and_their_pixels() {
 
 #[test]
 fn unsupported_delete_selectors_change_nothing() {
-    // d=a/A depend on what is visible, which this subset does not decide; they are ignored.
+    // d=a/A reach the host as an erase of the screen, so as commands they decide nothing here.
     let mut images = Vec::new();
     let _ = apply_kitty(&mut images, KittyOp::Transmit(command("a=T,i=5"), pixels(1, 4), None));
     let _ = apply_kitty(&mut images, KittyOp::Delete(command("a=d,d=A")));

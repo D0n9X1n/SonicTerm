@@ -602,7 +602,7 @@ mod media_store;
 pub(super) use media_kitty::INFLATE_CALLS;
 #[cfg(test)]
 pub(super) use media_kitty::MAX_KITTY_PLACEMENTS;
-pub(super) use media_kitty::{apply_kitty, KittyError, KittyOp};
+pub(super) use media_kitty::{apply_kitty, erase_images, KittyError, KittyOp};
 pub(super) use media_store::{ImageList, MediaBatch};
 pub use media_store::{InlineImageStore, MediaSnapshot};
 

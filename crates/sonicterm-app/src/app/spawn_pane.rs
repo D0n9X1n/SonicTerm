@@ -649,6 +649,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
     let mut reply_batch = Vec::new();
     // The batch's last OSC 7501 summary; a reply can split a batch, and it is sent once at its end.
     let mut program_status = None;
+    let mut pending_erases = media_batch::PendingErases::default();
     let counters = handles.frame_counters.as_ref();
     if let Some(counters) = counters {
         // the App's gate is on, a nonempty batch counts once however often it takes the lock.
@@ -698,11 +699,10 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             publish_sync_output(handles, sync_state, &mut now);
             sync_latch.note_section(sync_state);
             // Only media sections need a store fence. The batch commits after moves and replies.
-            media_origin =
-                result.1.iter().any(|event| matches!(event, VtEvent::Media(_))).then(|| {
-                    let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
-                    super::media::MediaBatch::capture(&parser, next)
-                });
+            media_origin = result.1.iter().any(media_batch::is_media).then(|| {
+                let next = handles.output_generation.load(Ordering::Relaxed).saturating_add(1);
+                super::media::MediaBatch::capture(&parser, next)
+            });
             let released_at = before_lock.map(|_| now());
             // Read under the lock: the stream still open, and the inbox only when this section
             // raised clipboard events, so a section without them takes no extra reference.
@@ -801,7 +801,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
                     };
                     command_side_effects.push(super::PaneCommandEvent { event, at, duration });
                 }
-                VtEvent::Media(media) => media_events.push(media),
+                VtEvent::Media(_) | VtEvent::ImagesErased(_) => media_events.push(event),
                 VtEvent::Progress(report) => progress = Some(report),
                 VtEvent::ProgramStateReset => {
                     // RIS releases an open OSC 5522 write silently, at its place in the section.
@@ -848,7 +848,8 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
         let kitty_status = kitty.status;
 
         let (kitty_replies, cursor_moves) = media_origin.map_or_else(Default::default, |origin| {
-            media_batch::apply_batch_media(handles, media_events, &mut decode_media, origin)
+            let erases = &mut pending_erases;
+            media_batch::apply_batch_media(handles, media_events, erases, &mut decode_media, origin)
         });
         if !cursor_moves.is_empty() {
             // The image lock is released, so the parser is locked alone, before the next prefix is
@@ -882,6 +883,7 @@ fn process_pane_vt_batch_with<Bytes, Decode, Emit, Now, Send>(
             break;
         }
     }
+    pending_erases.finish(handles);
     if let Some(summary) = program_status {
         emit_event(UserEvent::ProgramStatus { pane_id: handles.pane_id, summary });
     }

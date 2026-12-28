@@ -1365,7 +1365,7 @@ packaged console runtime; see [Local PTY contract](#local-pty-contract)):
 | Chunking | `m=1` … `m=0`; text between chunks prints normally |
 | Placement | at the cursor, or virtual (`U=1`) through U+10EEEE placeholder cells, in a `c` x `r` cell box; at most 1,024 placements per pane (`ENOSPC` past it) |
 | Cursor | moves past a direct placement, as in kitty; `C=1` keeps it still |
-| Deletion | `d=i`/`d=I` select by id, `d=n`/`d=N` by number. Lowercase keeps data; uppercase frees it after the last placement. `p` limits deletion to one placement. |
+| Deletion | `d=a`/`d=A` select every placement on the screen, and so does `a=d` without `d`; `d=i`/`d=I` select by id, `d=n`/`d=N` by number. Lowercase keeps data; uppercase frees it after the last placement. `p` limits a delete by id or number to one placement. |
 | Replies | `i=<id>` or `I=<number>`, both when resolved, then optional `p=<p>` and `;OK` or `;ECODE:…` inside a graphics APC. `q=1` drops `OK`; `q=2` drops all. |
 
 A transmit with `I` gets a fresh nonzero id. Reusing a number keeps the earlier
@@ -1374,8 +1374,7 @@ not the last placement. An unknown number returns `ENOENT` on place. Commands
 cannot supply both `i` and `I`. Deletes are silent. A query without `i` is
 ignored without decoding or replying.
 
-Animation, composition and other delete selectors (including the visibility-based `a`/`A`) are not
-supported. A control section that does not parse, or a key outside its domain
+Animation, composition and other delete selectors are not supported. A control section that does not parse, or a key outside its domain
 (`m=2`, `q=3`, `U=2`), is refused with `EINVAL` when it names an image and is
 never drawn.
 
@@ -1482,6 +1481,21 @@ back. A scroll inside DECSTBM margins does not move it. An image is shown only
 on the screen it was drawn on: the primary screen's images are hidden while the
 alternate screen is active, and the alternate screen's images are not shown after
 leaving it.
+
+Erasing the display removes images of every protocol, with their data, on the screen that was erased:
+
+| Sequence | Images removed |
+| --- | --- |
+| `CSI J`, `CSI 1 J` | those whose cells on the screen are all in the erased part. An image that starts above the cursor stays after `CSI J`, so a prompt that clears below itself keeps the image above it. |
+| `CSI 2 J`, RIS (`ESC c`) | those with a row on the screen, also when the rest is in history |
+| `CSI 3 J` | those whose rows are all in history |
+
+Images in history stay when the screen is erased, and `CSI 3 J` does nothing on the alternate screen.
+Erasing a line or characters, and inserting or deleting lines, removes no image. An image stored without being shown,
+and a virtual placement, stay too: the erase cleared the placeholder cells that drew it. kitty's delete of
+all visible placements takes the same placements as `CSI 2 J`, but no Sixel or iTerm2 image.
+An erase waits for the next image of the same output batch and is applied with it, so a program
+that erases and redraws its image in every frame shows no gap while the new image decodes.
 
 A Sixel or iTerm2 image is drawn at its decoded pixel size and covers the cells
 those pixels span on the pane's cell size. After a Sixel image the cursor stays

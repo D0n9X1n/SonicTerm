@@ -431,6 +431,11 @@ impl Parser {
         row: u16,
         col: u16,
     ) {
+        if let Some(free) = command.deletes_visible() {
+            // When: deletes_visible names the whole screen, the host needs its rows, as for an erase.
+            self.performer.delete_visible_placements(free);
+            return;
+        }
         let metadata = self.apc_metadata_of(&command);
         let Some(capture) = payload else {
             // When: payload is None, a place or delete carries no image and dispatches with no data.

@@ -7,7 +7,9 @@
 //! buffer and `id` when an image has several placements, and retention counts that buffer once.
 
 use sonicterm_render_model::{InlineImage, KittyShow, KittyTag};
-use sonicterm_vt::vt::{KittyAction, KittyCommand, KittyDelete, MediaEvent};
+use sonicterm_vt::vt::{
+    EraseScope, ImageErase, KittyAction, KittyCommand, KittyDelete, MediaEvent,
+};
 
 use super::{
     decode_encoded_image, inline_image_decode_dimensions_allowed, rgba_to_retained_bgra, ImageList,
@@ -343,8 +345,8 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
             newest_id(images.view(), command.image_number),
             command.delete == Some(KittyDelete::ByNumberFree),
         ),
-        Some(KittyDelete::Unsupported) | None => {
-            // When: delete names another selector, this subset ignores it rather than guessing at visibility.
+        Some(KittyDelete::Visible | KittyDelete::VisibleFree | KittyDelete::Unsupported) | None => {
+            // When: delete names the visible placements, the parser raised it as an erase; others are ignored.
             return Vec::new();
         }
     };
@@ -372,18 +374,54 @@ fn delete(images: &mut impl ImageList, command: &KittyCommand) -> Vec<InlineImag
         removed.extend(take_where(images, |entry| tag_of(entry).image_id == id));
     } else if !still_placed {
         // When: still_placed is false without free, the data stays as an unshown upload.
-        if let (false, Some(mut kept)) = (has_upload, removed.pop()) {
-            let source_px = tag_of(&kept).source_px;
-            kept.kitty = Some(KittyTag {
-                image_id: id,
-                image_number: tag_of(&kept).image_number,
-                placement_id: 0,
-                show: KittyShow::Upload,
-                source_px,
-                source_rect: [0, 0, source_px.0, source_px.1],
-            });
-            images.edit().push(kept);
+        if let (false, Some(kept)) = (has_upload, removed.pop()) {
+            images.edit().push(into_upload(kept));
         }
+    }
+    removed
+}
+
+/// A deleted placement's entry as the unshown upload that keeps its image's data.
+fn into_upload(mut entry: InlineImage) -> InlineImage {
+    let tag = tag_of(&entry);
+    entry.kitty = Some(KittyTag {
+        placement_id: 0,
+        show: KittyShow::Upload,
+        source_rect: [0, 0, tag.source_px.0, tag.source_px.1],
+        ..tag
+    });
+    entry
+}
+
+/// Remove the images `erase` covers, returning the entries for the caller to drop after it releases
+/// the image lock. Uploads are not on the screen, and a virtual placement draws only through the
+/// placeholder cells, which the erase already cleared, so both stay. A list with no covered image is
+/// only read.
+pub(in crate::app) fn erase_images(
+    images: &mut impl ImageList,
+    erase: &ImageErase,
+) -> Vec<InlineImage> {
+    let text = erase.scope() == EraseScope::Text;
+    let mut removed = take_where(images, |entry| {
+        let (boxed, source_px) = match entry.kitty {
+            Some(KittyTag { show: KittyShow::Anchored { cols, rows }, source_rect, .. }) => {
+                ((cols, rows), (source_rect[2], source_rect[3]))
+            }
+            None if text => ((0, 0), (entry.width, entry.height)),
+            _ => {
+                // When: the entry is not drawn at its anchor, or is no kitty image a kitty delete names.
+                return false;
+            }
+        };
+        erase.covers((entry.row, entry.col, entry.scroll_mark), boxed, source_px)
+    });
+    if erase.scope() == EraseScope::KittyPlacements && !removed.is_empty() {
+        // The scope keeps data: one entry of each addressable image left unplaced stays as an upload.
+        let mut held: std::collections::HashSet<u32> =
+            images.view().iter().map(|entry| tag_of(entry).image_id).collect();
+        held.insert(0);
+        let kept = removed.extract_if(.., |entry| held.insert(tag_of(entry).image_id));
+        images.edit().extend(kept.map(into_upload));
     }
     removed
 }

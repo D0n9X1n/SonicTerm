@@ -120,6 +120,8 @@ impl Performer {
             kitty_kbd_flags: [Vec::new(), Vec::new()],
             pointer_shape: super::vt_pointer_shape::PointerShapeState::default(),
             image_yield: false,
+            may_hold_images: false,
+            told_image_erase: None,
         }
     }
 
@@ -132,16 +134,6 @@ impl Performer {
         let top = self.scroll_top.unwrap_or(0);
         let bot = self.scroll_bottom.unwrap_or(rows.saturating_sub(1));
         (top, bot)
-    }
-
-    /// Queue a media event stamped with the grid's scroll count, so the host can keep an image
-    /// anchored at the event's row beside the text it was drawn with as the screen scrolls.
-    pub(super) fn push_media(&mut self, mut event: MediaEvent) {
-        event.scroll_mark = self.grid.lines_scrolled();
-        // A Sixel or iTerm2 image ends the prefix; a kitty command decides that itself.
-        self.image_yield |=
-            matches!(event.protocol, MediaProtocol::Sixel | MediaProtocol::Iterm2File);
-        self.events.push(VtEvent::Media(event));
     }
 
     /// The row `count` rows up, stopping at the scroll region's top margin, or at the first row
@@ -639,6 +631,7 @@ impl Performer {
             self.grid.leave_alt_screen();
         }
         self.grid.erase_screen_with(Cell::default());
+        self.erase_images_in_display(2, (0, 0));
         self.grid.goto(0, 0);
         // The alternate screen's state left with it above; the primary's resets.
         self.grid.reset_semantic();

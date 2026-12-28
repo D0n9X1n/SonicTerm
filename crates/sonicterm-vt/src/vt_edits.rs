@@ -83,6 +83,7 @@ impl Performer {
                         // When: mode is not a defined ED operation, preserve every cell instead of erasing an unintended region.
                     }
                 }
+                self.erase_images_in_display(mode, (cursor_row, cursor_col));
             }
             'K' => {
                 let mode = first;

@@ -38,6 +38,10 @@ pub enum KittyMedium {
 /// Which images a delete command removes (`d=`), for the selectors this subset supports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KittyDelete {
+    /// `d=a`: remove every placement on the screen, keeping the data. The protocol default.
+    Visible,
+    /// `d=A`: also free the data of an image left without a placement.
+    VisibleFree,
     /// `d=i`: remove the image's placements, keeping its data.
     ById,
     /// `d=I`: remove the image's placements and free its data once nothing places it.
@@ -91,7 +95,7 @@ pub struct KittyCommand {
     pub virtual_placement: bool,
     /// Leave the cursor where it is after displaying the image (`C=1`).
     pub no_cursor_move: bool,
-    /// Delete selector, for `a=d`. `None` defaults to kitty's `a`, which is unsupported here.
+    /// Delete selector, for `a=d`. `None` means kitty's default, `a`.
     pub delete: Option<KittyDelete>,
     /// Whether the command carried only `m` and `q` keys, so it can continue an open transfer.
     pub continuation_only: bool,
@@ -226,6 +230,8 @@ impl KittyCommand {
                 b"C" => command.no_cursor_move = flag(value, 1)? == 1,
                 b"d" => {
                     command.delete = Some(match value {
+                        b"a" => KittyDelete::Visible,
+                        b"A" => KittyDelete::VisibleFree,
                         b"i" => KittyDelete::ById,
                         b"I" => KittyDelete::ByIdFree,
                         b"n" => KittyDelete::ByNumber,
@@ -309,6 +315,8 @@ impl KittyCommand {
         // A delete selector is written back so the host reads the same deletion.
         if let Some(delete) = self.delete {
             text.push_str(match delete {
+                KittyDelete::Visible => ",d=a",
+                KittyDelete::VisibleFree => ",d=A",
                 KittyDelete::ById => ",d=i",
                 KittyDelete::ByIdFree => ",d=I",
                 KittyDelete::ByNumber => ",d=n",
@@ -317,6 +325,17 @@ impl KittyCommand {
             });
         }
         text
+    }
+
+    /// For a delete of every visible placement, whether it also frees the images' data.
+    #[must_use]
+    pub fn deletes_visible(&self) -> Option<bool> {
+        match self.delete {
+            _ if self.action != KittyAction::Delete => None,
+            None | Some(KittyDelete::Visible) => Some(false),
+            Some(KittyDelete::VisibleFree) => Some(true),
+            Some(_) => None,
+        }
     }
 
     /// Whether this command's payload is image data the stream must stage.

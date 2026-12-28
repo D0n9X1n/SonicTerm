@@ -9,6 +9,8 @@ grid through the terminal model.
 - `vt.rs` - parser, control sequence handling, terminal state mutation.
 - `vt/staging.rs` - media-capture staging pools (`CaptureStagingPool`) and
   per-capture reservations.
+- `vt_media.rs` - media events and `ImageErase`: the cells an ED, RIS or kitty delete-all cleared,
+  sent to the host once and only in a pane that has received an image. The host owns the images.
 - `vt_kitty_clipboard.rs` - OSC 5522 metadata grammar (strict Base64 fields, Ghostty's bounds,
   sanitized ids, overflow classification from complete metadata only), status replies, and the
   raw collector that holds one whole `5522;` packet (1 MiB wire cap) until BEL/ST, queues a valid
