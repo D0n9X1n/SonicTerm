@@ -29,11 +29,12 @@ fn row_lookup_returns_home_relative_path_with_cell_span() {
 #[test]
 fn row_lookup_returns_contextual_bare_name_span() {
     let row = ascii_row("drwxr-xr-x user 18 Aug 12:30 sonicterm");
-    let found = bare_target_at_row_cell(&row, 34, PathStyle::Posix)
+    let candidates = row_target_candidates_at_cell(&row, 34, PathStyle::Posix, true);
+    let found = candidates
+        .iter()
+        .find(|found| found.matched.target == DetectedTarget::BareName("sonicterm".into()))
         .expect("bare directory name under column");
-    assert_eq!(found.start_col, 29);
-    assert_eq!(found.end_col, 38);
-    assert_eq!(found.matched.target, DetectedTarget::BareName("sonicterm".into()));
+    assert_eq!((found.start_col, found.end_col), (29, 38));
 }
 
 /// Contextual bare names require the exact pane's trusted local OSC 7 directory.

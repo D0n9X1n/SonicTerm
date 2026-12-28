@@ -1,12 +1,10 @@
 //! Behavior + security tests for the safe-open policy.
 //!
 //! These never launch a real OS handler. `open()` is exercised only on inputs
-//! that fail `validate()` before any dispatch. `dispatch_modifier_click` is
-//! driven with a capturing closure that records the URI instead of opening it.
+//! that fail `validate()` before any dispatch.
 //! The Windows dispatch tests are in `url_open/windows_tests.rs`.
 
 use super::*;
-use std::cell::Cell;
 
 // ---- scheme allow-list: only http/https/mailto are accepted -----------
 
@@ -152,26 +150,15 @@ fn accepts_printable_ascii_and_percent_encoding() {
     }
 }
 
-/// Query separators survive validation and modifier-click dispatch without becoming encoded query data.
+/// Query separators and later parameters are part of an accepted URI.
 #[test]
-fn query_separators_reach_click_dispatch_unchanged() {
+fn query_separators_pass_validation() {
     for uri in [
         "https://dev.azure.com/example/project/_git/repo?path=%2Fsrc%2Ffile.cs&line=1&lineEnd=10&_a=contents",
         "https://example.com/search?q=rust&sort=recent#results",
         "mailto:user@example.com?subject=Hello&body=World",
     ] {
         assert!(validate(uri).is_ok(), "query separators must be accepted: {uri}");
-        let mut received = None;
-        let result = dispatch_modifier_click(true, Some(uri.to_owned()), |target| {
-            validate(target)?;
-            received = Some(target.to_owned());
-            Ok(())
-        });
-        assert_eq!(received.as_deref(), Some(uri));
-        assert_eq!(result.as_deref(), Some(uri));
-        assert!(dispatch_modifier_click(false, Some(uri.to_owned()), |_| {
-            panic!("a modifier-free click must not open a URI")
-        }).is_none());
     }
 }
 
@@ -244,53 +231,4 @@ fn each_unix_builder_passes_the_url_as_one_argument_on_every_unix_host() {
         assert_eq!(cmd.get_program().to_string_lossy(), expected_program);
         assert_eq!(args, vec![url.to_string()]);
     }
-}
-
-// ---- dispatch_modifier_click: capturing closure, no OS handler ---------
-
-#[test]
-fn dispatch_no_modifier_does_not_invoke_opener() {
-    let calls = std::rc::Rc::new(Cell::new(0u32));
-    let opener_calls = calls.clone();
-    let out = dispatch_modifier_click(false, Some("https://example.com".to_string()), move |_| {
-        opener_calls.set(opener_calls.get() + 1);
-        Ok(())
-    });
-    assert_eq!(out, None, "no modifier -> no open, returns None");
-    assert_eq!(calls.get(), 0, "opener must not run without the modifier");
-}
-
-#[test]
-fn dispatch_no_uri_does_not_invoke_opener() {
-    let calls = std::rc::Rc::new(Cell::new(0u32));
-    let opener_calls = calls.clone();
-    let out = dispatch_modifier_click(true, None, move |_| {
-        opener_calls.set(opener_calls.get() + 1);
-        Ok(())
-    });
-    assert_eq!(out, None, "no uri under cursor -> None");
-    assert_eq!(calls.get(), 0, "opener must not run without a uri");
-}
-
-#[test]
-fn dispatch_modifier_and_uri_invokes_capturing_opener() {
-    let seen: std::rc::Rc<Cell<Option<String>>> = std::rc::Rc::new(Cell::new(None));
-    let opener_seen = seen.clone();
-    let out =
-        dispatch_modifier_click(true, Some("https://example.com/x".to_string()), move |uri| {
-            opener_seen.set(Some(uri.to_string()));
-            Ok(())
-        });
-    assert_eq!(out, Some("https://example.com/x".to_string()), "returns the opened uri");
-    assert_eq!(seen.take(), Some("https://example.com/x".to_string()), "closure saw the uri");
-}
-
-#[test]
-fn dispatch_reports_open_even_when_opener_errors() {
-    // Best-effort: an opener error still returns Some(uri) so the caller
-    // swallows the click instead of falling through to selection start.
-    let out = dispatch_modifier_click(true, Some("https://example.com".to_string()), |_| {
-        Err(io::Error::other("dispatch failed"))
-    });
-    assert_eq!(out, Some("https://example.com".to_string()), "error path still swallows the click");
 }

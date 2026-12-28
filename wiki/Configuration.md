@@ -114,7 +114,7 @@ writes `[font] family` by the rule in [Saving current settings](#saving-current-
 | `padding_right` | `12` | Right content padding in logical pixels. |
 | `padding_top` | `8` | Top content padding in logical pixels. |
 | `padding_bottom` | `4` | Bottom content padding in logical pixels. |
-| `decorations` | `true` | Enables native title-bar decorations for new windows. |
+| `decorations` | `true` | Accepted so existing files load, but nothing reads it. Use `titlebar` to choose the title bar. |
 | `titlebar` | `"integrated"` on macOS and Windows | `"integrated"` paints one titlebar band with the window name centred beside the window buttons; a status line at the top shares it. `"native"` keeps the system titlebar on macOS. Windows terminal windows always use the integrated band: `"native"` is replaced at startup and on reload, with a warning in the log. Linux always uses its native titlebar. Read when a terminal window opens, so a change applies to windows opened afterwards. On macOS, **Toggle Integrated Titlebar** (`toggle_integrated_titlebar`) switches every open terminal window for the session; a window in full screen switches when it leaves full screen. The toggle is not saved: set `titlebar` here to keep a choice, and a reload sets it again for windows opened afterwards. Report windows always keep the system titlebar. Any other value fails the load. See [Integrated titlebar](#integrated-titlebar). |
 | `warm_window_pool` | `1` | Target number of hidden child windows for fast tab tear-out. `0` disables the pool. Hardware rendering caps it at `5`; software rendering caps any nonzero value at `1`. On macOS, starting at `0` defers pressure monitoring until the pool is enabled. Setting `0` later keeps the existing monitor. Warnings pause refill; critical pressure releases unused spares. Refill can resume 30 seconds after maintenance processes a return to normal. The setting does not change. See [Memory](Memory). |
 
@@ -179,6 +179,12 @@ configured, SonicTerm logs a warning with the configured and applied values.
 The scrollbar thumb can be dragged. Clicking its track moves one viewport.
 `auto` shows it during scrolling, dragging, or pointer proximity to the pane’s
 right edge.
+
+#### `[render]`
+
+| Key | Default | Behavior |
+| --- | --- | --- |
+| `alt_screen_bg_fill` | `"v2"` | Accepts `v1` or `v2` so existing files load, but nothing reads it. |
 
 #### `[accessibility]`
 
@@ -366,7 +372,7 @@ names did not change. The following settings apply to existing windows:
 
 Some settings affect only objects created after the reload:
 
-- `cols`, `rows`, `decorations`, and the native `backdrop` affect new windows;
+- `cols`, `rows`, `titlebar`, and the native `backdrop` affect new windows;
 - `shell` and `term_program` affect new panes;
 - logging settings require a restart.
 

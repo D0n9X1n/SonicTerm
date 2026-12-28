@@ -55,15 +55,6 @@ pub(in crate::app) fn target_at_row_cell(
     })
 }
 
-#[cfg(test)]
-pub(in crate::app) fn bare_target_at_row_cell(
-    row: &Row,
-    col: u16,
-    style: PathStyle,
-) -> Option<RowTarget> {
-    row_target_at_cell(row, col, style, bare_name_at_char_col_for_style)
-}
-
 impl PathCellText {
     pub(super) fn from_cells(cells: &[&Cell], positions: &[AbsoluteCell]) -> Option<Self> {
         let mut text = String::new();

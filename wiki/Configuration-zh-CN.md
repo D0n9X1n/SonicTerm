@@ -100,7 +100,7 @@ Enter 或点击会在本次会话中保留它，Escape 或点击面板外会恢�
 | `padding_right` | `12` | 内容右侧 padding，单位为逻辑像素。 |
 | `padding_top` | `8` | 内容上方 padding，单位为逻辑像素。 |
 | `padding_bottom` | `4` | 内容下方 padding，单位为逻辑像素。 |
-| `decorations` | `true` | 为新窗口启用原生标题栏装饰。 |
+| `decorations` | `true` | 仍被接受，使现有文件可以加载，但没有代码读取它。请用 `titlebar` 选择标题栏。 |
 | `titlebar` | macOS 和 Windows 为 `"integrated"` | `"integrated"` 绘制一条标题栏带，窗口名称居中，位于窗口按钮旁边；顶部的状态栏与它共用。在 macOS 上，`"native"` 保留系统标题栏。Windows 终端窗口始终使用集成标题栏带：启动和重载时会替换 `"native"`，并在日志中记录一条警告。Linux 始终使用原生标题栏。打开终端窗口时读取，因此修改只作用于之后打开的窗口。在 macOS 上，**切换集成标题栏**（`toggle_integrated_titlebar`）会在本次会话中切换所有已打开的终端窗口；处于全屏的窗口在退出全屏时切换。该切换不会被保存：要保留选择，请在此处设置 `titlebar`；重新加载配置会为之后打开的窗口重新应用它。报告窗口始终保留系统标题栏。其他值会导致加载失败。见 [集成标题栏](#集成标题栏)。 |
 | `warm_window_pool` | `1` | 为快速拖出标签页预留的隐藏子窗口目标数量。`0` 关闭预热池。硬件渲染最多保留 `5` 个；软件渲染会把任何非零值限制为 `1`。在 macOS 上，启动时设为 `0` 会将内存压力监测推迟到启用窗口池时。之后设为 `0` 会保留已有的监测。警告会暂停补充，严重压力会释放未使用的备用窗口。维护时处理到恢复正常的通知 30 秒后，可恢复补充。配置值不会改变。详见[内存](Memory-zh-CN)。 |
 
@@ -156,6 +156,12 @@ Scrollback 行数与内存预算会同时限制历史记录。包含丰富属性
 
 滚动条 thumb 可以拖动。点击 track 会滚动一个 viewport。`auto` 会在滚动、
 拖动或鼠标靠近 pane 右边缘时显示。
+
+#### `[render]`
+
+| Key | 默认值 | 行为 |
+| --- | --- | --- |
+| `alt_screen_bg_fill` | `"v2"` | 接受 `v1` 或 `v2`，使现有文件可以加载，但没有代码读取它。 |
 
 #### `[accessibility]`
 
@@ -338,7 +344,7 @@ Scrollback 行数与内存预算会同时限制历史记录。包含丰富属性
 
 有些设置只影响重载后新建的对象：
 
-- `cols`、`rows`、`decorations` 和原生 `backdrop` 只影响新窗口；
+- `cols`、`rows`、`titlebar` 和原生 `backdrop` 只影响新窗口；
 - `shell` 与 `term_program` 只影响新 pane；
 - logging 设置需要重启。
 

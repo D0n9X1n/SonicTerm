@@ -838,36 +838,6 @@ impl Config {
     pub fn to_toml(&self) -> Result<String> {
         Ok(toml::to_string_pretty(self)?)
     }
-
-    /// Rewrite `path` from the typed config, creating parent directories if needed.
-    ///
-    /// This intentionally writes canonical TOML and does not preserve source
-    /// comments, ordering, decoration, or unknown keys nested inside typed
-    /// tables. The same-directory temporary rename prevents partial
-    /// process-written contents but does not claim power-loss durability.
-    #[deprecated(
-        since = "1.2.9",
-        note = "rewrites the document and drops source-only TOML; use a format-preserving persistence method"
-    )]
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent).with_context(|| format!("create {parent:?}"))?;
-            }
-        }
-        let toml = self.to_toml()?;
-        let mut tmp = path.to_path_buf();
-        let file_name = path
-            .file_name()
-            .map(|name| name.to_os_string())
-            .unwrap_or_else(|| std::ffi::OsString::from("sonicterm.toml"));
-        let mut tmp_name = file_name;
-        tmp_name.push(".tmp");
-        tmp.set_file_name(tmp_name);
-        std::fs::write(&tmp, toml).with_context(|| format!("write {tmp:?}"))?;
-        std::fs::rename(&tmp, path).with_context(|| format!("rename {:?} -> {:?}", tmp, path))?;
-        Ok(())
-    }
 }
 
 /// Environment variable that replaces the whole config directory.

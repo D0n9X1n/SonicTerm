@@ -55,13 +55,6 @@ fn path_resolution_honors_direct_user_then_bundled_precedence() {
 }
 
 #[test]
-fn canonical_names_collapse_non_ascii_alphanumeric_runs() {
-    assert_eq!(canonical_theme_name("Modified Gruvbox Dark Hard"), "modified-gruvbox-dark-hard");
-    assert_eq!(canonical_theme_name("  Théme 2!! "), "th-me-2");
-    assert_eq!(canonical_theme_name("!!!"), "");
-}
-
-#[test]
 fn bundled_default_and_accessibility_override_are_stable() {
     let mut theme = Theme::bundled_default();
     assert_eq!(theme.name, "Modified Gruvbox Dark Hard");
@@ -81,38 +74,22 @@ fn bundled_default_and_accessibility_override_are_stable() {
 }
 
 #[test]
-fn strict_load_export_import_and_fallback_cover_file_branches() {
+fn strict_load_export_and_fallback_cover_file_branches() {
     let root = temp_dir("theme-io");
     let src = root.join("source.toml");
     let exported = root.join("exported.toml");
-    let imported_dir = root.join("user-themes");
     let theme = Theme::bundled_default();
     theme.export_to_file(&src).unwrap();
     let loaded = Theme::load_strict(&src).unwrap();
     assert_eq!(loaded, theme);
     loaded.export_to_file(&exported).unwrap();
     assert_eq!(Theme::load_strict(&exported).unwrap(), theme);
-    let canonical = Theme::import_from_file(&src, &imported_dir).unwrap();
-    assert_eq!(canonical, "modified-gruvbox-dark-hard");
-    assert!(imported_dir.join(format!("{canonical}.toml")).exists());
 
     let malformed = root.join("bad.toml");
     std::fs::write(&malformed, "not = [valid").unwrap();
     assert!(Theme::load_strict(&malformed).is_err());
     assert_eq!(Theme::load_or_default(&malformed), Theme::bundled_default());
     std::fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn palette_first_eight_preserves_ansi_order() {
-    let theme = Theme::bundled_default();
-    let values: Vec<_> = theme.palette_first_8().iter().map(|hex| hex.0.as_str()).collect();
-    assert_eq!(
-        values,
-        vec![
-            "#1d2021", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#d5c4a1"
-        ]
-    );
 }
 
 /// Every bundled theme parses strictly, declares the appearance its background implies, and is

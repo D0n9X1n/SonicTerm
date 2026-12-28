@@ -46,7 +46,6 @@ flowchart BT
     vt --> grid
     vt --> types
     io --> types
-    logging --> types
     cfg --> logging
     cfg --> types
     text --> types
@@ -80,7 +79,7 @@ flowchart BT
 ```
 
 图中只画主要架构依赖。下方每个条目列出准确的第一方 Cargo 依赖。除非条目另有说明，
-这些都是普通 Cargo 依赖，而不是构建或测试依赖。`sonicterm-logging` 还以 dev dependency
+这些都是普通 Cargo 依赖，而不是构建或测试依赖。`sonicterm-app` 还以 dev dependency
 使用启用 `test-util` 的 `sonicterm-resource`。`sonicterm-font` 的 `fontconfig` 别名仅在
 Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是库别名，不是额外 crate。
 工作区没有第一方 build-dependency 边。外部构建工具和原生链接要求仍由 FFI 与平台 crate 管理。
@@ -96,7 +95,7 @@ Android 和非 macOS Unix 目标启用；`config`、`freetype`、`harfbuzz` 是�
 | `sonicterm-resource` | `ResourceGovernor` 共享 `Arc<Ledger>`；reservation token 拥有记账量，`ReaperSupervisor` 拥有已接纳的清理任务。`UnresolvedSink` 将类型擦除的原生载荷与其记账一起保留。 | `try_reserve`、`Reservation`、`CommittedReservation`、`snapshot`、`ReaperSupervisor` 和 `UnresolvedSink`；快照是观察结果，GUI 进程/窗口限制仍仅用于跟踪。 |
 | `sonicterm-grid` | 每个 `Grid` 拥有可见/历史/保存的主屏行、版本和脏位；`HyperlinkRegistry` 单独拥有链接元数据。生产解析器拥有网格。 | `Grid::resize`、`revision`、`retained_amount_by_region`、行访问和 `Line`；不包含原生句柄、PTY 传输或呈现。 |
 | `sonicterm-vt` | `Parser` 拥有 `Grid`、解析状态、捕获缓冲和回复/事件状态；窗格 worker 在该窗格的解析器锁下推进它。 | `src/vt.rs` 中的 `Parser::advance`、`grid`、`grid_mut` 和 `VtEvent`；回调产生数据，不调用原生窗口。 |
-| `sonicterm-io` | `PtyHandle` 拥有子进程、有界输入/输出传输状态、取消以及 reader/writer 生命周期。Drop 启动有界清理。 | `spawn_default_shell`、`spawn_command`（不经 shell 运行启动器指定的程序，由 `command_resolve` 解析）、`send_input_nonblocking`、`PtyInputSender`、`resize`、`out_rx`、带类型 `PaneExitStatus` 的退出探针和可选 `SshHandle`；GUI 调用方不拥有原生 PTY 内部状态。 |
+| `sonicterm-io` | `PtyHandle` 拥有子进程、有界输入/输出传输状态、取消以及 reader/writer 生命周期。Drop 启动有界清理。 | `spawn_default_shell`、`spawn_command`（不经 shell 运行启动器指定的程序，由 `command_resolve` 解析）、`send_input_nonblocking`、`PtyInputSender`、`resize`、`out_rx` 和带类型 `PaneExitStatus` 的退出探针；GUI 调用方不拥有原生 PTY 内部状态。 |
 | `sonicterm-cfg` | 调用方拥有加载后的 `Config`、`Theme` 和 `Keymap` 值，并决定何时替换。 | `src/{config,theme,keymap,assets,url_scan,url_open}.rs` 中的 TOML/资源/URI API；`LoggingConfig` 从 logging 重导出，文件系统目标不进入 URI 打开器。 |
 | `sonicterm-logging` | 进程 subscriber、panic/exit hook、ring 和工件 worker 由 logging 管理；二进制保留 `LoggingGuard` 维持 appender 生命周期。 | `init`、`init_in`、`LoggingConfig`、`install_panic_hook` 和 breadcrumb/session API；按进程初始化，不是每个窗口一个 subscriber。持久化范围见[日志](Logging-zh-CN)。 |
 | `sonicterm-ui` | `App` 和 `WindowState` 持有 UI controller；`CommandPalette` 拥有缓存文本与过滤选择，`TabBar` 拥有标签页身份和每个标签页测得的标题宽度，当前生效的标签宽度上下限是进程级标量，每个 `TabBar` 记录其上次布局所用的上下限。 | `CommandPalette`、`PaletteLayout`、`TabBarLayout`、`PaneTree`、`Selection` 和 `I18n`；仅计算状态/布局，不拥有原生窗口或执行动作。 |
@@ -223,20 +222,19 @@ grant 可以接纳。接纳关闭后，不再走这条正常重试路径。
 **职责：** tracing 输出、日志保留、panic 工件、致命退出标记、会话标记、
 有界诊断记录、事后证据发现和进程内存采样。
 
-**第一方依赖：** `sonicterm-types`；测试还以 `test-util` 使用
-`sonicterm-resource`。
+**第一方依赖：** 无。
 
 **阅读：** `src/{lib,config,cleanup,crash,exit_trace,breadcrumbs,postmortem,session_state}.rs`。
 具体字段和排查方法见[日志](Logging-zh-CN)。
 
 ### `sonicterm-cfg`
 
-**职责：** 唯一负责解析 `sonicterm.toml`、主题和键位 TOML、尺寸、资源查找、
+**职责：** 唯一负责解析 `sonicterm.toml`、主题和键位 TOML、资源查找、
 类型化 URI/路径识别，以及安全 URI 打开策略。
 
 **第一方依赖：** `sonicterm-logging`、`sonicterm-types`。
 
-**阅读：** `src/{config,theme,keymap,assets,url_scan,url_open,launch_url,dimension}.rs`。
+**阅读：** `src/{config,theme,keymap,assets,url_scan,url_open,launch_url}.rs`。
 `launch_url.rs` 把 `ssh:` 和 `x-man-page:` 链接校验为固定客户端的 argv。
 
 `config.rs` 保留配置结构与加载 API；私有同级文件 `config_persist.rs`、

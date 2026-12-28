@@ -96,7 +96,7 @@ padding_right = {padding_right}
 padding_top = {padding_top}
 padding_bottom = {padding_bottom}
 
-# Native OS window decorations. Changing this usually requires restart.
+# Accepted so existing files load, but nothing reads it. Choose the titlebar below.
 decorations = true
 # Titlebar: "integrated" paints one band with the window name centred beside the
 # window buttons, and a top status line shares it; "native" keeps the system
@@ -203,7 +203,7 @@ panel_padding = {panel_padding}
 software_render_mode = "auto"
 
 [render]
-# Reserved compatibility key; the current renderer does not read it.
+# Accepted so existing files load (v1 or v2), but nothing reads it.
 alt_screen_bg_fill = "v2"
 
 [accessibility]
