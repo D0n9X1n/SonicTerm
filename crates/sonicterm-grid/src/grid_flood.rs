@@ -7,8 +7,10 @@
 use super::*;
 use crate::line::{character_columns, LineStorage};
 
-/// The length of the start of `bytes` that is valid text, tabs and line ends. Every line feed in it is one: a byte
-/// that opens a string, which would swallow those behind it, is no valid text.
+/// The byte that opens an application string where a character could start.
+const STRING_START: u8 = 0x9f;
+
+/// The length of the start of `bytes` that is text, tabs and line ends. Text beyond ASCII is not checked here.
 #[must_use]
 pub fn flowing_text_len(bytes: &[u8]) -> usize {
     let stops = |byte: u8| {
@@ -25,8 +27,29 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
         length += block.len();
     }
     let rest = &bytes[length..];
-    length += rest.iter().position(|byte| stops(*byte)).unwrap_or(rest.len());
-    std::str::from_utf8(&bytes[..length]).map_or_else(|error| error.valid_up_to(), str::len)
+    length + rest.iter().position(|byte| stops(*byte)).unwrap_or(rest.len())
+}
+
+/// The length of the start of `text` in which every line feed is one: a [`STRING_START`] outside a character would
+/// swallow those behind it.
+#[must_use]
+pub fn length_before_string(text: &[u8]) -> usize {
+    // Most blocks have no such byte, which `contains` sees many bytes at a time.
+    let blocks = text.chunks(64).enumerate().filter(|(_, block)| block.contains(&STRING_START));
+    blocks
+        .flat_map(|(number, block)| number * 64..number * 64 + block.len())
+        .find(|index| text[*index] == STRING_START && !inside_character(text, *index))
+        .unwrap_or(text.len())
+}
+
+/// Whether the byte at `index` belongs to a whole character that starts before it.
+fn inside_character(bytes: &[u8], index: usize) -> bool {
+    let continues = |byte: &&u8| (0x80..0xc0).contains(*byte);
+    let before = &bytes[..index];
+    let start = index - before.iter().rev().take(3).take_while(continues).count();
+    let first = std::str::from_utf8(&bytes[start.saturating_sub(1)..bytes.len().min(start + 3)]);
+    let whole = first.map_or_else(|error| error.valid_up_to(), str::len);
+    start > 0 && start - 1 + whole > index
 }
 
 /// The offset in `text` behind the newest line feed that `line_count` others follow.

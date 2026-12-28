@@ -2,7 +2,7 @@
 
 use super::vt_stream::valid_text;
 use super::*;
-use sonicterm_grid::grid::{flowing_text_len, start_of_last_lines};
+use sonicterm_grid::grid::{flowing_text_len, length_before_string, start_of_last_lines};
 
 /// What is known about the text ahead, as offsets in one piece of input.
 #[derive(Default)]
@@ -52,7 +52,8 @@ impl Performer {
             return looks.unwrap_or(0);
         }
         if fresh {
-            ahead.last_screen = offset + start_of_last_lines(text, height).unwrap_or(0);
+            let lines = &text[..length_before_string(text)];
+            ahead.last_screen = offset + start_of_last_lines(lines, height).unwrap_or(0);
         }
         if offset >= ahead.last_screen {
             // When: last_screen is reached, the lines from here on stay on the screen.

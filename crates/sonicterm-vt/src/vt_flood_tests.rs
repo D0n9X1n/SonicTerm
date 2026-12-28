@@ -131,12 +131,13 @@ fn text_that_is_not_plain_or_covers_old_text_is_written() {
         "\x1b[4h",
         "\x1b(0",
         "\x1b[20h",
-        "\x1b[58;5;44m\u{e9}\r\n",
-        "\x1b[4:3m\x1b[24m\u{e9}\r\n",
+        "\x1b[58;5;44m",
+        "\x1b[4:3m\x1b[24m",
     ];
     for setup in setups {
         for screen in ["", "\x1b[?1049h"] {
-            let stream = format!("{screen}{setup}{}\x1b]133;D;0\x1b\\", lines(200));
+            let text = lines(200).replace("line 1", "l\u{ed}ne 1");
+            let stream = format!("{screen}{setup}{text}\x1b]133;D;0\x1b\\");
             check(20, 6, 40, stream, &format!("{screen:?} {setup:?}"));
         }
     }
@@ -160,23 +161,19 @@ fn line_feeds_inside_a_string_are_not_counted() {
 /// A row that said that the one above it ends in padding holds none of that once other text is in it.
 #[test]
 fn a_reused_history_row_forgets_the_wrap_it_had() {
-    let mut whole = parser(4, 2, 4);
-    let mut cut = parser(4, 2, 4);
-    let pieces = [
-        "abc\u{4e2d}\rxyzz",
-        "\r\n",
-        "\r\n",
-        "\r\nABCDEFGH\r\nx\r\ny\r\nz\r\n",
-        "1\r\n2\r\n3\r\n4\r\n",
-    ];
-    for piece in pieces {
-        whole.advance(piece.as_bytes());
-        for byte in piece.as_bytes() {
-            cut.advance(std::slice::from_ref(byte));
+    for feeds in 0..8 {
+        let mut whole = parser(4, 2, 4);
+        let mut cut = parser(4, 2, 4);
+        let old = ["abc\u{4e2d}\rxyzz"].into_iter().chain(std::iter::repeat_n("\r\n", feeds));
+        for piece in old.chain(["\r\nABCDEFGH\r\nx\r\ny\r\n"]) {
+            whole.advance(piece.as_bytes());
+            for byte in piece.as_bytes() {
+                cut.advance(std::slice::from_ref(byte));
+            }
         }
-        assert_same_output(&whole, &cut, piece);
+        assert!(whole.performer.unseen_bytes > 0);
+        assert_same_output(&whole, &cut, &format!("{feeds} line feeds"));
     }
-    assert!(whole.performer.unseen_bytes > 0);
 }
 
 /// Random mixes of everything above, on screens and histories of many sizes, in several pieces.

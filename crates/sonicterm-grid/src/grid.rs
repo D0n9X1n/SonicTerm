@@ -898,7 +898,7 @@ mod grid_scroll;
 
 #[path = "grid_flood.rs"]
 mod grid_flood;
-pub use grid_flood::{flowing_text_len, start_of_last_lines};
+pub use grid_flood::{flowing_text_len, length_before_string, start_of_last_lines};
 
 #[path = "grid_erase.rs"]
 mod grid_erase;

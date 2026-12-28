@@ -21,6 +21,23 @@ fn flowing_text_ends_at_the_first_other_control() {
     }
 }
 
+/// The byte that opens an application string ends the text, unless it is part of a character: of `\u{4e1f}`,
+/// `\u{67df}`, `\u{1f600}` and `\u{df}`.
+#[test]
+fn flowing_text_ends_where_a_string_starts() {
+    let whole = "\u{4e1f}\u{67df}\u{1f600}\u{df}\u{4e2d}".repeat(20);
+    assert!(whole.bytes().filter(|byte| *byte == STRING_START).count() >= 80);
+    assert_eq!(length_before_string(whole.as_bytes()), whole.len());
+    for before in ["", "a", "\u{4e2d}", "\u{4e1f}", "\u{1f600}\n", &whole] {
+        for byte in [&b"\x9f"[..], b"\x9f\n", b"\x9f\x9f"] {
+            let text = [before.as_bytes(), byte, b"more"].concat();
+            assert_eq!(length_before_string(&text), before.len(), "{before:?}");
+        }
+    }
+    // A lead byte that the string cuts belongs to the text; the string starts behind it.
+    assert_eq!(length_before_string(b"ab\xe4\x9f\n"), 3);
+}
+
 /// The last lines start behind the feed that as many others follow.
 #[test]
 fn the_last_lines_are_counted_from_the_end() {
