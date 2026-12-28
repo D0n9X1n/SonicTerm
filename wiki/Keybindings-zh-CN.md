@@ -56,7 +56,7 @@ macOS 的应用修饰键是 `Cmd`。Windows 和 Linux 使用 `Alt`，这样大�
 | 切换全屏 | `Cmd+Shift+F`、`Cmd+Enter` | `Alt+Shift+F`、`Alt+Enter`、`F11` | `Alt+Shift+F`、`Alt+Enter`、`F11` |
 | 搜索 | `Cmd+F` | `Alt+F` | `Alt+F` |
 | 命令面板 | `Cmd+Shift+P` | `Alt+Shift+P` | `Alt+Shift+P` |
-| 快速选择 URL | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
+| 快速选择 | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
 | 滚动一行 | `Cmd+Up`、`Cmd+Down` | `Alt+Up`、`Alt+Down` | `Alt+Up`、`Alt+Down` |
 | 滚动一页 | `Cmd+PageUp`、`Cmd+PageDown` | `Alt+PageUp`、`Alt+PageDown` | `Alt+PageUp`、`Alt+PageDown` |
 | 滚动到顶部或底部 | `Cmd+Home`、`Cmd+End` | `Alt+Home`、`Alt+End` | `Alt+Home`、`Alt+End` |
@@ -355,10 +355,20 @@ READONLY 还允许执行切换或激活标签页、切换 pane 焦点、打开�
 READONLY，搜索粘贴都不会发送给任何 PTY 或广播窗格。除本地文本框接管的输入外，未在上文列出的
 其它已绑定 action 会被直接拦截，不执行，也不会发送给 PTY。
 
-`enter_quick_select` 会用 `a` 到 `z` 标记窗格当前显示的行上最多 26 个 URL。向上回滚后，
-标记的是屏幕上显示的历史内容，而不是其下方的实时屏幕。被终端自动换到后续行的 URL 只有一个标记，
-位于其首字符处，复制时得到完整 URL。程序自行断开的行不会拼接。可能延续到最后显示行以下的 URL
-没有标记，因为屏幕上只有它的前半部分。按对应字母可复制 URL 并关闭 overlay。按 `Escape` 取消。
+`enter_quick_select` 会标记窗格当前显示的行上的 URL、文件路径和 Git 哈希。向上回滚后，
+标记的是屏幕上显示的历史内容，而不是其下方的实时屏幕。键入标记即可复制对应文字并关闭 overlay。
+按 `Escape` 取消。
+
+- **标记。**最多 26 个匹配项时用 `a` 到 `z`。更多时，离光标所在行最近的匹配项保留一个字母，其余用
+  两个字母：第一个字母只留下以它开头的标记，`Backspace` 撤回它。最近的 676 个匹配项有标记。光标不在
+  屏幕上时，以最底行为准。
+- **路径**按可点击路径的同一套规则识别，但不检查磁盘：绝对路径、`~/`、`./`、`../`，以及带分隔符的相对
+  路径，例如 `src/main.rs`。复制的路径不含行号和列号（`src/main.rs:12:5`）、包裹符号和句末标点。含空格的
+  路径不会拼接。Windows 版本使用 Windows 语法，因此不标记 WSL 窗格中的 `/home` 路径。
+- **Git 哈希**是 7 到 40 个（或 64 个）小写十六进制字符，且至少含一个 `0` 到 `9` 的数字。UUID、颜色、小数和
+  文件名中的片段不算。
+- **换行的文字。**被终端自动换到后续行的匹配项只有一个标记，位于其首字符处，复制时得到完整文字。程序自行
+  断开的行不会拼接。可能延续到最上或最下显示行之外的匹配项没有标记，因为屏幕上只有它的一部分。
 
 ### 应用文本框
 

@@ -281,24 +281,26 @@ fn compact_copy_identity_covers_every_drawn_and_owned_field() {
     let mut baseline = CopyModeState::new_at((1, 2));
     baseline.quick_select = Some(QuickSelectState {
         hints: vec![QuickSelectHint {
-            hint: 'a',
+            hint: "a".into(),
             row: 3,
             col_start: 4,
             col_end: 5,
             text: "https://example.com".into(),
         }],
+        typed: String::new(),
         scrollback_evicted: 0,
     });
     let identity = CopyModeIdentity::from(&baseline);
     assert_eq!(identity, CopyModeIdentity::from(&baseline));
-    let changes: [fn(&mut CopyModeState); 12] = [
+    let changes: [fn(&mut CopyModeState); 13] = [
         |s| s.cursor.0 += 1,
         |s| s.cursor.1 += 1,
         |s| s.anchor = Some((0, 0)),
         |s| s.mode = CopyMode::Select,
         |s| s.read_only = true,
         |s| s.quick_select = None,
-        |s| s.quick_select.as_mut().unwrap().hints[0].hint = 'b',
+        |s| s.quick_select.as_mut().unwrap().hints[0].hint = "b".into(),
+        |s| s.quick_select.as_mut().unwrap().typed.push('a'),
         |s| s.quick_select.as_mut().unwrap().hints[0].row += 1,
         |s| s.quick_select.as_mut().unwrap().hints[0].col_start += 1,
         |s| s.quick_select.as_mut().unwrap().hints[0].col_end += 1,

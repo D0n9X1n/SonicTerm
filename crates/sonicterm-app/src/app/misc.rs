@@ -119,9 +119,12 @@ impl App {
                 pane.resolved_viewport(grid),
             ) as usize;
             let mut state = sonicterm_ui::copy_mode::CopyModeState::new_at((0, view_top));
-            // The scan stops at the 27th URL, so it reports the rows it actually read.
             let (quick_select, rows_visited) =
-                sonicterm_ui::copy_mode::QuickSelectState::scan_viewport(grid, view_top);
+                sonicterm_ui::copy_mode::QuickSelectState::scan_viewport(
+                    grid,
+                    view_top,
+                    sonicterm_cfg::url_scan::PathStyle::native(),
+                );
             state.quick_select = Some(quick_select);
             (state, rows_visited)
         };

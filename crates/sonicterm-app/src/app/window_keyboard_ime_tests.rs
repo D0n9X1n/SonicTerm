@@ -276,12 +276,13 @@ fn copy_quick_select_owns_hints_before_safe_bindings() {
         let mut copy = CopyModeState::new_at((0, 0));
         copy.quick_select = Some(QuickSelectState {
             hints: vec![QuickSelectHint {
-                hint: 'f',
+                hint: "f".into(),
                 row: 0,
                 col_start: 0,
                 col_end: 3,
                 text: "hint".into(),
             }],
+            typed: String::new(),
             scrollback_evicted: 0,
         });
         app.registry.windows.get_mut(&owner).unwrap().copy_mode = Some(copy);

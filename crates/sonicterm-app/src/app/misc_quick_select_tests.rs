@@ -53,10 +53,11 @@ fn quick_select_labels_the_displayed_viewport() {
     assert!(!hints.iter().any(|hint| hint.text == "https://m.io"));
 }
 
-/// The quick-select rows counter records the rows the scan read: a viewport whose first 27 rows
-/// hold URLs ends the scan at the 27th, so the 13 rows below it are never visited or counted.
+/// More than 26 matches take two keys: the first narrows the hints and keeps quick select open,
+/// Backspace takes it back, and the second copies. The row counter records one read of each row.
 #[test]
-fn quick_select_counts_only_the_rows_it_visited() {
+fn quick_select_copies_a_two_letter_hint() {
+    use winit::keyboard::{Key, NamedKey};
     let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
     app.force_frame_counters_on().expect("no window exists yet");
     let window = app.__test_seed_child_window(&["quick select rows"]);
@@ -67,7 +68,26 @@ fn quick_select_counts_only_the_rows_it_visited() {
     app.enter_quick_select_for_kind(FrontmostKind::Child(window));
     let hints =
         app.registry.windows[&window].copy_mode.clone().unwrap().quick_select.unwrap().hints;
-    assert_eq!(hints.len(), 26);
+    assert_eq!(hints.len(), 30);
     let rows_scanned = app.frame_counters.as_ref().unwrap().hover.quick_select_rows_scanned;
-    assert_eq!(rows_scanned, 27, "the scan stops at the 27th URL's row of the 40 displayed");
+    assert_eq!(rows_scanned, 40, "each displayed row is read once");
+
+    app.__test_set_memory_clipboard("unchanged");
+    let typed = |app: &App| {
+        app.registry.windows[&window]
+            .copy_mode
+            .as_ref()?
+            .quick_select
+            .clone()
+            .map(|quick| quick.typed)
+    };
+    app.handle_window_copy_key(window, &Key::Character("z".into()));
+    assert_eq!(typed(&app).as_deref(), Some("z"));
+    app.handle_window_copy_key(window, &Key::Named(NamedKey::Backspace));
+    assert_eq!(typed(&app).as_deref(), Some(""));
+    app.handle_window_copy_key(window, &Key::Character("z".into()));
+    assert_eq!(app.__test_memory_clipboard().as_deref(), Some("unchanged"));
+    app.handle_window_copy_key(window, &Key::Character("e".into()));
+    assert_eq!(app.__test_memory_clipboard().as_deref(), Some("http://a1.com"));
+    assert!(app.registry.windows[&window].copy_mode.is_none(), "copying closes it");
 }

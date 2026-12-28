@@ -161,7 +161,7 @@ impl GpuRenderer {
                         .map(|m| m.cell_h as f32)
                         .unwrap_or(self.cell_h);
                     let mut wt = stack.clone();
-                    for hint in &qs.hints {
+                    for (hint, letters) in qs.remaining() {
                         let Some(visible_row) = quick_select_hint_display_row(
                             qs,
                             hint,
@@ -172,14 +172,18 @@ impl GpuRenderer {
                             // When: quick_select_hint_display_row finds the hint evicted or off the displayed rows, its letter is not drawn.
                             continue;
                         };
-                        let x = active_origin_x + hint.col_start as f32 * self.cell_w;
+                        let columns = quick_select_label_columns(
+                            hint.col_start,
+                            letters,
+                            grid.cols() as usize,
+                        );
+                        let x = active_origin_x + columns.start as f32 * self.cell_w;
                         let y = active_origin_y + visible_row as f32 * self.cell_h;
-                        let s = hint.hint.to_string();
                         let l = chrome_text::layout(
                             stack,
                             &mut wt,
                             &mut self.glyph_atlas,
-                            &s,
+                            letters,
                             bg_color,
                             ChromeAttrs::default(),
                             self.font_size,

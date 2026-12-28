@@ -728,6 +728,7 @@ pub(crate) use row_geometry::fit_status_marker_rect;
 pub use row_geometry::pixel_to_local_col;
 use row_geometry::positioned_shaped_glyph_rect;
 pub use row_geometry::quick_select_hint_display_row;
+pub use row_geometry::quick_select_label_columns;
 pub use row_geometry::quick_select_viewport_row;
 use row_geometry::shaped_cluster_x_offset;
 pub use row_geometry::snapped_col_at;

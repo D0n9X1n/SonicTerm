@@ -107,7 +107,7 @@ Common defaults are:
 | Focus panes | `Cmd+Shift+H/J/K/L` | `Alt+Shift+H/J/K/L` |
 | Search | `Cmd+F` | `Alt+F` |
 | READONLY mode | `Cmd+[` | `Alt+[` |
-| Quick-select URLs | `Cmd+Shift+Space` | `Alt+Shift+Space` |
+| Quick select a URL, path or Git hash | `Cmd+Shift+Space` | `Alt+Shift+Space` |
 | Broadcast to current tab | `Cmd+Shift+B` | `Alt+Shift+B` |
 | Reload config | `Cmd+R` | `Alt+R` |
 

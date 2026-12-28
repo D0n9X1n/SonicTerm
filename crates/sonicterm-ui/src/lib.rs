@@ -23,6 +23,7 @@ pub mod i18n;
 pub mod ime;
 pub mod overlays;
 pub mod pane;
+mod quick_select;
 pub mod scrollbar;
 pub mod search;
 pub mod selection;

@@ -577,7 +577,7 @@ coalesced flushes.
 | `hover_cache_hits` | count | those lookups answered from the window's detection cache without running detection |
 | `hover_rows_read` | count | rows detection read, a repeated read of one row counting each time |
 | `path_probes_submitted` | count | openability probes hover submitted to the probe worker |
-| `quick_select_rows_scanned` | count | rows quick select scanned for URLs |
+| `quick_select_rows_scanned` | count | rows quick select scanned for URLs, paths and hashes |
 | `fg_worker_probe` | µs histogram | each batch's duration |
 
 These come from the `sonicterm-fg-probe` worker thread; the event-loop thread never

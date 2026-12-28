@@ -447,7 +447,7 @@ pub(super) enum ImeRoute {
 }
 
 impl App {
-    fn handle_window_copy_key(&mut self, win_id: WindowId, key: &Key) {
+    pub(super) fn handle_window_copy_key(&mut self, win_id: WindowId, key: &Key) {
         let Some(window) = self.registry.windows.get_mut(&win_id) else {
             // When: win_id has disappeared, copy navigation cannot select a peer's grid.
             return;
@@ -473,13 +473,14 @@ impl App {
         let mut should_copy = false;
         let mut should_exit = false;
         let mut copied_text = None;
-        if let Some(quick_select) = state.quick_select.as_ref() {
+        if let Some(quick_select) = state.quick_select.as_mut() {
             // When: quick_select owns key input, non-hint keys retain its table instead of navigating the grid.
             match key {
                 Key::Named(NamedKey::Escape) => should_exit = true,
+                Key::Named(NamedKey::Backspace) => quick_select.untype(),
                 Key::Character(text) => {
                     if let Some(value) =
-                        text.chars().next().and_then(|hint| quick_select.text_for_hint(hint))
+                        text.chars().next().and_then(|letter| quick_select.type_letter(letter))
                     {
                         copied_text = Some(value.to_owned());
                         should_exit = true;

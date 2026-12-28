@@ -86,7 +86,7 @@ Linux package 面向 x86_64，并保证最多需要 glibc 2.35 ABI。`.deb` 会�
 | 切换 pane 焦点 | `Cmd+Shift+H/J/K/L` | `Alt+Shift+H/J/K/L` |
 | 搜索 | `Cmd+F` | `Alt+F` |
 | READONLY 模式 | `Cmd+[` | `Alt+[` |
-| 快速选择 URL | `Cmd+Shift+Space` | `Alt+Shift+Space` |
+| 快速选择 URL、路径或 Git 哈希 | `Cmd+Shift+Space` | `Alt+Shift+Space` |
 | 广播到当前标签页 | `Cmd+Shift+B` | `Alt+Shift+B` |
 | 重载配置 | `Cmd+R` | `Alt+R` |
 

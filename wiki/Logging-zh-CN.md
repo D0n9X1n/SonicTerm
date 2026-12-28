@@ -463,7 +463,7 @@ backing scale，因为 `old_inner` 已按该比例报告；其他平台使用保
 | `hover_cache_hits` | 次数 | 其中由窗口检测缓存直接给出、未运行检测的查找 |
 | `hover_rows_read` | 次数 | 检测读取的行数，同一行重复读取每次都计入 |
 | `path_probes_submitted` | 次数 | 悬停提交给探测 worker 的可打开性探测 |
-| `quick_select_rows_scanned` | 次数 | quick select 为查找 URL 扫描的行数 |
+| `quick_select_rows_scanned` | 次数 | quick select 为查找 URL、路径和哈希扫描的行数 |
 | `fg_worker_probe` | 微秒直方图 | 每个批次的耗时 |
 
 这些数据来自 `sonicterm-fg-probe` worker 线程；事件循环线程从不探测。每个批次为其所有窗格做一次

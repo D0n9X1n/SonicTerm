@@ -58,7 +58,7 @@ The listed `Alt` chords can therefore replace shell Meta bindings.
 | Toggle fullscreen | `Cmd+Shift+F`, `Cmd+Enter` | `Alt+Shift+F`, `Alt+Enter`, `F11` | `Alt+Shift+F`, `Alt+Enter`, `F11` |
 | Search | `Cmd+F` | `Alt+F` | `Alt+F` |
 | Command palette | `Cmd+Shift+P` | `Alt+Shift+P` | `Alt+Shift+P` |
-| Quick-select URLs | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
+| Quick select | `Cmd+Shift+Space` | `Alt+Shift+Space` | `Alt+Shift+Space` |
 | Scroll one line | `Cmd+Up`, `Cmd+Down` | `Alt+Up`, `Alt+Down` | `Alt+Up`, `Alt+Down` |
 | Scroll one page | `Cmd+PageUp`, `Cmd+PageDown` | `Alt+PageUp`, `Alt+PageDown` | `Alt+PageUp`, `Alt+PageDown` |
 | Scroll to top or bottom | `Cmd+Home`, `Cmd+End` | `Alt+Home`, `Alt+End` | `Alt+Home`, `Alt+End` |
@@ -438,13 +438,26 @@ writable and READONLY windows alike, search paste never reaches a PTY or broadca
 peer. Any other bound action not listed above is consumed without running or
 reaching the PTY unless a local text field handles it.
 
-`enter_quick_select` labels up to 26 URLs on the rows the pane displays with `a`
-through `z`. When you have scrolled back, that is the history on screen, not the
-live screen below it. A URL the terminal wrapped onto the next rows gets one label,
-at its first character, and copies whole. Rows a program broke itself are not
-joined. A URL that may continue below the last displayed row gets no label,
-because only its first part is on screen. Press a label to copy that URL and close
-the overlay. Press `Escape` to cancel.
+`enter_quick_select` labels the URLs, file paths and Git hashes on the rows the pane
+displays. When you have scrolled back, that is the history on screen, not the
+live screen below it. Type a label to copy its text and close the overlay. Press
+`Escape` to cancel.
+
+- **Labels.** Up to 26 matches are labelled `a` through `z`. With more, the matches
+  nearest the cursor's row keep one letter and the others take two: the first letter
+  leaves only the labels it starts, and `Backspace` takes it back. The nearest 676
+  matches are labelled. While the cursor is off screen, the bottom row counts instead.
+- **Paths** are found by the same rules as clickable paths, but not checked on disk:
+  absolute ones, `~/`, `./` and `../`, and relative ones with a separator, such as
+  `src/main.rs`. The copied path leaves out a line and column (`src/main.rs:12:5`),
+  wrappers and a sentence's punctuation. A path with spaces is not joined. Windows
+  builds read the Windows grammar, so they do not label a WSL pane's `/home` paths.
+- **Git hashes** are 7 to 40 lowercase hexadecimal digits, or 64, with at least one
+  digit `0` to `9`. Parts of UUIDs, colors, decimals and file names are left out.
+- **Wrapped text.** A match the terminal wrapped onto the next rows gets one label, at
+  its first character, and copies whole. Rows a program broke itself are not joined. A
+  match that may continue past the top or bottom displayed row gets no label, because
+  only a part of it is on screen.
 
 ### App text fields
 

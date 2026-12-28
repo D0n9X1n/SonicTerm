@@ -148,6 +148,19 @@ pub fn quick_select_hint_display_row(
         .and_then(|row| quick_select_viewport_row(row, view_top_abs, visible_rows))
 }
 
+/// The columns the `letters` of a quick-select hint at `col_start` cover in a pane `cols` wide:
+/// one each from the match's first cell, moved left where the pane's edge would cut one off.
+#[doc(hidden)]
+#[must_use]
+pub fn quick_select_label_columns(
+    col_start: usize,
+    letters: &str,
+    cols: usize,
+) -> std::ops::Range<usize> {
+    let start = col_start.min(cols.saturating_sub(letters.len()));
+    start..(start + letters.len()).min(cols)
+}
+
 /// The snapped left edge of column `col`, as slot `col` of [`build_snapped_cell_x`] holds it.
 pub(super) fn snapped_cell_edge(origin_x: f32, cell_w: f32, col: u16) -> f32 {
     sonicterm_render_model::geometry::snap_to_device_pixels(
