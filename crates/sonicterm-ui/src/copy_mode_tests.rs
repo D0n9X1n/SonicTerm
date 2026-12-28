@@ -661,3 +661,28 @@ fn a_padding_column_does_not_split_a_quick_select_match() {
         assert_eq!((state.hints[0].col_start, state.hints[0].col_end), (0, usize::from(cols) - 2));
     }
 }
+
+/// A match is shown only while each of its characters is in place, through the rows that continue it. The
+/// blank before a wide character that wrapped is no part of it.
+#[test]
+fn a_match_is_shown_only_as_a_whole() {
+    let hint = |text: &str| QuickSelectHint {
+        hint: String::new(),
+        row: 0,
+        col_start: 2,
+        col_end: 0,
+        text: text.into(),
+    };
+    let mut grid = grid_with_line("> /tmp/a中e\u{301}", 12);
+    assert_eq!(hint("/tmp/a中e\u{301}").shown_through(&grid, 0, 2), Some(10));
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 0, 2), Some(7), "a part of the row");
+    assert_eq!(hint("/tmp/b").shown_through(&grid, 0, 2), None);
+    assert_eq!(hint("/tmp/a中e").shown_through(&grid, 0, 2), None, "the accent is missing");
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 0, 40), None, "past the row");
+    assert_eq!(hint("/tmp/a").shown_through(&grid, 9, 2), None, "below the screen");
+    grid.resize(9, grid.rows);
+    let row = grid.scrollback_len();
+    let first = (0..=row).find(|row| visible_row(&grid, *row).unwrap()[0].ch == '>').unwrap();
+    assert_eq!(hint("/tmp/a中e\u{301}").shown_through(&grid, first, 2), Some(7));
+    assert_eq!(hint("/tmp/a中e\u{301}!").shown_through(&grid, first, 2), None);
+}

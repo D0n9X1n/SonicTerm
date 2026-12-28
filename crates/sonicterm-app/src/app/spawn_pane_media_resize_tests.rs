@@ -132,3 +132,69 @@ fn an_image_whose_row_was_cut_while_it_decoded_never_shows() {
     run(&handles, b"\x1b[3;1H\x1b_Ga=p,i=1,q=2,C=1\x1b\\");
     assert_eq!(drawn(&pane), [(2, 0)]);
 }
+
+/// An erase whose last rows were cut ends with the rows its own screen has left. The other screen counts its
+/// lines from far below, and its images stay.
+#[test]
+fn an_erase_cut_by_a_resize_stays_on_its_screen() {
+    let (pane, handles) = pane_with_text();
+    let covered = "\x1b[?1049h".to_owned() + &kitty_at(1, 0, "i=7") + "\x1b[?1049l";
+    run(&handles, covered.as_bytes());
+    run(&handles, kitty_at(2, 0, "i=8").as_bytes());
+    let repaint = "\x1b[2J".to_owned() + &kitty_at(4, 0, "i=9") + "\x1b[H";
+    run_resized(&pane, &handles, &repaint, 0, (80, 10));
+    let ids = |pane: &super::super::PaneState| {
+        let images = pane.inline_images.lock();
+        images.iter().filter_map(|image| Some(image.kitty?.image_id)).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&pane), [7, 9], "only the image on the erased screen went");
+    // Cut twice, once by each resize of a drag.
+    run(&handles, kitty_at(2, 0, "i=8").as_bytes());
+    let mut sizes = [(80, 8), (60, 6)].into_iter();
+    process_pane_vt_batch_with(
+        &handles,
+        repaint.as_bytes(),
+        None,
+        &mut None,
+        &mut SyncLatch::default(),
+        |event| {
+            sizes.by_ref().for_each(|(cols, rows)| resize(&pane, cols, rows));
+            crate::app::media::decode_inline_image(event)
+        },
+        |_| {},
+        Instant::now,
+        |_| {},
+    );
+    assert_eq!(ids(&pane), [7, 9]);
+}
+
+/// After a full row the cursor is past its last cell, and an erase from there takes nothing of that row,
+/// also once the row is wider.
+#[test]
+fn an_erase_from_past_a_full_row_leaves_the_image_on_it() {
+    let (pane, handles) = pane_and_worker_handles();
+    pane.parser.lock().set_cell_pixel_size(10.0, 5.0);
+    resize(&pane, 4, 24);
+    run(&handles, kitty_at(0, 3, "i=1").as_bytes());
+    let erase = "\x1b[1;1Habcd\x1b[J".to_owned() + &kitty_at(5, 1, "i=2");
+    run_resized(&pane, &handles, &erase, 0, (9, 24));
+    assert_eq!(drawn(&pane), [(0, 3), (5, 1)]);
+    // Narrower, the row wraps, and the image goes with the last letter.
+    resize(&pane, 4, 24);
+    run_resized(&pane, &handles, &erase, 0, (2, 24));
+    assert_eq!(drawn(&pane), [(1, 1), (6, 1)]);
+}
+
+/// An image to the right of a line's text keeps its distance to the text, so it is back at its column when
+/// the pane is as wide as before.
+#[test]
+fn an_image_right_of_the_text_returns_to_its_column() {
+    let (pane, handles) = pane_with_text();
+    let images = kitty_at(0, 70, "i=1") + &kitty_at(2, 60, "i=2");
+    run(&handles, images.as_bytes());
+    resize(&pane, 40, 24);
+    // The letters take two rows of 40 columns, of which the second one is half full.
+    assert_eq!(drawn(&pane), [(1, 30), (3, 60)]);
+    resize(&pane, 80, 24);
+    assert_eq!(drawn(&pane), [(0, 70), (2, 60)]);
+}

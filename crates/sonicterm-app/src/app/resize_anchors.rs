@@ -6,14 +6,14 @@
 //! read back after it, under one parser lock. The alternate screen is clipped, so a cell there only
 //! stays or goes. What names a row that was cut goes with it.
 
-use sonicterm_grid::grid::{bounded_grid_size, CellAnchor, ResizeHost};
+use sonicterm_grid::grid::{bounded_grid_size, CellAnchor, CellFlags, Grid, ResizeHost};
 use sonicterm_ui::copy_mode::{CopyMode, CopyModeState};
 use sonicterm_ui::search::SearchState;
 use sonicterm_ui::selection::{revalidate_selection, Selection};
 use sonicterm_vt::vt::Parser;
 
 use super::media::{
-    anchor_at, take_unplaced, trim_inline_images_charged, InlineImageStore,
+    anchor_at, take_unplaced, trim_inline_images_charged, FlightCell, InlineImageStore,
     SharedInlineMediaCharge, NOWHERE,
 };
 use super::viewport_anchor::ViewportAnchor;
@@ -49,8 +49,9 @@ enum Holder {
     SearchFocus,
     CopyCursor,
     CopyAnchor,
-    /// A quick-select label, by index. The highlight behind it stays on the label's row.
-    Hint(usize),
+    /// A quick-select label, by index, and whether its whole text was shown before. The highlight behind
+    /// it stays on the label's row.
+    Hint(usize, bool),
     Image(usize),
     /// A cell the VT worker holds, by its place among them.
     Flight(usize),
@@ -61,6 +62,8 @@ enum Holder {
 struct Held {
     holders: Vec<Holder>,
     cells: Vec<CellAnchor>,
+    /// Columns from each cell's anchor to the cell.
+    offsets: Vec<u16>,
 }
 
 /// How a screen counts its rows after the resize.
@@ -68,28 +71,84 @@ struct Screen {
     /// The line of the row that was its first one before.
     first_line: u64,
     lines_scrolled: u64,
+    /// The line of its last row.
+    last_line: u64,
     /// Rows the resize evicted, which the moved cells still count.
     gone: u64,
 }
 
 impl Held {
-    fn hold(&mut self, holder: Holder, row: u64, col: u16) {
+    fn hold(&mut self, holder: Holder, anchor: CellAnchor, offset: u16) {
         self.holders.push(holder);
-        self.cells.push(CellAnchor::cell(row, col));
+        self.cells.push(anchor);
+        self.offsets.push(offset);
+    }
+
+    /// Hold the cell at `row` and `col` of `grid`. One behind the text of its row, or past a full one, is
+    /// no part of the text and keeps its distance to it, also where the screen is too narrow to show it.
+    fn hold_cell(&mut self, holder: Holder, grid: &Grid, row: u64, col: u16) {
+        let text_end = text_end(grid, row).unwrap_or(col);
+        if col < text_end {
+            self.hold(holder, CellAnchor::cell(row, col), 0);
+        } else {
+            // When: `col` is not below `text_end`, the anchor is the end of the text.
+            self.hold(holder, CellAnchor::after(Some(row), text_end), col - text_end);
+        }
+    }
+
+    /// Put each cell its distance behind its anchor again.
+    fn add_offsets(&mut self) {
+        for (cell, offset) in self.cells.iter_mut().zip(&self.offsets) {
+            cell.col = cell.col.saturating_add(*offset);
+        }
     }
 }
 
-/// The corners of a block selection after its row `edges` moved: `None` unless every row's part of
-/// `width` columns is on a row of its own, all below each other in the same columns.
-fn block_corners(edges: &[CellAnchor], width: u16) -> Option<((u64, u16), (u64, u16))> {
+/// The column after the text of absolute row `row`. A row that the next one continues is all text.
+fn text_end(grid: &Grid, row: u64) -> Option<u16> {
+    let line = grid.row_at_abs(row)?;
+    let continues = grid.row_at_abs(row + 1).is_some_and(|next| next.soft_wrapped_from_previous());
+    let columns = if continues {
+        line.len()
+    } else {
+        // When: the row is not one that `continues`, its blank end is no text.
+        line.text_columns()
+    };
+    u16::try_from(columns).ok()
+}
+
+/// Whether the cell at `row` and `col` has `flag`.
+fn has_flag(grid: &Grid, (row, col): (u64, u16), flag: CellFlags) -> bool {
+    let cell = grid.row_at_abs(row).and_then(|line| line.get(usize::from(col)));
+    cell.is_some_and(|cell| cell.flags.contains(flag))
+}
+
+/// The corners of a block selection after its row `edges` moved, with rows of `grid` counted after `gone`
+/// evicted ones: `None` unless every row's part of `width` columns is on a row of its own, all below each
+/// other in the same columns. Two columns become one if each row's part is a wide character, and two again
+/// when the screen is no longer `from_one_column`.
+fn block_corners(
+    edges: &[CellAnchor],
+    width: u16,
+    grid: &Grid,
+    (gone, from_one_column): (u64, bool),
+) -> Option<((u64, u16), (u64, u16))> {
     let rows = edges.as_chunks::<2>().0;
     let ([first, end], [last, _]) = (rows.first()?, rows.last()?);
     let (top, left, right) = (first.row?, first.col, end.col);
-    let whole = right.checked_sub(left)? + 1 == width
-        && rows.iter().zip(top..).all(|([from, to], row)| {
-            (from.row, to.row) == (Some(row), Some(row)) && (from.col, to.col) == (left, right)
-        });
-    whole.then_some(((top, left), (last.row?, right)))
+    let columns = right.checked_sub(left)? + 1;
+    let all_have = |flag| {
+        rows.iter()
+            .zip(top..)
+            .all(|(_, row)| has_flag(grid, (row.saturating_sub(gone), left), flag))
+    };
+    let whole = rows.iter().zip(top..).all(|([from, to], row)| {
+        (from.row, to.row) == (Some(row), Some(row)) && (from.col, to.col) == (left, right)
+    });
+    let same_text =
+        columns == width || ((width, columns) == (2, 1) && whole && all_have(CellFlags::NARROWED));
+    let right = right + u16::from(from_one_column && whole && all_have(CellFlags::WIDE));
+    (whole && same_text).then_some(((top, left), (last.row?, right)))
 }
 
 impl CellHolders<'_> {
@@ -106,38 +165,48 @@ impl CellHolders<'_> {
         let (viewport, view_field) = self.viewport;
         viewport.reconcile(view_field, super::viewport_anchor::ViewportBaseline::of(grid));
         if let Some(row) = viewport.primary_row(evicted) {
-            primary.hold(Holder::ViewTop, row, 0);
+            primary.hold(Holder::ViewTop, CellAnchor::cell(row, 0), 0);
         }
         let valid =
             self.selection.filter(|selection| !selection.on_alt_screen).and_then(|mut range| {
                 (!revalidate_selection(&mut range, self.pane_id, grid)).then_some(range)
             });
+        // One cell of a selection can be all of a wide character here. A click selected nothing.
+        let from_one_column = grid.cols == 1 && valid.is_some_and(|range| !range.is_empty());
         let mut block = None;
         if let Some(range) = valid {
             if range.block {
                 let (start, end) = range.normalized();
                 let first = primary.cells.len();
                 for row in start.0..=end.0 {
-                    primary.hold(Holder::BlockEdge, row, start.1);
-                    primary.hold(Holder::BlockEdge, row, end.1);
+                    primary.hold_cell(Holder::BlockEdge, grid, row, start.1);
+                    primary.hold_cell(Holder::BlockEdge, grid, row, end.1);
                 }
                 block = Some((first..primary.cells.len(), end.1 - start.1 + 1));
             } else {
                 // When: `block` is clear, the text between the two ends moves with them.
-                primary.hold(Holder::SelectionStart(range), range.start.0, range.start.1);
-                primary.hold(Holder::SelectionEnd, range.end.0, range.end.1);
+                primary.hold_cell(
+                    Holder::SelectionStart(range),
+                    grid,
+                    range.start.0,
+                    range.start.1,
+                );
+                primary.hold_cell(Holder::SelectionEnd, grid, range.end.0, range.end.1);
             }
             if range.contains(self.select_anchor.0, self.select_anchor.1) {
-                primary.hold(Holder::DragStart, self.select_anchor.0, self.select_anchor.1);
+                let (row, col) = *self.select_anchor;
+                primary.hold_cell(Holder::DragStart, grid, row, col);
             }
         }
         if let Some((row, col)) = self.search.as_ref().and_then(|search| search.focus_cell(grid)) {
-            primary.hold(Holder::SearchFocus, row, col);
+            primary.hold(Holder::SearchFocus, CellAnchor::cell(row, col), 0);
         }
         if let Some(mode) = self.copy_mode.as_ref() {
             let held = if grid.is_alt() { &mut alternate } else { &mut primary };
+            let column = |col| u16::try_from(col).unwrap_or(u16::MAX);
+            // Both stay on the row even when it is clipped before them.
             let mut hold = |holder, (col, row): (usize, usize)| {
-                held.hold(holder, row as u64, u16::try_from(col).unwrap_or(u16::MAX));
+                held.hold(holder, CellAnchor::after(Some(row as u64), column(col)), 0);
             };
             hold(Holder::CopyCursor, mode.cursor);
             if let Some(anchor) = mode.anchor {
@@ -146,7 +215,9 @@ impl CellHolders<'_> {
             if let Some(state) = &mode.quick_select {
                 for (index, hint) in state.hints.iter().enumerate() {
                     if let Some(row) = state.hint_row_now(hint, evicted) {
-                        hold(Holder::Hint(index), (hint.col_start, row));
+                        let shown = hint.shown_through(grid, row, hint.col_start).is_some();
+                        let anchor = CellAnchor::cell(row as u64, column(hint.col_start));
+                        held.hold(Holder::Hint(index, shown), anchor, 0);
                     }
                 }
             }
@@ -156,16 +227,23 @@ impl CellHolders<'_> {
         let first_line = grid.primary_screen().row_token(0).line;
         let first_alt_line = grid.row_token(0).line;
         let (last_col, is_alt) = (grid.cols - 1, grid.is_alt());
+        let main_grid = grid.primary_screen();
         let screen_rows = u64::from(grid.rows);
         let primary_rows = grid.primary_screen().scrollback_len() as u64 + screen_rows;
         let mut hold_line = |holder, line: u64, col: u16| {
             let row = line.checked_sub(first_line).filter(|row| *row < primary_rows);
             let alt = line.checked_sub(first_alt_line).filter(|row| is_alt && *row < screen_rows);
             if let Some(row) = row {
-                primary.hold(holder, row, col.min(last_col));
+                // A name for the end of the row is its last cell at any width.
+                let col = if col == u16::MAX { last_col } else { col };
+                primary.hold_cell(holder, main_grid, row, col);
+                if let (Holder::Flight(_), Some(anchor)) = (holder, primary.cells.last_mut()) {
+                    // An erase still takes the rest of a row that is clipped before this cell.
+                    anchor.past_end = true;
+                }
             } else if let Some(row) = alt {
                 // When: `alt` is a row, the line is on the alternate screen.
-                alternate.hold(holder, row, col);
+                alternate.hold(holder, CellAnchor::cell(row, col), 0);
             }
         };
         let mut images = self.images.lock();
@@ -174,35 +252,43 @@ impl CellHolders<'_> {
             let line = image.scroll_mark.saturating_add(u64::from(image.row));
             hold_line(Holder::Image(index), line, image.col);
         }
-        for (index, anchor) in images.flight().anchors().enumerate() {
-            let line = anchor.2.saturating_add(u64::from(anchor.0));
-            hold_line(Holder::Flight(index), line, anchor.1);
+        for (index, cell) in images.flight().cells().enumerate() {
+            let line = cell.at.2.saturating_add(u64::from(cell.at.0));
+            hold_line(Holder::Flight(index), line, cell.at.1);
         }
 
         parser.resize_for(HOST, cols, rows, &mut primary.cells);
 
         let grid = parser.grid();
+        primary.add_offsets();
         for cell in &mut alternate.cells {
             cell.row = cell.row.filter(|row| *row < u64::from(grid.rows));
         }
-        if let Some((edges, width)) = block {
-            *self.selection = block_corners(&primary.cells[edges], width)
-                .and_then(|(start, end)| valid?.moved(start, end, grid));
-        }
         let evicted_now = grid.scrollback_evicted();
+        let gone = evicted_now - evicted;
+        if let Some((edges, width)) = block {
+            *self.selection =
+                block_corners(&primary.cells[edges], width, grid, (gone, from_one_column))
+                    .and_then(|(start, end)| valid?.moved(start, end, grid));
+        }
         let bottom = grid.scrollback_len() + usize::from(grid.rows) - 1;
         let last = usize::from(grid.cols) - 1;
-        let mut flight = vec![None; images.flight().anchors().count()];
+        let mut flight = vec![None; images.flight().cells().count()];
         let mut lost_hints = Vec::new();
         let mut lost_image = false;
         let mut range = None;
         let main = Screen {
             first_line,
             lines_scrolled: grid.primary_screen().lines_scrolled(),
-            gone: evicted_now - evicted,
+            last_line: grid.primary_screen().lines_scrolled() + u64::from(grid.rows) - 1,
+            gone,
         };
-        let covering =
-            Screen { first_line: first_alt_line, lines_scrolled: grid.lines_scrolled(), gone: 0 };
+        let covering = Screen {
+            first_line: first_alt_line,
+            lines_scrolled: grid.lines_scrolled(),
+            last_line: grid.lines_scrolled() + u64::from(grid.rows) - 1,
+            gone: 0,
+        };
         let moved = primary.holders.into_iter().zip(primary.cells).map(|held| (held, &main));
         let clipped =
             alternate.holders.into_iter().zip(alternate.cells).map(|held| (held, &covering));
@@ -226,9 +312,21 @@ impl CellHolders<'_> {
                 Holder::SelectionStart(old) => range = row.map(|row| (old, (row, col))),
                 Holder::SelectionEnd => {
                     // A range ends with either of its rows.
-                    *self.selection = range
-                        .zip(row)
-                        .and_then(|((old, start), row)| old.moved(start, (row, col), grid));
+                    *self.selection = range.zip(row).and_then(|((old, mut start), row)| {
+                        let mut end = (row, col);
+                        let last = if start > end { &mut start } else { &mut end };
+                        if from_one_column
+                            && has_flag(
+                                grid,
+                                (last.0.saturating_sub(gone), last.1),
+                                CellFlags::WIDE,
+                            )
+                        {
+                            // The one cell of this character is two again, and the range covers both.
+                            last.1 += 1;
+                        }
+                        old.moved(start, end, grid)
+                    });
                 }
                 Holder::DragStart => {
                     if let Some(row) = retained {
@@ -250,7 +348,11 @@ impl CellHolders<'_> {
                         (image.row, image.col, image.scroll_mark) = anchor;
                     }
                 }
-                Holder::Flight(index) => flight[index] = Some(anchor),
+                Holder::Flight(index) => {
+                    let end = || anchor_at((screen.last_line, u16::MAX), screen.lines_scrolled);
+                    let at = line.map_or_else(end, |_| anchor);
+                    flight[index] = Some(FlightCell { at, cut: line.is_none() });
+                }
                 Holder::CopyCursor | Holder::CopyAnchor | Holder::Hint(..) => {
                     // When: the holder is a `CopyCursor`, an anchor or a label, copy mode owns it.
                     let Some(mode) = self.copy_mode.as_mut() else {
@@ -268,15 +370,21 @@ impl CellHolders<'_> {
                                 mode.mode = CopyMode::Cursor;
                             }
                         }
-                        (Holder::Hint(index), Some(state)) => {
+                        (Holder::Hint(index, was_shown), Some(state)) => {
                             // When: the holder is a `Hint`, its label moves with its text or goes with it.
-                            let Some(row) = row.filter(|_| usize::from(col) <= last) else {
-                                // When: `row` is None or the column is past `last`, the label's text was cut.
+                            let hint = &mut state.hints[index];
+                            let end = place
+                                .and_then(|(_, now)| hint.shown_through(grid, now, col.into()));
+                            let Some(row) = row.filter(|_| {
+                                usize::from(col) <= last && (end.is_some() || !was_shown)
+                            }) else {
+                                // When: the row or a part of the text that `was_shown` is cut, the label goes.
                                 lost_hints.push(index);
                                 continue;
                             };
-                            let hint = &mut state.hints[index];
-                            let width = hint.col_end - hint.col_start;
+                            let width = end.map_or(hint.col_end - hint.col_start, |end| {
+                                end - usize::from(col)
+                            });
                             let counted = evicted_now - screen.gone - state.scrollback_evicted;
                             hint.row = (row + counted) as usize;
                             hint.col_start = usize::from(col);
@@ -297,10 +405,11 @@ impl CellHolders<'_> {
                 *self.copy_mode = None;
             }
         }
-        for (named, moved) in images.flight().anchors().zip(flight) {
-            if let Some((row, col, mark)) = moved {
-                // The end of a row stays its end at any width.
-                *named = (row, if named.1 == u16::MAX { u16::MAX } else { col }, mark);
+        for (named, moved) in images.flight().cells().zip(flight) {
+            if let Some(FlightCell { at: (row, col, mark), cut }) = moved {
+                // The end of a row stays its end at any width, and a cut cell stays cut.
+                let col = if named.at.1 == u16::MAX { u16::MAX } else { col };
+                *named = FlightCell { at: (row, col, mark), cut: named.cut || cut };
             }
         }
         images.flight().note_resize(grid.cols - 1);

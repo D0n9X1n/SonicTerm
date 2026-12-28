@@ -340,9 +340,12 @@ impl Selection {
 
     /// This selection after a resize of `grid` moved its ends to `start` and `end`, which count the rows
     /// evicted since [`Self::scrollback_evicted`] as still there. `None` once one of its rows is gone.
+    /// Both ends can be on one cell afterwards, since a wide character is one cell in a grid of one column.
+    /// It stays selected.
     #[must_use]
     pub fn moved(mut self, start: (u64, u16), end: (u64, u16), grid: &Grid) -> Option<Selection> {
         let evicted = grid.scrollback_evicted() - self.scrollback_evicted;
+        self.anchored |= !self.is_empty();
         self.start = (start.0.checked_sub(evicted)?, start.1);
         self.end = (end.0.checked_sub(evicted)?, end.1);
         self.scrollback_evicted = grid.scrollback_evicted();

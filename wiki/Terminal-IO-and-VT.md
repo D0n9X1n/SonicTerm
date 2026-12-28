@@ -1183,12 +1183,17 @@ quick-select labels, and images. The app gives those to the grid as `CellAnchor`
 reads them back under the same parser lock (`resize_anchors.rs`). A selection drag still ends.
 A block selection stays only if its cells are still one rectangle, with each row's part on a row of
 its own in the same columns; otherwise it is cleared.
+A selection, image or erase in the blank end of a line, or just past a full row, keeps its distance to the
+text. A narrower screen can hide it, and it is back at its column when the screen is wider. A selected
+wide character stays selected in a grid of one column.
 The worker decodes images outside the parser lock, so it gives the image store the cells that
 its section's images and erases name (`media_flight.rs`). A resize moves those too, and an image or an
-erase is applied where its cells are then.
+erase is applied where its cells are then. If the last rows of an erase were cut, it ends with the last
+row of its own screen.
 What names a row that was cut goes with it, on either screen: a selection, an image and a
 quick-select label. A kitty image keeps its data, so a program can place it again. The copy-mode
-cursor moves to the last row, and quick select ends when no label is left.
+cursor moves to the last row, and quick select ends when no label is left. A quick-select label also goes
+when a part of its text is cut, and a selection when one of its ends is clipped with a shell's prompt.
 A `size_generation` that advanced tells any other holder of a row and column that they may name
 different text.
 

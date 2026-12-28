@@ -300,3 +300,118 @@ fn what_names_a_cut_row_goes_with_it() {
     resize(window, pane, 20, 3);
     assert_eq!(window.copy_mode, None);
 }
+
+/// The text of a selection, and its start and end.
+type Selected = (String, (u64, u16), (u64, u16));
+
+/// The text and the ends of what `selection` covers in `pane`, after a resize to each of `sizes`.
+fn selected_after(
+    cols: u16,
+    text: &str,
+    selection: Selection,
+    sizes: &[(u16, u16)],
+) -> Vec<Option<Selected>> {
+    let mut app = app();
+    let pane = window_with(&mut app, cols, 6, text);
+    let window = app.main_mut().unwrap();
+    let parser = window.panes[&pane].parser.clone();
+    {
+        let guard = parser.lock();
+        let grid = guard.grid();
+        let bound = selection.with_content_state(pane, grid.content_seq(), false, 0);
+        window.selection = Some(bound.with_content_fingerprint(grid));
+    }
+    let mut seen = Vec::new();
+    for &(cols, rows) in sizes {
+        resize(window, pane, cols, rows);
+        let guard = parser.lock();
+        let live = window.selection.filter(|selection| !selection.is_empty());
+        seen.push(live.map(|live| (live.as_text(guard.grid()), live.start, live.end)));
+    }
+    seen
+}
+
+fn drag(start: (u64, u16), end: (u64, u16)) -> Selection {
+    let mut selection = Selection::new(start.0, start.1);
+    selection.extend(end.0, end.1);
+    selection
+}
+
+/// Both cells of a wide character are one cell in a pane of one column. The selection stays, and covers both
+/// again when there is room.
+#[test]
+fn a_selected_wide_character_stays_selected_in_one_column() {
+    let whole = |text: &str, start, end| Some((text.to_owned(), start, end));
+    let sizes = [(1, 6), (8, 6)];
+    assert_eq!(
+        selected_after(8, "中", drag((0, 0), (0, 1)), &sizes),
+        [whole("中", (0, 0), (0, 0)), whole("中", (0, 0), (0, 1))]
+    );
+    assert_eq!(
+        selected_after(8, "x中文", drag((0, 4), (0, 0)), &sizes),
+        [whole("x中文", (2, 0), (0, 0)), whole("x中文", (0, 4), (0, 0))],
+        "dragged to the left"
+    );
+    assert_eq!(
+        selected_after(8, "中\n文", Selection::block((0, 0), (1, 1)), &sizes),
+        [whole("中\n文", (0, 0), (1, 0)), whole("中\n文", (0, 0), (1, 1))]
+    );
+    // A click selected nothing and still does not.
+    assert_eq!(selected_after(8, "中", drag((0, 0), (0, 0)), &sizes), [None, None]);
+}
+
+/// A selection that starts or ends in the blank end of a line stays there. On a narrower pane that place is
+/// past the last column, never on the text before it.
+#[test]
+fn a_selection_in_the_blank_end_of_a_line_takes_no_text() {
+    let text = "abcd\nxyz";
+    let sizes = [(4, 6), (10, 6)];
+    let seen = selected_after(10, text, drag((0, 6), (1, 1)), &sizes);
+    assert_eq!(seen[0].as_ref().unwrap().0, "\nxy");
+    assert_eq!(seen[1], Some(("\nxy".into(), (0, 6), (1, 1))));
+    let seen = selected_after(10, text, drag((0, 5), (0, 8)), &sizes);
+    assert_eq!(seen[0].as_ref().unwrap().0, "");
+    assert_eq!(seen[1], Some((String::new(), (0, 5), (0, 8))));
+    let seen = selected_after(10, text, Selection::block((0, 3), (1, 6)), &sizes);
+    assert_eq!(seen[1], Some(("d".to_owned() + "\n", (0, 3), (1, 6))));
+}
+
+/// The prompt a shell draws again is cut at the new width. A selection that ends in the part that was cut
+/// goes, for no other cell has that text.
+#[test]
+fn a_selection_in_the_cut_part_of_a_prompt_goes() {
+    let text = "\x1b]133;A\x07$ \x1b]133;B\x07echo one two";
+    let kept = selected_after(20, text, drag((0, 2), (0, 5)), &[(8, 6)]);
+    assert_eq!(kept, [Some(("echo".into(), (0, 2), (0, 5)))]);
+    assert_eq!(selected_after(20, text, drag((0, 7), (0, 13)), &[(8, 6)]), [None]);
+}
+
+/// A quick-select label copies its whole match, so it stays only while the screen shows all of it: neither
+/// clipped at the new width nor with a row of it cut off.
+#[test]
+fn a_label_goes_when_part_of_its_text_is_cut() {
+    let labels = |cols, text: &str, size: (u16, u16)| {
+        let mut app = app();
+        let pane = window_with(&mut app, cols, 6, text);
+        let window = app.main_mut().unwrap();
+        let mut mode = CopyModeState::new_at((0, 0));
+        let hints = QuickSelectState::from_viewport(window.panes[&pane].parser.lock().grid(), 0);
+        let count = hints.hints.len();
+        mode.quick_select = Some(hints);
+        window.copy_mode = Some(mode);
+        resize(window, pane, size.0, size.1);
+        let left = window.copy_mode.as_ref().and_then(|mode| mode.quick_select.as_ref());
+        (count, left.map_or(0, |state| state.hints.len()))
+    };
+    let path = "/home/user/project/file.txt";
+    let covering = format!("\x1b[?1049h{path}\n/tmp/ab");
+    assert_eq!(labels(30, &covering, (10, 6)), (2, 1), "clipped at ten columns");
+    assert_eq!(labels(30, &covering, (40, 3)), (2, 2));
+    // The path wraps onto a second row, and the cursor is above it.
+    let wrapped = format!("/tmp/ab\n{path}\x1b[H");
+    assert_eq!(labels(20, &wrapped, (20, 2)), (2, 1), "its second row was cut");
+    assert_eq!(labels(20, &wrapped, (9, 6)), (2, 2), "wrapped again, and all of it shown");
+    // A prompt that the shell draws again is clipped on the primary screen too.
+    let typed = format!("\x1b]133;A\x07$ \x1b]133;B\x07{path}");
+    assert_eq!(labels(30, &typed, (10, 6)), (1, 0));
+}

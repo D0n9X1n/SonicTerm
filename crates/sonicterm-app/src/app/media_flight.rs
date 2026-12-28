@@ -26,11 +26,20 @@ pub(in crate::app) fn anchor_at((line, col): NamedCell, lines_scrolled: u64) -> 
     (u16::try_from(line - mark).unwrap_or(u16::MAX), col, mark)
 }
 
+/// Where a cell in flight is.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::app) struct FlightCell {
+    /// The cell, or the end of its screen's last row once it is cut.
+    pub(in crate::app) at: ImageAnchor,
+    /// A resize cut the cell off, for good.
+    pub(in crate::app) cut: bool,
+}
+
 /// The cells in flight, and where a resize moved them.
 #[derive(Debug, Default)]
 pub(in crate::app) struct FlightCells {
     /// By the name the section used.
-    cells: HashMap<NamedCell, ImageAnchor>,
+    cells: HashMap<NamedCell, FlightCell>,
     /// The screen's last column after a resize; `None` while every cell is where it was named.
     last_col: Option<u16>,
 }
@@ -40,7 +49,8 @@ impl FlightCells {
     pub(in crate::app) fn name(&mut self, cells: impl Iterator<Item = NamedCell>) {
         self.last_col = None;
         self.cells.clear();
-        self.cells.extend(cells.map(|cell| (cell, (0, cell.1, cell.0))));
+        let unmoved = |cell: NamedCell| FlightCell { at: (0, cell.1, cell.0), cut: false };
+        self.cells.extend(cells.map(|cell| (cell, unmoved(cell))));
     }
 
     /// Forget all cells and their storage.
@@ -54,7 +64,7 @@ impl FlightCells {
     }
 
     /// Every cell where it is now, for a resize to replace; the order is the same at each call.
-    pub(in crate::app) fn anchors(&mut self) -> impl Iterator<Item = &mut ImageAnchor> {
+    pub(in crate::app) fn cells(&mut self) -> impl Iterator<Item = &mut FlightCell> {
         self.cells.values_mut()
     }
 
@@ -64,16 +74,28 @@ impl FlightCells {
     }
 
     /// Where the anchor `named` by the section is now.
-    fn now(&self, named: ImageAnchor) -> ImageAnchor {
+    fn now(&self, named: ImageAnchor) -> FlightCell {
         let (row, col, mark) = named;
         let moved = self.cells.get(&(mark.saturating_add(u64::from(row)), col));
-        moved.filter(|_| self.moved()).copied().unwrap_or(named)
+        let moved = moved.filter(|_| self.moved()).copied();
+        moved.unwrap_or(FlightCell { at: named, cut: false })
+    }
+
+    /// Where an image goes that the section anchored at `named`.
+    fn image_now(&self, named: ImageAnchor) -> ImageAnchor {
+        let cell = self.now(named);
+        if cell.cut {
+            NOWHERE
+        } else {
+            // When: `cut` is clear, the image is drawn where its cell is.
+            cell.at
+        }
     }
 
     /// Move an image from the cell the section named to where that cell is now.
     pub(in crate::app) fn move_image(&self, image: &mut InlineImage) {
         (image.row, image.col, image.scroll_mark) =
-            self.now((image.row, image.col, image.scroll_mark));
+            self.image_now((image.row, image.col, image.scroll_mark));
     }
 
     /// Move the cell a kitty command draws at.
@@ -81,7 +103,7 @@ impl FlightCells {
         match operation {
             KittyOp::Transmit(_, image, _) => self.move_image(image),
             KittyOp::Place(_, row, col, mark) => {
-                (*row, *col, *mark) = self.now((*row, *col, *mark));
+                (*row, *col, *mark) = self.image_now((*row, *col, *mark));
             }
             KittyOp::Delete(_) => {
                 // When: operation is Delete, it names an image and no cell.
@@ -89,8 +111,9 @@ impl FlightCells {
         }
     }
 
-    /// `erase` with its cells where they are now. `None` when its first row is gone, and with it every
-    /// image it could cover.
+    /// `erase` with its cells where they are now. `None` when its first row was cut, and with it every
+    /// image it could cover. One whose last rows were cut ends with the last row of its own screen, so it
+    /// never reaches the lines of the other one.
     pub(in crate::app) fn move_erase(&self, erase: ImageErase) -> Option<ImageErase> {
         let Some(last_col) = self.last_col else {
             // When: last_col is None, no resize moved a cell.
@@ -98,11 +121,8 @@ impl FlightCells {
         };
         let [first, last, top, bottom] =
             erase.corners().map(|(line, col)| self.now((0, col, line)));
-        let corner = |(row, col, mark): ImageAnchor| (mark.saturating_add(u64::from(row)), col);
-        // A cut last row leaves the erase open to the end of the screen.
-        let last = Some(last).filter(|last| last.2 != NOWHERE.2);
-        let last = last.map_or((u64::MAX, u16::MAX), corner);
-        (first.2 != NOWHERE.2 && top.2 != NOWHERE.2)
-            .then(|| erase.moved([corner(first), last, corner(top), corner(bottom)], last_col))
+        let corners = [first, last, top, bottom]
+            .map(|FlightCell { at: (row, col, mark), .. }| (mark.saturating_add(row.into()), col));
+        (!first.cut && !top.cut).then(|| erase.moved(corners, last_col))
     }
 }

@@ -44,6 +44,36 @@ pub struct QuickSelectHint {
     pub text: String,
 }
 
+impl QuickSelectHint {
+    /// The last column on row `row` of this match, if `grid` shows all of its text from column `col` of
+    /// that row on. A match longer than the row goes on in the rows that continue it.
+    pub fn shown_through(&self, grid: &Grid, row: usize, col: usize) -> Option<usize> {
+        let mut text = self.text.as_str();
+        let mut last = None;
+        for (index, start) in (row..).zip(std::iter::once(col).chain(std::iter::repeat(0))) {
+            let line = visible_row(grid, index)
+                .filter(|line| index == row || line.soft_wrapped_from_previous())?;
+            let end = line.line_columns(visible_row(grid, index + 1));
+            for (column, cell) in (start..end).zip(line.get_range(start.min(end), end)) {
+                if cell.flags.contains(CellFlags::WIDE_CONT) {
+                    // When: `cell` is the second half of a wide character, the first one had its text.
+                    continue;
+                }
+                text = text.strip_prefix(cell.ch)?;
+                text = text.strip_prefix(cell.extras().unwrap_or_default())?;
+                if index == row {
+                    last = Some(column);
+                }
+                if text.is_empty() {
+                    // When: `text` is used up, the row shows the rest of the match.
+                    return last;
+                }
+            }
+        }
+        None
+    }
+}
+
 impl QuickSelectState {
     /// Scan the displayed viewport for URLs, file paths and Git hashes, in this platform's path
     /// grammar, and label each with a keyboard hint; see [`Self::scan_viewport`].
