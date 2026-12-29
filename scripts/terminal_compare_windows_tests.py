@@ -23,7 +23,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/terminal-compare.py"
-SPEC = importlib.util.spec_from_file_location("terminal_compare", SCRIPT)
+# The tool finds itself by this name, so each test file needs its own.
+SPEC = importlib.util.spec_from_file_location("terminal_compare_for_windows_tests", SCRIPT)
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
 SPEC.loader.exec_module(compare)
