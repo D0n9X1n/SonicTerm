@@ -142,9 +142,10 @@ forms that applies:
   room for 243 styles, about 0.5 MiB for the whole process, and is charged to no pane. A third table holds
   characters outside ASCII, wide characters, and letters with at most 22 bytes of combining marks, in the
   default style without a link. One gets a place when it comes up four times within a batch of 8,192 that have none, and
-  keeps it, so random output hardly ever gets any. There is room for 16,384, about 1.5 MiB if every one has
+  keeps it, so random output hardly ever gets any. There is room for 16,384, about 2 MiB if every one has
   marks. A row with marks looks its characters up as it leaves the screen, and gives its boxes to the
-  letters to come. Text without marks is packed first and gets its codes in the pass over cold history,
+  letters to come. A line of ASCII letters with accents that scrolls away unseen is stored as codes at once,
+  if each of its letters has a place already. Text without marks is packed first and gets its codes in the pass over cold history,
   because a lookup for each character would slow output down. In a colored log
   nearly every pair of character and color is different, and in a Chinese text nearly every character, so
   a palette kept with the row would save nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.

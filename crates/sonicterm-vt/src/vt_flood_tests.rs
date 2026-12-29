@@ -179,7 +179,7 @@ fn a_reused_history_row_forgets_the_wrap_it_had() {
 /// Random mixes of everything above, on screens and histories of many sizes, in several pieces.
 #[test]
 fn random_floods_match_the_writer() {
-    let pieces: [&[u8]; 22] = [
+    let pieces: [&[u8]; 24] = [
         b"y\r\n",
         b"\r\n",
         b"\n",
@@ -202,6 +202,8 @@ fn random_floods_match_the_writer() {
         "\u{4e2d}\u{6587}\r\n".as_bytes(),
         b"tab\tbed\r\n",
         b"\r\n\r\n",
+        "e\u{301}o\u{323}\u{302}u\u{31b} n\u{303}\r\n".as_bytes(),
+        "a\u{30a}".as_bytes(),
     ];
     let functions: [&[u8]; 27] = [
         b"\x1b[31m",
@@ -256,6 +258,22 @@ fn random_floods_match_the_writer() {
         taken += whole.performer.unseen_bytes;
     }
     assert!(taken > 20_000, "only {taken} bytes were taken");
+}
+
+/// Letters with marks that came back a few times are stored unwritten too, on a row of any length that has a
+/// blank left. Under mode 2027 only the writer knows what joins a letter.
+#[test]
+fn a_flood_of_marked_letters_reaches_history_unwritten() {
+    let word = "e\u{301}o\u{323}\u{302}u\u{31b}\u{309} n\u{303}a\u{30a}";
+    for (columns, words) in [(20, 3), (120, 8), (120, 19), (120, 20), (120, 21), (250, 40)] {
+        for (setup, stored) in [("", words * 6 < columns), ("\x1b[?2027h", false)] {
+            let line = format!("{}\r\n", word.repeat(words));
+            let stream = format!("{setup}{}end", line.repeat(400));
+            let context = format!("{words} words in {columns} columns, {setup:?}");
+            let taken = check(columns as u16, 6, 100, &stream, &context);
+            assert_eq!(taken > stream.len() / 2, stored, "{context}: {taken} bytes");
+        }
+    }
 }
 
 /// A stream reader records every line, so its lines are printed one by one.
@@ -319,7 +337,7 @@ fn the_memory_budget_gives_up_the_same_rows() {
         // One line at a time never holds a screen of lines.
         (0..count).for_each(|_| drop(cut.advance(line.as_bytes())));
         // One letter of its own costs more as text than as cells, so the writer stores that line.
-        let stores = !["blanks behind the text", "marks past the budget"].contains(&context);
+        let stores = context != "blanks behind the text";
         assert_eq!(whole.performer.unseen_bytes > text.len() / 2, stores, "{context}");
         assert_eq!(cut.performer.unseen_bytes, 0, "{context}");
         let counts = |parser: &Parser| {

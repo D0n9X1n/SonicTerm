@@ -5,7 +5,7 @@
 //! all, and rows that history keeps are stored there at once.
 
 use super::*;
-use crate::line::{character_columns, LineStorage};
+use crate::line::{character_columns, starts_with_mark, LineStorage, MarkedText};
 
 /// The byte that opens an application string where a character could start.
 const STRING_START: u8 = 0x9f;
@@ -206,8 +206,27 @@ impl Grid {
             // When: matches! finds a line end or a tab behind the ASCII, the rest of the line is not looked at.
             return true;
         }
+        if let Some(marked) = self.marked_line(text, printable_ascii_len(text), &valid_text) {
+            // When: marked_line finds a mark behind the ASCII, its letters decide.
+            return marked.is_some();
+        }
         let line = Line::text_of(valid_text(text), usize::from(self.cols), &mut self.row_buffers);
         line.map(|line| line.discard_text(&mut self.row_buffers)).is_some()
+    }
+
+    /// The line at the start of `text` when a combining mark follows its first `ascii_len` bytes, which are
+    /// ASCII: `Some(None)` when only the writer can store it. `None` when no mark follows.
+    fn marked_line(
+        &self,
+        text: &[u8],
+        ascii_len: usize,
+        valid_text: impl Fn(&[u8]) -> &str,
+    ) -> Option<Option<MarkedText>> {
+        (ascii_len > 0 && starts_with_mark(&text[ascii_len..])).then(|| {
+            // An empty valid_text says that only the writer knows which characters share a cell.
+            let joins = !valid_text(&text[ascii_len..]).is_empty();
+            joins.then(|| MarkedText::read(text, usize::from(self.cols))).flatten()
+        })
     }
 
     /// Store the lines at the start of `text` in history, as if each had been printed in the default style on the
@@ -231,6 +250,7 @@ impl Grid {
             let mut length = printable_ascii_len(rest);
             let mut line = &rest[..length];
             let mut other = None;
+            let mut marked = None;
             match rest.get(length) {
                 Some(b'\r') => {
                     // When: get finds a line end, the line is ASCII and complete.
@@ -243,6 +263,15 @@ impl Grid {
                     };
                     length = taken;
                     line = &expanded;
+                }
+                _ if let Some(read) = self.marked_line(rest, length, &valid_text) => {
+                    // When: marked_line finds a mark behind length, letters and marks are named by their codes.
+                    let Some(read) = read else {
+                        // When: `read` is None, some letter has no code yet, and writing it is what earns one.
+                        break;
+                    };
+                    length = read.bytes;
+                    marked = Some(read);
                 }
                 _ => {
                     // When: get finds another byte, the row takes palette cells for its characters.
@@ -268,12 +297,17 @@ impl Grid {
                 }
                 stamp = self.content_seq;
             }
-            if let Some(other) = other {
+            if let Some(marked) = marked {
+                evicted += self.store_marked_line(marked, stamp);
+                stored += 1;
+                self.check_history_budget(1);
+            } else if let Some(other) = other {
+                // When: `other` is there, the line has characters outside ASCII.
                 evicted += self.store_text_line(other, stamp);
                 stored += 1;
                 self.check_history_budget(1);
             } else {
-                // When: `other` is None, the line is ASCII, and each row it wraps over takes its share.
+                // When: `marked` and `other` are None, the line is ASCII, and each row it wraps over takes its share.
                 let row_count = line.len().div_ceil(columns).max(1);
                 for number in 0..row_count {
                     let row = &line[number * columns..line.len().min((number + 1) * columns)];
@@ -344,6 +378,17 @@ impl Grid {
         let mut spare = self.take_oldest_buffers();
         let allocated = line.pack_text_for_history(&mut spare, &mut self.row_buffers);
         self.row_storage_allocs += u64::from(allocated == Some(true));
+        line.set_content_seq(stamp);
+        self.scrollback.push_back(RowSlot::Owned(line));
+        u64::from(full)
+    }
+
+    /// [`Self::store_text_row`] for a line whose letters have marks.
+    fn store_marked_line(&mut self, marked: MarkedText, stamp: u64) -> u64 {
+        let full = self.scrollback.len() >= self.scrollback_limit;
+        let mut spare = self.take_oldest_buffers();
+        let (mut line, allocated) = marked.into_line(&mut spare);
+        self.row_storage_allocs += u64::from(allocated);
         line.set_content_seq(stamp);
         self.scrollback.push_back(RowSlot::Owned(line));
         u64::from(full)
