@@ -39,6 +39,8 @@ pub(crate) struct ChangeClass {
     pub status_band: bool,
     /// The cursor's visibility, shape, blink or drawn cell changed.
     pub cursor: bool,
+    /// Text composed at the terminal cursor changed, and no other overlay is drawn.
+    pub preedit: bool,
     /// Window focus changed: the cursor and the tab bar's active marker and title.
     pub focus: bool,
     /// The active pane's selection changed.
@@ -122,6 +124,9 @@ pub(crate) struct WindowIdentity {
     pub device_generation: u64,
     pub renderer_hash: u64,
     pub overlay_active: bool,
+    /// The cell the cursor rests on while text composed there is the only overlay; the text
+    /// follows that cell even while no cursor is drawn.
+    pub preedit: Option<CursorCell>,
     pub cursor_cell: Option<CursorCell>,
     /// The cursor's sampled glide position while it glides; `None` when it rests on its cell.
     pub cursor_glide: Option<crate::cursor_glide::GlideCell>,
@@ -188,6 +193,8 @@ pub(crate) struct FrameFacts {
     pub scale: f32,
     /// What the last presented frame's cursor recolors rewrote.
     pub previous_recolor: RecolorRecord,
+    /// Where the last presented frame drew composed text, its background and the cursor in it.
+    pub previous_preedit: RecolorBounds,
 }
 
 /// One pane's state after its whole content was replaced in place, as the planner reads it.
@@ -234,6 +241,7 @@ pub fn __replacement_plans_noop(shape: &ReplacementShape, retained: bool) -> boo
         status_band: None,
         scale: 1.0,
         previous_recolor: RecolorRecord::default(),
+        previous_preedit: RecolorBounds::Empty,
     };
     let input = |revision, dirty_rows: Vec<usize>| PaneMetadata {
         id: 1,
@@ -682,6 +690,10 @@ impl FramePlan {
                     }
                 }
             }
+            if facts.degraded {
+                let (keys, ink) = ([previous, &key], facts.previous_preedit);
+                software::add_preedit_damage(&mut dirt, keys, &panes, ink, geometry);
+            }
             add_class_damage(
                 &mut dirt,
                 ClassDamageInputs {
@@ -748,8 +760,8 @@ impl FramePlan {
             && narrows
             && !first_frame
             && !change.full
-            && !key.window.overlay_active
-            && previous.is_some_and(|previous| !previous.window.overlay_active)
+            && !key.overlay_unbounded()
+            && previous.is_some_and(|previous| !previous.overlay_unbounded())
             && (!facts.degraded
                 || previous.is_some_and(|previous| software::may_narrow(change, previous, &key)))
             && composed.is_some_and(|damage| damage != surface)
@@ -783,6 +795,7 @@ impl FramePlan {
         // frame's recolor record is complete and widening by it rarely needs the fallback.
         let cursor_reach =
             key.window.cursor_cell.and_then(|cell| cursor_cell_rect(&panes, cell, geometry));
+        let preedit_reach = software::preedit_reach(&key, &panes, geometry);
         let active_clip = panes.get(active_index).and_then(|pane| pane.full_clip);
         let recolor_reach = resolve_recolor(previous_recolor.bounds, active_clip, surface);
         for (index, pane) in panes.iter_mut().enumerate() {
@@ -796,7 +809,7 @@ impl FramePlan {
                 RenderMode::Partial => Cow::Owned(partial_emit_rows(
                     pane,
                     damage,
-                    [cursor_reach, recolor_reach],
+                    [cursor_reach, recolor_reach, preedit_reach],
                     geometry,
                     scratch
                         .rows
@@ -832,20 +845,6 @@ impl FramePlan {
             damage_parts,
         }
     }
-}
-
-/// The drawn cursor cell in surface pixels, where the block cursor recolors glyphs; `None` when
-/// its pane is not planned.
-fn cursor_cell_rect(
-    panes: &[PlannedPane],
-    cell: CursorCell,
-    geometry: DamageGeometry,
-) -> Option<PixelRect> {
-    let pane = panes.iter().find(|pane| pane.id == cell.pane_id)?;
-    let left = pane.layout.x + f32::from(cell.col) * geometry.cell_w;
-    let top = pane.layout.y + f32::from(cell.slot) * geometry.cell_h;
-    let width = f32::from(cell.span.max(1)) * geometry.cell_w;
-    Some(crate::cursor::outward_rect((left, top, width, geometry.cell_h)))
 }
 
 pub(crate) fn effective_scrollbar_bucket(
@@ -970,7 +969,7 @@ mod damage;
 mod identity;
 #[cfg(test)]
 pub(crate) use damage::pane_scrollbar_identity;
-use damage::{add_class_damage, resolve_recolor, row_strip};
+use damage::{add_class_damage, cursor_cell_rect, resolve_recolor, row_strip};
 pub(crate) use damage::{
     dirty_rows_damage_rect_with_ink_pad, pane_damage_rect_with_ink_pad, pane_scrollbar_geometry,
 };

@@ -209,7 +209,8 @@ correctness, not only speed.
   `dirty_generation` are dirt fields, damaged through their dirty slots, and
   `hovered_url_cells` damages the old and new hovered rows. Every other field,
   any key change while an overlay is active in the old or new key, the degraded
-  path (except edited rows, a scrolled pane and the cursor under Windows GDI) and the first frame damage the
+  path (except edited rows, a scrolled pane, the cursor and an IME preedit that is the only overlay,
+  under Windows GDI) and the first frame damage the
   whole surface; a class change on an
   alternate-screen pane damages that pane.
 - A local drag reuses its last selection only after checking the press pane,
@@ -225,7 +226,7 @@ correctness, not only speed.
   assembles nothing; any other frame is `Partial` or `Full`. `Full` assembles
   every row; `Partial` assembles every row of a scrolled pane, every dirty slot, every row whose padded strip
   meets the damage, every row whose valid ink record meets the damage, the drawn
-  cursor cell or the last recolor bounds, and every non-row primitive whole. A
+  cursor cell, the last recolor bounds or the line an IME preedit is drawn on, and every non-row primitive whole. A
   row it does not emit keeps its pixels and its record. Ink records are committed only by a presented frame and trusted only for
   the absolute row and content stamp they were drawn from; a clean visible row
   of a still pane without one makes the frame `Full`, and a final damage that reaches a skipped

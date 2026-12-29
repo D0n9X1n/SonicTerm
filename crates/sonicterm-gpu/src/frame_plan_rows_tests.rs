@@ -704,7 +704,7 @@ fn recolor_widening_preserves_part_order_without_temporary_allocations() {
 fn recolor_parts_clip_to_surface_and_resolve_the_active_pane() {
     let edge = recolored(PixelRect { x: -5, y: 10, w: 12, h: 8 }, 1);
     let clipped = PixelRect { x: 0, y: 10, w: 7, h: 8 };
-    let unknown = RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 2 };
+    let unknown = RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 2, ..Default::default() };
     for left in [200, 300] {
         let panes = [sixteen_row_pane(9, 0, None), sixteen_row_pane(7, left, None)];
         let mut plan = FramePlan::build(sixteen_row_facts(), panes, None);

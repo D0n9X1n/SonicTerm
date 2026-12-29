@@ -18,6 +18,7 @@ pub(in crate::core) fn fallback_facts() -> FrameFacts {
         status_band: None,
         scale: 1.0,
         previous_recolor: crate::cursor::RecolorRecord::default(),
+        previous_preedit: crate::cursor::RecolorBounds::Empty,
     }
 }
 
@@ -441,6 +442,7 @@ pub(in crate::core) fn policy_plan(
         status_band: None,
         scale: 1.0,
         previous_recolor: crate::cursor::RecolorRecord::default(),
+        previous_preedit: crate::cursor::RecolorBounds::Empty,
     };
     let pane = PaneMetadata {
         id: 7,
@@ -702,7 +704,7 @@ impl FallbackFixture {
         let slot_zero = crate::cursor::RecolorBounds::Rect(strip_records(6)[0].expect("strip"));
         let (previous_recolor, previous_tab_ink) = match widening {
             Widening::Recolor => (
-                crate::cursor::RecolorRecord { bounds: slot_zero, hash: 1 },
+                crate::cursor::RecolorRecord { bounds: slot_zero, hash: 1, ..Default::default() },
                 crate::cursor::RecolorBounds::Empty,
             ),
             Widening::TabInk => (crate::cursor::RecolorRecord::default(), slot_zero),
@@ -743,6 +745,7 @@ impl FallbackFixture {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
+            preedit_ink: crate::cursor::RecolorBounds::Empty,
             #[cfg(windows)]
             software_area: None,
         }))

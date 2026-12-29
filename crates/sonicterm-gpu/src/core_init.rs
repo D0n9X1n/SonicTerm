@@ -683,6 +683,7 @@ impl GpuRenderer {
             last_frame_key: None,
             last_recolor: crate::cursor::RecolorRecord::default(),
             last_tab_ink: crate::cursor::RecolorBounds::Empty,
+            last_preedit_ink: crate::cursor::RecolorBounds::Empty,
             injected_test_glyph: None,
             pinned_glide_clock: None,
             injected_row_glyph: None,

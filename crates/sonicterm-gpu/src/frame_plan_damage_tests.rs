@@ -204,6 +204,7 @@ fn cursor_class_changes_damage_only_the_cursor_row() {
         after.previous_recolor = RecolorRecord {
             bounds: RecolorBounds::Rect(PixelRect { x: 50, y: 10, w: 10, h: 40 }),
             hash: 9,
+            ..Default::default()
         };
         let plan = transition(cursor_facts(), after, live_pane(7, 1));
         assert_eq!(plan.damage, PixelRect { x: 0, y: 10, w: 100, h: 40 });
@@ -680,6 +681,7 @@ fn each_window_field_has_exactly_its_class() {
         (|window| window.device_generation += 1, full),
         (|window| window.renderer_hash = 1, full),
         (|window| window.overlay_active = true, full),
+        (|window| window.preedit = cursor_at(0), full),
     ];
     let baseline = facts(false).window;
     for (index, (change, expected)) in cases.into_iter().enumerate() {
@@ -760,6 +762,7 @@ fn identity_destructures_name_every_field() {
         device_generation: _,
         renderer_hash: _,
         overlay_active: _,
+        preedit: _,
         cursor_cell: _,
         cursor_glide: _,
     } = WindowIdentity::default();
@@ -835,7 +838,8 @@ fn recolor_bounds_widen_cursor_and_changed_record_damage() {
     let plan = transition(tall_cursor_facts(), toggled.clone(), tall_live_pane());
     assert!(plan.damage.y <= 72 && plan.damage.bottom() >= 122, "{:?}", plan.damage);
 
-    toggled.previous_recolor = RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 1 };
+    toggled.previous_recolor =
+        RecolorRecord { bounds: RecolorBounds::Unbounded, hash: 1, ..Default::default() };
     let plan = transition(tall_cursor_facts(), toggled, tall_live_pane());
     assert_eq!(Some(plan.damage), plan.panes[0].full_clip);
 

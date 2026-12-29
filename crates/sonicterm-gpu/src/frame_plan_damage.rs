@@ -120,6 +120,19 @@ pub(super) fn add_class_damage(dirt: &mut DamageParts, inputs: ClassDamageInputs
     }
 }
 
+/// A cursor cell in surface pixels; `None` when its pane is not planned.
+pub(super) fn cursor_cell_rect(
+    panes: &[PlannedPane],
+    cell: CursorCell,
+    geometry: DamageGeometry,
+) -> Option<PixelRect> {
+    let pane = panes.iter().find(|pane| pane.id == cell.pane_id)?;
+    let left = pane.layout.x + f32::from(cell.col) * geometry.cell_w;
+    let top = pane.layout.y + f32::from(cell.slot) * geometry.cell_h;
+    let width = f32::from(cell.span.max(1)) * geometry.cell_w;
+    Some(crate::cursor::outward_rect((left, top, width, geometry.cell_h)))
+}
+
 /// The ink-padded strip one viewport slot of `pane` draws, on either screen. Class damage that
 /// moves no content (the cursor, its glide) and row emission use it; content damage on the
 /// alternate screen widens to the whole pane through [`slot_damage`].

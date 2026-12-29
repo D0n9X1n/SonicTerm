@@ -409,13 +409,15 @@ impl GpuRenderer {
 impl GpuRenderer {
     /// The area the CPU presenter may rewrite for this assembled pass, or `None` for every
     /// pixel. A changed atlas, unresolved glyphs or a buffer of another size means the retained
-    /// frame cannot stand in for a fresh repaint; the plan checks the rows and recolors.
+    /// frame cannot stand in for a fresh repaint; the plan checks the rows, recolors and composed
+    /// text.
     #[cfg(windows)]
     pub(super) fn software_write_area(
         &self,
         plan: &mut FramePlan,
-        recolor: crate::cursor::RecolorBounds,
+        recolor: crate::cursor::RecolorRecord,
         tab_ink: crate::cursor::RecolorBounds,
+        preedit_ink: crate::cursor::RecolorBounds,
         nothing_missing: bool,
     ) -> Option<PixelRect> {
         let certified = nothing_missing
@@ -433,7 +435,12 @@ impl GpuRenderer {
         plan.software_area(crate::frame_plan::SoftwareEvidence {
             row_ink: &self.row_ink,
             certified,
-            recolors: [self.last_recolor.bounds, recolor],
+            drawn: [
+                self.last_recolor.software_bounds(),
+                recolor.software_bounds(),
+                self.last_preedit_ink,
+                preedit_ink,
+            ],
         })
     }
 
@@ -452,6 +459,7 @@ impl GpuRenderer {
             receipts,
             recolor,
             tab_ink,
+            preedit_ink,
             #[cfg(windows)]
             software_area,
         } = assembled;
@@ -521,6 +529,7 @@ impl GpuRenderer {
         // Only a presented frame's recolors are on screen, so only it becomes the next baseline.
         self.last_recolor = recolor;
         self.last_tab_ink = tab_ink;
+        self.last_preedit_ink = preedit_ink;
         let receipts = self.finish_successful_frame(
             plan,
             receipts,

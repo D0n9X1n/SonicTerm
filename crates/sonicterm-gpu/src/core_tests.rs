@@ -17,6 +17,7 @@ pub(super) fn revision_plan(id: u64, revision: u64) -> FramePlan {
             status_band: None,
             scale: 1.0,
             previous_recolor: crate::cursor::RecolorRecord::default(),
+            previous_preedit: crate::cursor::RecolorBounds::Empty,
         },
         [PaneMetadata {
             id,

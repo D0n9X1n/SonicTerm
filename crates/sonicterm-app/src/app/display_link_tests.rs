@@ -657,7 +657,7 @@ fn every_link_mode_admission_is_classified_exactly_once() {
 
 /// With a link installed, the rules outside hardware streaming are unchanged and run no link: pure
 /// input admits at once, a surface timeout waits exactly one period from the attempt, the contention
-/// floor holds, and the software path keeps 25,000 µs and 83,333 µs while composing.
+/// floor holds, and the software path keeps 25,000 µs and 50,000 µs while composing.
 #[test]
 fn link_installed_windows_keep_every_other_rule() {
     for child_owner in [false, true] {
@@ -689,7 +689,7 @@ fn link_installed_windows_keep_every_other_rule() {
         for composing in [false, true] {
             let (mut app, owner, log, base) = linked_owner(child_owner);
             app.set_software_render_degrade(true);
-            let period = Duration::from_micros(if composing { 83_333 } else { 25_000 });
+            let period = Duration::from_micros(if composing { 50_000 } else { 25_000 });
             if composing {
                 app.registry.windows.get_mut(&owner).unwrap().ime.handle_preedit("中", None);
             }

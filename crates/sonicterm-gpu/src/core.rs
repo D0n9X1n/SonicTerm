@@ -384,6 +384,9 @@ pub struct GpuRenderer {
     /// Where the last presented frame's tab-title glyphs draw; written only beside
     /// `last_recolor` on a presented frame, so it always describes the title pixels on screen.
     last_tab_ink: crate::cursor::RecolorBounds,
+    /// Where the last presented frame drew composed text, its background and the cursor in it;
+    /// written only beside `last_recolor` on a presented frame.
+    last_preedit_ink: crate::cursor::RecolorBounds,
     /// Test seam: a glyph `(x, y, w, h)` surface-pixel rectangle and color appended before the
     /// cursor recolors; only `__inject_test_glyph` sets it, so production keeps `None`.
     injected_test_glyph: Option<((f32, f32, f32, f32), [f32; 4])>,
@@ -758,6 +761,7 @@ pub use tab_geometry::ACTIVE_PANEL_MARKER_ALPHA_UNFOCUSED;
 mod frame_identity;
 use frame_identity::drawn_cursor_cell;
 use frame_identity::invalidate_planned_quad_rows;
+use frame_identity::terminal_cursor_cell;
 use frame_identity::terminal_cursor_columns;
 use frame_identity::terminal_cursor_drawn_at_view;
 

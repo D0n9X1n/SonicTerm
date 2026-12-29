@@ -44,6 +44,8 @@ pub struct RecolorRecord {
     pub bounds: RecolorBounds,
     /// Order-sensitive digest of every recolored instance; 0 when nothing was recolored.
     pub hash: u64,
+    /// Where the glyphs cut to recolor only a part of them draw whole.
+    pub cut: RecolorBounds,
 }
 
 impl RecolorRecord {
@@ -54,13 +56,21 @@ impl RecolorRecord {
             (0, hash) | (hash, 0) => hash,
             (first, second) => mix_hash(first, second),
         };
-        Self { bounds: self.bounds.merge(other.bounds), hash }
+        Self { bounds: self.bounds.merge(other.bounds), hash, cut: self.cut.merge(other.cut) }
+    }
+
+    /// Every pixel the CPU presenter can draw differently for these recolors. It moves a glyph that
+    /// starts between two pixels onto one of them, and a cut part starts at the cut instead, so a
+    /// cut can also change the glyph's columns that keep their color.
+    #[cfg(any(windows, test))]
+    pub(crate) fn software_bounds(self) -> RecolorBounds {
+        self.bounds.merge(self.cut)
     }
 
     /// Record one recolored glyph drawn at `glyph_px` (`x, y, w, h`, finite surface pixels).
     fn note_glyph(&mut self, glyph: &GlyphInstance, glyph_px: (f32, f32, f32, f32)) {
-        let instance =
-            Self { bounds: RecolorBounds::Rect(outward_rect(glyph_px)), hash: glyph_hash(glyph) };
+        let bounds = RecolorBounds::Rect(outward_rect(glyph_px));
+        let instance = Self { bounds, hash: glyph_hash(glyph), cut: RecolorBounds::Empty };
         *self = self.merge(instance);
     }
 
@@ -198,20 +208,39 @@ pub fn recolor_cursor_glyphs(
 /// `Empty` for no glyph, and `Unbounded` for a non-finite glyph or an empty surface, whose ink
 /// cannot be located.
 pub(crate) fn glyph_ink_bounds(glyphs: &[GlyphInstance], sw: f32, sh: f32) -> RecolorBounds {
-    if glyphs.is_empty() {
-        // When: `glyphs` is empty, nothing was drawn.
+    ndc_ink_bounds(glyphs.iter().map(|glyph| glyph.rect), sw, sh)
+}
+
+/// Where composed text drew: the `cursor` moved into it, its background and missing-glyph `boxes`,
+/// and its `glyphs`, by the rules of [`glyph_ink_bounds`].
+pub(crate) fn preedit_ink_bounds(
+    cursor: &[QuadInstance],
+    boxes: &[QuadInstance],
+    glyphs: &[GlyphInstance],
+    sw: f32,
+    sh: f32,
+) -> RecolorBounds {
+    let quads = cursor.iter().chain(boxes).map(|quad| quad.rect);
+    ndc_ink_bounds(quads, sw, sh).merge(glyph_ink_bounds(glyphs, sw, sh))
+}
+
+/// The outward union of NDC instance rectangles, as [`glyph_ink_bounds`] reports it.
+fn ndc_ink_bounds(rects: impl Iterator<Item = [f32; 4]>, sw: f32, sh: f32) -> RecolorBounds {
+    let mut rects = rects.peekable();
+    if rects.peek().is_none() {
+        // When: `rects` yields nothing, nothing was drawn.
         return RecolorBounds::Empty;
     }
     if sw <= 0.0 || sh <= 0.0 {
         // When: `sw` or `sh` is nonpositive, no NDC rectangle maps back to pixels.
         return RecolorBounds::Unbounded;
     }
-    glyphs.iter().fold(RecolorBounds::Empty, |bounds, glyph| {
-        let glyph_px = glyph_rect_px(glyph, sw, sh);
-        let this = if finite_rect(glyph_px) {
-            RecolorBounds::Rect(outward_rect(glyph_px))
+    rects.fold(RecolorBounds::Empty, |bounds, rect| {
+        let rect_px = ndc_rect_px(rect, sw, sh);
+        let this = if finite_rect(rect_px) {
+            RecolorBounds::Rect(outward_rect(rect_px))
         } else {
-            // When: `finite_rect` rejects `glyph_px`, where the glyph draws is unknown.
+            // When: `finite_rect` rejects `rect_px`, where the instance draws is unknown.
             RecolorBounds::Unbounded
         };
         bounds.merge(this)
@@ -408,6 +437,11 @@ fn recolor_span(
                 Some((base, parts)) if glyph.flags[0] < 0.5 => {
                     let outside =
                         recolor_glyph_part(glyph, target, (sw, sh), bg_rgba, CutEdges::Columns);
+                    if outside.iter().any(Option::is_some) {
+                        // The glyph now draws in parts, so its whole extent is noted beside them.
+                        record.cut =
+                            record.cut.merge(RecolorBounds::Rect(outward_rect(glyph_rect)));
+                    }
                     parts.extend(outside.into_iter().flatten().map(|part| (*base + offset, part)));
                     // Only the recolored part changed, as its outside parts draw as before; a glyph
                     // with no pixel centre in the snapped target kept its color and is not noted.

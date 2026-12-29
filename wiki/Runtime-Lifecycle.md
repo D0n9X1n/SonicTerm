@@ -432,7 +432,7 @@ generations and the synchronized-output reset counts from the projected views.
 Completion cannot spend another window's causes or credit a later publication.
 
 `RedrawRequested` can still be delayed to the next frame boundary. Hardware
-uses the monitor period. Resolved degradation uses 25 ms, or 83.333 ms during
+uses the monitor period. Resolved degradation uses 25 ms, or 50 ms during
 IME composition. Pure user input bypasses pacing on hardware; degradation can
 coalesce it. Without a display link, on either renderer, a verified echo can take
 the next streaming slot early.

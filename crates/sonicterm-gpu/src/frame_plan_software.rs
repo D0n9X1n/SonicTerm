@@ -7,8 +7,6 @@
 //! edges to whole pixels, so ink can land one pixel outside its record on any side.
 
 use super::*;
-#[cfg(any(windows, test))]
-use crate::cursor::RecolorBounds;
 
 /// Pixels a glyph's snapped edge can land outside its outward-rounded ink.
 const SNAP_PX: i32 = 1;
@@ -25,8 +23,8 @@ fn grown(rect: PixelRect, grow_px: i32, surface: PixelRect) -> Option<PixelRect>
 }
 
 /// Whether the CPU presenter takes a partial plan for `change`: edited rows, panes that scrolled
-/// with live output, or the cursor, while nothing else is drawn over the rows. Every other class
-/// repaints whole.
+/// with live output, the cursor, or text composed at it, while nothing else is drawn over the rows.
+/// Every other class repaints whole.
 pub(super) fn may_narrow(change: ChangeClass, previous: &FrameKey, key: &FrameKey) -> bool {
     !(change.full
         || change.focus
@@ -34,8 +32,43 @@ pub(super) fn may_narrow(change: ChangeClass, previous: &FrameKey, key: &FrameKe
         || change.scrollbar
         || change.tab_band
         || change.status_band)
-        && scroll::is_plain(&previous.window)
-        && scroll::is_plain(&key.window)
+        && [previous, key]
+            .into_iter()
+            .all(|side| !side.overlay_unbounded() && scroll::is_unmarked(&side.window))
+}
+
+/// Damage what is known of composed text before it is laid out: all that the presented frame drew
+/// of it, and the cursor's cell in either frame, where the text starts and where the cursor rests
+/// without it. [`FramePlan::software_area`] adds what this frame draws.
+pub(super) fn add_preedit_damage(
+    dirt: &mut DamageParts,
+    keys: [&FrameKey; 2],
+    panes: &[PlannedPane],
+    previous_ink: RecolorBounds,
+    geometry: DamageGeometry,
+) {
+    let surface = geometry.surface;
+    let cells = keys.map(|key| key.window.preedit);
+    for cell in cells.into_iter().flatten() {
+        // The cell of a pane that is not planned cannot be located.
+        dirt.add_clipped(cursor_cell_rect(panes, cell, geometry).unwrap_or(surface), surface);
+    }
+    if let Some(ink) = resolve_recolor(previous_ink, None, surface) {
+        dirt.add_clipped(ink, surface);
+    }
+}
+
+/// The line this frame's composed text is drawn on, across the surface because the text can run
+/// past its pane. Where the text ends is known only once the rows are assembled, so every row with
+/// ink on the line is assembled for it.
+pub(super) fn preedit_reach(
+    key: &FrameKey,
+    panes: &[PlannedPane],
+    geometry: DamageGeometry,
+) -> Option<PixelRect> {
+    let cell = cursor_cell_rect(panes, key.window.preedit?, geometry)?;
+    let line = PixelRect { x: geometry.surface.x, w: geometry.surface.w, ..cell };
+    grown(line, geometry.vertical_ink_pad.max(0.0).ceil() as i32, geometry.surface)
 }
 
 /// The pixels whose rows a frame damaging `damage` assembles: the area it is expected to rewrite and
@@ -52,14 +85,15 @@ pub(crate) struct SoftwareEvidence<'pass> {
     /// The retained buffer fits the surface, was composed with this atlas, and neither it nor this
     /// pass drew a missing glyph or moved tab-title ink.
     pub certified: bool,
-    /// The cursor recolors of the presented frame and of this pass.
-    pub recolors: [RecolorBounds; 2],
+    /// The cursor recolors, then the composed text, of the presented frame and of this pass.
+    pub drawn: [RecolorBounds; 4],
 }
 
 #[cfg(any(windows, test))]
 impl FramePlan {
     /// The pixels the CPU presenter may rewrite for this assembled pass: the planned damage, what
-    /// every changed row draws now and both cursor recolors, padded for pixel snapping. `None` when
+    /// every changed row draws now, both cursor recolors and both composed texts, padded for pixel
+    /// snapping. `None` when
     /// the evidence does not bound the change or a row this plan did not emit can draw there: a
     /// partial plan must then be assembled whole, and a full one composed whole. A partial plan's
     /// damage becomes the area.
@@ -74,14 +108,14 @@ impl FramePlan {
             // A changed row can draw past the damage planned for it.
             damage = crate::row_ink::union_non_empty(damage, ink);
         }
-        for bounds in evidence.recolors {
+        for bounds in evidence.drawn {
             match bounds {
                 RecolorBounds::Empty => {
-                    // When: bounds are Empty, the damage already covers the cursor.
+                    // When: bounds are Empty, nothing was drawn there.
                 }
                 RecolorBounds::Rect(rect) => damage = damage.union(rect),
                 RecolorBounds::Unbounded => {
-                    // When: bounds are Unbounded, ink could escape the cursor row, so repaint all pixels.
+                    // When: bounds are Unbounded, ink could land anywhere, so repaint all pixels.
                     return None;
                 }
             }

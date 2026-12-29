@@ -103,7 +103,7 @@ fn effective_frame_period_covers_the_full_state_matrix() {
         (false, false, monitor, "hardware, idle: monitor period"),
         (false, true, monitor, "hardware, composing: monitor period, drop is software-only"),
         (true, false, SOFTWARE_RENDER_FRAME_PERIOD, "software, idle: 40 fps cap"),
-        (true, true, SOFTWARE_RENDER_COMPOSE_FRAME_PERIOD, "software, composing: ~12 fps cap"),
+        (true, true, SOFTWARE_RENDER_COMPOSE_FRAME_PERIOD, "software, composing: 20 fps cap"),
     ];
     for (software_render, composing, expected, label) in cases {
         assert_eq!(
@@ -205,5 +205,5 @@ fn software_and_ime_periods_ignore_a_faster_monitor() {
     assert_eq!(fast, Duration::from_micros(6_944));
     assert_eq!(effective_frame_period(false, false, fast), fast);
     assert_eq!(effective_frame_period(true, false, fast), Duration::from_micros(25_000));
-    assert_eq!(effective_frame_period(true, true, fast), Duration::from_micros(83_333));
+    assert_eq!(effective_frame_period(true, true, fast), Duration::from_micros(50_000));
 }
