@@ -112,11 +112,15 @@ pub(super) fn cell_px(parser: &sonicterm_vt::vt::Parser) -> (u16, u16) {
 #[doc(hidden)]
 pub fn resize_all_panes(panes: &HashMap<u64, PaneState>, cols: u16, rows: u16) {
     for (pane_id, pane) in panes {
-        let cell_px = {
+        let (resized, cell_px) = {
             let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
+            let size_before = parser.grid().size_generation();
             parser.resize(cols, rows);
-            cell_px(&parser)
+            (parser.grid().size_generation() != size_before, cell_px(&parser))
         };
+        if resized {
+            pane.display_resized();
+        }
         pane.resize_pty(*pane_id, cols, rows, cell_px);
     }
 }
@@ -189,8 +193,10 @@ pub fn resize_panes_to_rects(
         let mut parser = crate::app::frame_counters::lock_parser(&pane.parser);
         // The clock is read only while the counters are on, to time the resize's parser hold.
         let locked_at = pane.frame_counters.as_ref().map(|_| std::time::Instant::now());
+        let size_before = parser.grid().size_generation();
         // The grid changes before the fallible PTY resize and is never rolled back.
         let selection_moved = holders.resize(&mut parser, cols, rows);
+        let resized = parser.grid().size_generation() != size_before;
         // The cell size sizes a kitty image placed without `c` or `r`, and so its cursor move.
         parser.set_cell_pixel_size(cell_w, cell_h);
         let cell_px = cell_px(&parser);
@@ -198,6 +204,10 @@ pub fn resize_panes_to_rects(
         if let (Some(counters), Some(locked_at)) = (&pane.frame_counters, locked_at) {
             let held_us = u64::try_from(locked_at.elapsed().as_micros()).unwrap_or(u64::MAX);
             counters.vt.resize_hold.record_us(held_us);
+        }
+        if resized {
+            // Most steps of a drag keep the cells, and the published view still fits them.
+            pane.display_resized();
         }
         pane.resize_pty(*id, cols, rows, cell_px);
         if selection_moved {

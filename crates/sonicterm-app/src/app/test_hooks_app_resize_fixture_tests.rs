@@ -207,3 +207,45 @@ fn a_pane_resize_carries_the_cell_size_to_the_pty() {
         [(60, 20, (0, 0)), (62, 19, (10, 20)), (62, 19, (19, 41)), (50, 10, (19, 41))]
     );
 }
+
+/// Most steps of a drag leave a pane as many cells as before. Its published view still fits then, so the
+/// layout number must stay, or the pane shows nothing new until its worker has published the same view again.
+#[test]
+fn a_resize_that_keeps_the_cells_keeps_the_layout() {
+    let mut app = App::new(
+        sonicterm_cfg::theme::Theme::default(),
+        sonicterm_cfg::config::Config::default(),
+        sonicterm_cfg::keymap::Keymap::default(),
+    );
+    let pane_id = app.__test_seed_tab("drag");
+    let window = app.main_mut().unwrap();
+    let mut layout_after = |width_px: f32| {
+        let rect = sonicterm_ui::pane::Rect::new(0.0, 0.0, width_px, 400.0);
+        crate::app::resize_panes_to_rects(window, &[(pane_id, rect)], 10.0, 20.0, [0.0; 4]);
+        window.panes[&pane_id].display_key().layout_epoch
+    };
+    let sixty_columns = layout_after(600.0);
+    assert_eq!(layout_after(609.0), sixty_columns, "nine more pixels hold no other column");
+    assert_eq!(layout_after(610.0), sixty_columns + 1, "one more column is a new layout");
+
+    let panes = &app.main().unwrap().panes;
+    resize_all_panes(panes, 61, 20);
+    assert_eq!(panes[&pane_id].display_key().layout_epoch, sixty_columns + 1);
+    resize_all_panes(panes, 61, 21);
+    assert_eq!(panes[&pane_id].display_key().layout_epoch, sixty_columns + 2);
+}
+
+/// A size the system refused is still owed to the program, although the grid already has it: the same
+/// size again must reach the native call.
+#[test]
+fn a_refused_size_is_sent_again_when_the_cells_stay_the_same() {
+    let (pane, calls, fail) = pane_with_failing_resize();
+    let panes = HashMap::from([(7, pane)]);
+    capture_resize_warnings(|| {
+        resize_all_panes(&panes, 100, 30);
+        fail.store(false, Ordering::Relaxed);
+        resize_all_panes(&panes, 100, 30);
+    });
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(!panes[&7].resize_warned.load(Ordering::Relaxed), "the second attempt succeeded");
+}

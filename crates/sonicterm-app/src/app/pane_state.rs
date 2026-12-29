@@ -699,9 +699,11 @@ impl PaneState {
     ///
     /// The grid is already resized and stays committed when the native call
     /// fails; there is no rollback and no automatic retry.
+    ///
+    /// Callers send every size, also an unchanged one: the PTY itself skips a size it already has, and only
+    /// it knows of one that failed or of a new cell size.
     // Ordering: `resize_warned` uses `Relaxed`; it gates one log line and guards no other state.
     pub(super) fn resize_pty(&self, pane_id: u64, cols: u16, rows: u16, cell_px: (u16, u16)) {
-        self.display_resized();
         let Some(pty) = self.pty.as_ref() else {
             // When: `self.pty` is `None`, this pane has no native geometry to resize.
             return;
