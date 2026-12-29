@@ -32,6 +32,7 @@ import select
 import shlex
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -156,12 +157,25 @@ class Console:
         self.write(f"\x1b[8;{ROWS};{COLS}t".encode())
 
     def watch_resizes(self):
+        window = self.window()
+
         def note(_number, _frame):
-            self.resizes += 1
+            # A terminal may learn the size of a cell in pixels after it started the program, and the system
+            # signals that as a resize too. A window put back before this runs has its old pixels again.
+            nonlocal window
+            before, window = window, self.window()
+            if window[:2] != before[:2] or window == before:
+                self.resizes += 1
         signal.signal(signal.SIGWINCH, note)
 
+    def window(self):
+        """The rows, columns, width and height in pixels that the terminal device reports."""
+        import fcntl
+        import termios
+        return struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8)))
+
     def resized(self):
-        """Whether the window was resized since `watch_resizes`, even if it was put back."""
+        """Whether the grid changed since `watch_resizes`, even if it was put back."""
         return self.resizes > 0
 
 
