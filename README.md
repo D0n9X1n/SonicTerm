@@ -37,7 +37,7 @@
 
 | SonicTerm is best in | Our benchmark | kitty's and Alacritty's benchmarks |
 | --- | :---: | :---: |
-| **Mac** | 🟢 **14 of 18** | 🟢 **14 of 18** |
+| **Mac** | 🟢 **15 of 18** | 🟢 **14 of 18** |
 | **Windows** | 🟢 **14 of 18** | 🟢 **17 of 18** |
 
 - **Your work starts sooner.** A program runs in a new SonicTerm window before it does in any other terminal we measured.
