@@ -333,3 +333,43 @@ fn shift_payload_no_op_preserves_rows_and_dirt() {
 // ---------------------------------------------------------------------------
 // Trimmed history rows and the eject path
 // ---------------------------------------------------------------------------
+
+/// A span grows to the whole of each pair it cuts and by nothing else, whatever the row knows about its
+/// cells: a row that remembers its blank end answers like one that has to read every column.
+#[test]
+fn a_span_grows_to_whole_wide_characters_only() {
+    let plain = |grid: &mut Grid, character| {
+        grid.put_char(character, Color::Default, Color::Default, CellFlags::empty());
+    };
+    for text in [
+        "",
+        "plain",
+        "\u{4e2d}",
+        "a\u{4e2d}\u{6587}b",
+        "fifteen columns\u{4e2d}",
+        "\u{4e2d}".repeat(20).as_str(),
+    ] {
+        for column in [0, 13, 15, 30] {
+            let mut grid = Grid::new(40, 2);
+            grid.goto(0, column);
+            text.chars().for_each(|character| plain(&mut grid, character));
+            let mut forgetful = Grid::new(40, 2);
+            forgetful.goto(0, column);
+            text.chars().for_each(|character| plain(&mut forgetful, character));
+            let _ = forgetful.visible[0].edit().as_vec_mut();
+            let flags: Vec<CellFlags> = grid.row(0).iter().map(|cell| cell.flags).collect();
+            for start in 0..40 {
+                for width in 1..=40 - start {
+                    let end = start + width;
+                    let low = start - usize::from(flags[start].contains(CellFlags::WIDE_CONT));
+                    let high = end + usize::from(flags[end - 1].contains(CellFlags::WIDE));
+                    let context = format!("{text:?} at {column}, columns {start} to {end}");
+                    assert_eq!(grid.wide_expanded_range(0, start, width), (low, high), "{context}");
+                    let read = forgetful.wide_expanded_range(0, start, width);
+                    assert_eq!(read, (low, high), "{context}, every column read");
+                }
+                assert_eq!(grid.wide_expanded_range(0, start, 0), (start, start));
+            }
+        }
+    }
+}

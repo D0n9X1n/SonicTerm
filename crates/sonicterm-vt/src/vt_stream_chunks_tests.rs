@@ -53,6 +53,11 @@ const SEQUENCES: &[&str] = &[
     "\x1b[1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;1;32m",
     "\x1b[3b",
     "\x1b[b",
+    "\x1b[47b",
+    "\x1b[2K",
+    "\x1b[23X",
+    "\x1b[X",
+    "\x1b[19G",
     "\x1b[H",
     "\x1b[2;3H",
     "\x1b[9999C",
@@ -337,6 +342,51 @@ fn a_stream_means_the_same_however_it_is_cut() {
         }
         assert_same_effects(&whole, &single, &format!("whole, round {round} saved cursors"));
         assert_same_effects(&pieces, &single, &format!("pieces, round {round} saved cursors"));
+    }
+}
+
+/// Small updates all over the screen, over wide characters, links and older updates, mean the same cut at
+/// every byte, and in pieces of every small size.
+#[test]
+fn small_updates_mean_the_same_cut_at_every_byte() {
+    let styles = ["1;32", "38;5;208", "4;34", "38;2;120;200;80", "7", "3;48;5;60", "4:3", ""];
+    let erases =
+        ["\x1b[K", "\x1b[7X", "\x1b[1K", "\x1b[23X", "\x1b[2K", "\x1b[X", "\x1b[J", "\x1b[1J"];
+    let words = ["window", "of", "\u{4e2d}\u{6587}", "a", "e\u{301}t", "\u{1f680}x"];
+    let mut updates = Vec::new();
+    for number in 0..96 {
+        let (row, column, step) = (number * 5 % 7 + 1, number * 7 % 23 + 1, number % 9 + 1);
+        let (style, other) = (styles[number % 8], styles[number * 3 % 8]);
+        let (word, erase) = (words[number % 6], erases[number / 3 % 8]);
+        updates.push(format!(
+            "\x1b[{row};{column}H\x1b[{style}m{word}\x1b[0m-\x1b[{}b{erase}\x1b[{}D{step}\x1b[{step}A\x1b[{}G\
+             \x1b[{other}m{number}%\x1b[m\x1b[{}B\x1b[{step}C|",
+            number * 13 % 17 + 1,
+            number % 3 + 1,
+            number * 11 % 29 + 1,
+            step % 4 + 1,
+        ));
+    }
+    let single = |bytes: &[u8]| {
+        let mut fed = Fed::new(30, 7, 0);
+        bytes.iter().for_each(|byte| fed.chunk(std::slice::from_ref(byte)));
+        fed
+    };
+    let whole = updates.concat();
+    let expected = single(whole.as_bytes());
+    for size in 1..=70 {
+        let mut fed = Fed::new(30, 7, 0);
+        whole.as_bytes().chunks(size).for_each(|piece| fed.chunk(piece));
+        assert_same_effects(&fed, &expected, &format!("pieces of {size}"));
+    }
+    let start = updates[..88].concat();
+    let whole = updates[..92].concat();
+    let expected = single(whole.as_bytes());
+    for split in start.len()..=whole.len() {
+        let mut fed = Fed::new(30, 7, 0);
+        fed.chunk(&whole.as_bytes()[..split]);
+        fed.chunk(&whole.as_bytes()[split..]);
+        assert_same_effects(&fed, &expected, &format!("cut at {split}"));
     }
 }
 
