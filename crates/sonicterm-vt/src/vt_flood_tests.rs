@@ -116,6 +116,27 @@ fn lines_of_every_kind_end_where_the_writer_puts_them() {
     }
 }
 
+/// Lines that wrap over several rows end up the same cut at every byte. Some characters hold the byte that
+/// opens a string, and a string at the end holds line feeds that end no line.
+#[test]
+fn wrapped_lines_mean_the_same_cut_at_every_byte() {
+    let line = "0123456789 log data with several words that go on over the edge ";
+    for tail in ["", "\u{4e1f}\u{df}\u{1f600}", "\ttab", "\u{9f}\n\n\n\u{9c}"] {
+        let stream = (0..9).map(|number| line[number..].repeat(number % 4 + 1) + tail + "\r\n");
+        let stream: String = stream.chain(["the end".to_owned()]).collect();
+        for columns in [19, 20, 21] {
+            let mut reference = parser(columns, 3, 12);
+            stream.as_bytes().chunks(1).for_each(|byte| drop(reference.advance(byte)));
+            for split in 0..=stream.len() {
+                let mut cut = parser(columns, 3, 12);
+                cut.advance(&stream.as_bytes()[..split]);
+                cut.advance(&stream.as_bytes()[split..]);
+                assert_same_output(&cut, &reference, &format!("{tail:?}, {columns}, {split}"));
+            }
+        }
+    }
+}
+
 /// A style, a link or shell input reaches the cells that history keeps, and an old row under the
 /// first line shows through where that line is shorter.
 #[test]
@@ -150,10 +171,14 @@ fn line_feeds_inside_a_string_are_not_counted() {
         &b"\x9fignored;\n\n\n\n\n\n\n\n\x9c"[..],
         b"\xc2\x9f\n\n\n\n\n\n\n\n",
         b"\xff\n\n\n\n\n\n\n",
+        b"\xe4\x9f\n\n\n\n\n\n\n\n\x9c",
     ] {
-        for setup in ["", "\x1b[?1049h"] {
-            let stream = [setup.as_bytes(), b"A\r\nB\r\nC\r\nD\r\n", string].concat();
-            check(8, 3, 40, stream, &format!("{setup:?} {:?}", string.escape_ascii().to_string()));
+        // Behind much text, the string lies in a later block of bytes than the first.
+        for (setup, count) in [("", 1), ("\x1b[?1049h", 1), ("", 20), ("\x1b[?1049h", 20)] {
+            let lines = b"A\r\nB\r\nC\r\nD\r\n".repeat(count);
+            let stream = [setup.as_bytes(), &lines, string].concat();
+            let context = format!("{setup:?} {count} {:?}", string.escape_ascii().to_string());
+            check(8, 3, 40, stream, &context);
         }
     }
 }

@@ -10,6 +10,9 @@ use crate::line::{character_columns, starts_with_mark, LineStorage, MarkedText};
 /// The byte that opens an application string where a character could start.
 const STRING_START: u8 = 0x9f;
 
+/// How much text is looked at before a branch. It is less than a `u8` can count.
+const BLOCK_BYTES: usize = 64;
+
 /// The length of the start of `bytes` that is text, tabs and line ends. Text beyond ASCII is not checked here.
 #[must_use]
 pub fn flowing_text_len(bytes: &[u8]) -> usize {
@@ -19,7 +22,7 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
     };
     let mut length = 0;
     // Whole blocks are checked without a branch per byte, which the compiler can vectorize.
-    for block in bytes.as_chunks::<64>().0 {
+    for block in bytes.as_chunks::<BLOCK_BYTES>().0 {
         if block.iter().fold(0, |any, byte| any | u8::from(stops(*byte))) != 0 {
             // When: `block` holds a byte that is no such text, the scan below finds which one.
             break;
@@ -34,7 +37,6 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
 /// swallow those behind it.
 #[must_use]
 pub fn length_before_string(text: &[u8]) -> usize {
-    const BLOCK_BYTES: usize = 64;
     // Most such bytes follow the lead of a character, or one byte that goes on after the lead of a longer one,
     // which is seen in whole blocks at a time. Any other is looked at alone.
     let unclear = |before: u8, last: u8, byte: u8| {
@@ -44,6 +46,11 @@ pub fn length_before_string(text: &[u8]) -> usize {
     };
     let mut starts = (0..text.len()).step_by(BLOCK_BYTES).filter_map(|block_start| {
         let block = block_start..text.len().min(block_start + BLOCK_BYTES);
+        // Most text holds no such byte at all, which a look at each byte alone tells soonest.
+        if !text[block.clone()].iter().fold(false, |any, byte| any | (*byte == STRING_START)) {
+            // When: `block` holds no STRING_START, nothing in it can open a string.
+            return None;
+        }
         let near = &text[block_start.saturating_sub(2)..block.end];
         let triples = near.iter().zip(near.iter().skip(1)).zip(near.iter().skip(2));
         // The first two bytes of the text have nothing before them.
@@ -70,8 +77,21 @@ fn inside_character(bytes: &[u8], index: usize) -> bool {
 /// The offset in `text` behind the newest line feed that `line_count` others follow.
 #[must_use]
 pub fn start_of_last_lines(text: &[u8], line_count: usize) -> Option<usize> {
-    let mut feeds = text.iter().enumerate().rev().filter(|(_, byte)| **byte == b'\n');
-    feeds.nth(line_count).map(|(offset, _)| offset + 1)
+    let is_feed = |byte: &u8| *byte == b'\n';
+    let mut following = line_count;
+    let mut end = text.len();
+    // Whole blocks are counted without a branch per byte, which the compiler can vectorize.
+    for block in text.rchunks(BLOCK_BYTES) {
+        let feeds = usize::from(block.iter().fold(0, |sum, byte| sum + u8::from(is_feed(byte))));
+        if feeds > following {
+            // When: `feeds` is more than are still to follow, the one looked for is in this block.
+            let mut before = block.iter().rev().enumerate().filter(|(_, byte)| is_feed(byte));
+            return before.nth(following).map(|(distance, _)| end - distance);
+        }
+        following -= feeds;
+        end -= block.len();
+    }
+    None
 }
 
 /// Where text that is not written would have left the cursor.

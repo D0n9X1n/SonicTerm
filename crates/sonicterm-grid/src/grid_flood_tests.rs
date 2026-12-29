@@ -48,6 +48,29 @@ fn the_last_lines_are_counted_from_the_end() {
     assert_eq!(start_of_last_lines(text, 3), None);
 }
 
+/// Text is read in blocks. Where in one the byte that opens a string, a character that holds it, or the line
+/// feed looked for lies never changes the answer that reading one byte at a time gives.
+#[test]
+fn blocks_of_text_answer_like_single_bytes() {
+    for around in ["x", "x\u{4e1f}", "\u{df}\u{1f600}x", "\u{4e2d}\u{6587}\n", "line\r\n"] {
+        let text = around.repeat(3 * BLOCK_BYTES / around.len());
+        for length in (0..text.len()).filter(|length| text.is_char_boundary(*length)) {
+            let (before, behind) = text.split_at(length);
+            assert_eq!(length_before_string(before.as_bytes()), length, "{before:?}");
+            let opened = [before.as_bytes(), b"\x9f\n", behind.as_bytes()].concat();
+            assert_eq!(length_before_string(&opened), length, "{before:?}");
+            let feeds = before.bytes().enumerate().rev().filter(|(_, byte)| *byte == b'\n');
+            let starts: Vec<usize> = feeds.map(|(index, _)| index + 1).collect();
+            for following in [0, 1, 2, 7, 31, 32, 64] {
+                let found = start_of_last_lines(before.as_bytes(), following);
+                assert_eq!(found, starts.get(following).copied(), "{following} of {before:?}");
+            }
+        }
+    }
+    let feeds = [b'\n'; 5 * BLOCK_BYTES];
+    assert_eq!(start_of_last_lines(&feeds, 4 * BLOCK_BYTES), Some(BLOCK_BYTES));
+}
+
 /// A full history of plain rows takes more of them without an allocation, and its totals stay those of its rows.
 #[test]
 fn stored_lines_reuse_the_rows_they_push_out() {
