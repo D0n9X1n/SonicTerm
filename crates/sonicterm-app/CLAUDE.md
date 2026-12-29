@@ -302,7 +302,8 @@ cargo build -p sonicterm-app
   is per display-link tick, with a two-period fallback, except at once when nothing waits for a tick
   and a period passed since the pacing clock; the pacing mode is fixed per deferral; the
   link runs only while a `Link` admission is pending; ticks carry a generation, and a frame may
-  still wait in `nextDrawable`. A local matcher edit on macOS hardware may bypass streaming once
+  still wait in `nextDrawable`. After a wait of half a period or longer the next tick draws nothing, at most
+  once a second, so the drawables drain. A local matcher edit on macOS hardware may bypass streaming once
   for the active search owner. A verified foreground terminal edit in an installed live
   publication can also lead streaming. With a display link it leads only an idle one, at most once
   per monitor period. Without one (`timer_paced`: software everywhere, hardware on Windows, Linux and

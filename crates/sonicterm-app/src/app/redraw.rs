@@ -171,6 +171,8 @@ pub(crate) struct WindowRedrawState {
     pub(super) link_live: Option<u64>,
     /// The generation of an accepted tick not yet spent by an admission.
     pub(super) link_permit: Option<u64>,
+    /// Whether the display is behind the frames of a link-paced stream.
+    pub(super) drawable_queue: super::display_link::DrawableQueue,
     /// The rule that won the pending deferral; read only while `deferred` is set.
     pub(super) deferred_rule: Option<super::frame_counters::DeferRule>,
     /// The first `Sync` deferral of the current held stretch; the window holds at most 150 ms from it.
@@ -243,6 +245,7 @@ impl Default for WindowRedrawState {
             link_generation: super::display_link::new_link_generation(),
             link_live: None,
             link_permit: None,
+            drawable_queue: Default::default(),
             deferred_rule: None,
             sync_stretch_start: None,
             resize_pending: false,

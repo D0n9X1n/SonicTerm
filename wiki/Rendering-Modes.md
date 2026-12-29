@@ -314,8 +314,12 @@ present does not release its drawable. wgpu-hal's Metal surface sets
 `maximumDrawableCount` to the frame latency plus one (3 on the hardware path),
 disables `allowsNextDrawableTimeout` and ignores the acquire timeout, so when
 three frames are still outstanding the next acquisition waits in `nextDrawable`.
-Display-link pacing does not remove that wait, and the timer path has the same
-exposure. No counter measures it; Metal System Trace in Instruments shows it.
+A key press draws between two ticks, so a busy pane beside it can fill all three;
+with a frame for each tick they would stay full, and each later frame would block for
+most of a refresh. The renderer times the acquisition. When the last presented frame
+waited for half a refresh or longer, the next accepted tick passes without a frame, at
+most once a second, and the queue drains. The timer path has the same exposure and no
+such rule. Metal System Trace in Instruments shows the waits.
 
 Output events are serviced per pane. A VT worker keeps at most one `PaneOutput`
 outstanding for each pane. The event loop acknowledges it in the window that holds

@@ -396,6 +396,8 @@ pub struct GpuRenderer {
     /// Test seam: a glyph `(x, y, w, h)` and color attached to the row at `(pane, slot)`, drawn
     /// only when that row is emitted; only `__inject_row_glyph` sets it, so production keeps `None`.
     injected_row_glyph: Option<InjectedRowGlyph>,
+    /// How long the last wgpu acquisition blocked.
+    pub(crate) drawable_wait: Duration,
     /// Test seam: the reason the next wgpu acquisition reports instead of asking the surface; only
     /// `__fail_next_surface_acquire` sets it, so production keeps `None`.
     fault_surface_acquire: Option<SurfaceRetryReason>,

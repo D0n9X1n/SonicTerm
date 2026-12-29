@@ -474,6 +474,7 @@ impl GpuRenderer {
         lap(timing, "glyph_upload");
 
         frame_scope.set_operation("render.acquire");
+        let asked_at = Instant::now();
         // An armed test seam stands in for a surface that handed back no texture.
         let acquired = if let Some(reason) = self.fault_surface_acquire.take() {
             Err(reason)
@@ -532,6 +533,7 @@ impl GpuRenderer {
                 return Ok(self.finish_surface_retry(reason));
             }
         };
+        self.drawable_wait = asked_at.elapsed();
         lap(timing, "surface_acquire");
         frame_scope.set_operation("render.encode");
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

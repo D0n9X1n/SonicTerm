@@ -32,6 +32,23 @@ pub(crate) enum PacingMode {
     Link,
 }
 
+/// How often at most a refresh is left out to drain the drawables. A display that is always behind then loses
+/// one frame a second.
+const DRAIN_SPACING: Duration = Duration::from_secs(1);
+
+/// Whether the display is a frame behind this window's stream.
+///
+/// A key press draws between two ticks. That makes one frame more than there are refreshes, and once every
+/// drawable is taken each later frame blocks for most of a refresh. A stream with a frame for each tick never
+/// catches up, so one tick passes without a frame.
+#[derive(Debug, Default)]
+pub(super) struct DrawableQueue {
+    /// The last presented frame waited for its drawable, and the next tick is not used.
+    behind: bool,
+    /// When a tick was last left out.
+    drained_at: Option<Instant>,
+}
+
 /// A window's installed display-link source and the generation its native link was started for.
 #[derive(Default)]
 pub(crate) struct WindowDisplayLink {
@@ -64,6 +81,15 @@ impl WindowRedrawState {
         if self.pacing == Some(PacingMode::Link) {
             self.pacing = None;
         }
+    }
+
+    /// Note how long the frame presented at `now` waited for its drawable.
+    pub(super) fn note_drawable_wait(&mut self, waited: Duration, now: Instant) {
+        let queue = &mut self.drawable_queue;
+        queue.behind = waited * 2 >= self.monitor_period
+            && queue
+                .drained_at
+                .is_none_or(|last| now.saturating_duration_since(last) >= DRAIN_SPACING);
     }
 
     /// Whether an accepted tick of the running interval is still unspent.
@@ -236,6 +262,12 @@ impl App {
         {
             // When: the tick's interval is stale, nothing link-paced is pending, or the window is held back.
             tracing::trace!(?id, generation, ?target, ?now, "display-link tick rejected");
+            return;
+        }
+        if std::mem::take(&mut window.redraw.drawable_queue.behind) {
+            // When: `behind` is set, the display shows a queued frame now, and the next tick draws again.
+            window.redraw.drawable_queue.drained_at = Some(now);
+            tracing::trace!(?id, generation, "display-link tick left to the queued frames");
             return;
         }
         window.redraw.link_permit = Some(generation);

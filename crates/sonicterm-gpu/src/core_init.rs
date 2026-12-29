@@ -687,6 +687,7 @@ impl GpuRenderer {
             injected_test_glyph: None,
             pinned_glide_clock: None,
             injected_row_glyph: None,
+            drawable_wait: Duration::ZERO,
             fault_surface_acquire: None,
             row_ink: crate::row_ink::RowInkTable::default(),
             presented_damage: PresentedDamageRecorder::default(),

@@ -225,8 +225,10 @@ LCD 生效条件与混合公式见[渲染与字体](Rendering-and-Fonts-zh-CN)�
 处理中执行，因此上一次 present 调用返回之前不会准入新帧；但 present 调用返回并不释放其 drawable。
 wgpu-hal 的 Metal 表面把 `maximumDrawableCount` 设为帧延迟加一（硬件路径上为 3），关闭
 `allowsNextDrawableTimeout`，并忽略获取超时；因此三帧都未完成时，下一次获取会在 `nextDrawable`
-中等待。显示链接节奏不能消除这种等待，计时器路径也有同样的暴露。没有计数器测量它；Instruments 的
-Metal System Trace 可以显示它。
+中等待。按键会在两个 tick 之间绘制，因此旁边的繁忙窗格可能占满这三帧；若每个 tick 都有一帧，它们会一直
+占满，之后每一帧都会阻塞将近一次刷新。渲染器会测量获取所用的时间。上一个已呈现的帧等待了半次刷新或更久时，
+下一个被接受的 tick 不绘制任何帧（每秒最多一次），队列随之排空。计时器路径有同样的暴露，但没有这条规则。
+Instruments 的 Metal System Trace 可以显示这些等待。
 
 输出事件按窗格服务。VT 工作线程为每个窗格最多保留一个未处理的 `PaneOutput`。事件循环在当前
 持有该窗格的窗口中确认它，运行该窗口的命令维护，只有该窗口活动标签页（或其放大窗格）有未显示的

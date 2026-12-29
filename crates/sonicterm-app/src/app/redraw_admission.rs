@@ -394,6 +394,11 @@ impl App {
     ) {
         if let Some(window) = self.registry.windows.get_mut(&id) {
             window.complete_attempt(snapshot, outcome, at, self.software_render_degrade);
+            if let Some(renderer) = window.renderer.as_ref() {
+                if outcome == FrameSettlement::Presented {
+                    window.redraw.note_drawable_wait(renderer.drawable_wait(), at);
+                }
+            }
             if window.hidden {
                 window.redraw.cancel_surface_probe();
             }

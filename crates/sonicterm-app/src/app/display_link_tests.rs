@@ -975,3 +975,7 @@ fn startup_warm_retry_respects_software_contention_and_repeated_cover() {
 #[cfg(test)]
 #[path = "display_link_tests_idle_tests.rs"]
 mod display_link_tests_idle_tests;
+
+#[cfg(test)]
+#[path = "display_link_tests_drain_tests.rs"]
+mod display_link_tests_drain_tests;
