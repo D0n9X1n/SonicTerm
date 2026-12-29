@@ -157,7 +157,10 @@ WezTerm on one Mac. `fetch` downloads the builds pinned in
 into an empty folder without installing them. `run` opens each terminal in turn with the
 same grid, font and requested history and runs a small program in it. The order changes
 from round to round: after as many rounds as terminals, each had every place once and each two of them ran next
-to each other twice. The next rounds turn that back to front. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
+to each other twice. The next rounds turn that back to front. Idle CPU is measured over `--idle-s` seconds twice: right after
+output, and from `--rest-after-s` seconds after it (16 by default), when SonicTerm's cursor no longer blinks. The file records both
+lengths. `report` prints a Markdown table of medians and ranges. The second idle figure stands below the table and never
+counts as a row. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
 has more best rows than every other terminal and no row is clearly worse than in the previous release
 ([Release Process](Release-Process#comparison-with-other-terminals)). When five rounds suspect a loss, `run` adds five more of only the two SonicTerm builds. A lead needs the five rounds and every terminal a release is

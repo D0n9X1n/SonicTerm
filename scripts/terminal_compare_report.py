@@ -13,7 +13,8 @@ def check_document(data):
     """Refuse a file that is not the whole requested comparison; return each terminal's version."""
     try:
         samples, mib = data["setup"]["samples"], data["setup"]["mib"]
-        if data["setup"] != core.setup_of(samples, mib, data.get("os", "macOS")) or samples < core.MIN_SAMPLES or mib < 1:
+        idle_s, rest_after_s = data["setup"]["idle_s"], data["setup"]["rest_after_s"]
+        if data["setup"] != core.setup_of(samples, mib, data.get("os", "macOS"), idle_s, rest_after_s) or samples < core.MIN_SAMPLES or mib < 1:
             raise core.Failed("the file states another setup than this version measures")
         if len(data["terminals"]) != len(set(data["terminals"])):
             raise core.Failed("the file lists a terminal twice")
@@ -102,6 +103,13 @@ def report(args):
             text = f"**{text}**" if name in rows[label][1] else text
             cells.append(f"{text} ({min(values[name]):.3g}–{max(values[name]):.3g})")
         print(f"| {label} | " + " | ".join(cells) + " |")
+    if shared:
+        rest = {name: [record["rest_cpu_percent"] for record in data["records"]
+                       if record["terminal"] == name and record["block"] in shared] for name in names}
+        print(f"\nIdle CPU covers {setup['idle_s']:g} s right after output, while a cursor may blink. Over the same time "
+              f"from {max(setup['rest_after_s'], setup['idle_s']):g} s after output, which is not ranked: "
+              + ", ".join(f"{name} {statistics.median(values):.3g}% ({min(values):.3g}–{max(values):.3g})"
+                          for name, values in rest.items() if values) + ".")
     scripted = [f"{name} {versions[name]}" for name in names
                 if core.kind_of(name) == "SonicTerm" and not core.takes_command(versions[name])]
     if scripted:

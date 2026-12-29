@@ -139,7 +139,8 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 `scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
-每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
+每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。空闲 CPU 测量两次，每次 `--idle-s` 秒：一次紧接在输出之后，一次从输出后
+`--rest-after-s` 秒（默认 16）开始，那时 SonicTerm 的光标不再闪烁。文件记录这两个时长。`report` 输出包含中位数与范围的 Markdown 表格。第二个空闲数字写在表格下方，从不计为一行。加上 `--require-lead TAG` 时，
 它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。五轮怀疑有退步时，`run` 会再运行五轮，只包含两个 SonicTerm 版本。领先需要五轮，
 以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
