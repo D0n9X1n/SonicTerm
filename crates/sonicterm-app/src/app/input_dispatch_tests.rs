@@ -31,14 +31,14 @@ fn pointer_motion_orders_discrete_input_in_one_admission() {
     motion.replace(b"latest");
     let mut delivered = Vec::new();
     motion
-        .send_ordered(b"click".to_vec(), |bytes| {
+        .send_ordered(b"click".as_slice().into(), |bytes| {
             delivered.push(bytes);
             Ok(())
         })
         .unwrap();
     motion.replace(b"next");
     motion
-        .send_ordered(b"key".to_vec(), |bytes| {
+        .send_ordered(b"key".as_slice().into(), |bytes| {
             delivered.push(bytes);
             Ok(())
         })
@@ -53,9 +53,9 @@ fn pointer_motion_discrete_rejection_returns_only_discrete_bytes() {
     let mut motion = PendingPointerMotion::default();
     motion.replace(b"motion");
     let error = motion
-        .send_ordered(b"key".to_vec(), |bytes| Err(PtyInputError::QueueFull(bytes)))
+        .send_ordered(b"key".as_slice().into(), |bytes| Err(PtyInputError::QueueFull(bytes)))
         .unwrap_err();
-    assert!(matches!(error, PtyInputError::QueueFull(bytes) if bytes == b"key"));
+    assert!(matches!(error, PtyInputError::QueueFull(bytes) if *bytes == *b"key"));
     assert_eq!(motion.len, 0);
 }
 
@@ -71,7 +71,7 @@ fn pointer_motion_isolated_slots_clear_on_disconnect() {
         Err(PtyInputError::WriterDisconnected(_))
     ));
     assert_eq!(first.len, 0);
-    assert_eq!(second.take(), b"second");
+    assert_eq!(second.take(), b"second".as_slice());
 }
 
 /// The profile of a no-button motion under 1003 with SGR reports on the alternate screen.
@@ -119,7 +119,7 @@ fn pointer_motion_unknown_profile_retains_pending_position() {
     assert_eq!(motion.profile, Some(any_motion_sgr()));
     assert_eq!(motion.len, 6);
     motion.validate(Some(active));
-    assert_eq!(motion.take(), b"latest");
+    assert_eq!(motion.take(), b"latest".as_slice());
 }
 
 // Writer admission alone records a 1016 report as sent: a flush the writer refuses keeps the report
@@ -145,12 +145,13 @@ fn pixel_motion_is_recorded_only_when_the_writer_admits_it() {
     assert_eq!(motion.len, 0, "an identical report after admission is dropped");
     let mut prefixed = PendingPointerMotion::default();
     prefixed.offer(pixels, report);
-    prefixed.send_ordered(b"key".to_vec(), |_| Ok(())).unwrap();
+    prefixed.send_ordered(b"key".as_slice().into(), |_| Ok(())).unwrap();
     prefixed.offer(pixels, report);
     assert_eq!(prefixed.len, 0, "a motion admitted ahead of discrete input counts as sent");
     let mut refused = PendingPointerMotion::default();
     refused.offer(pixels, report);
-    let _ = refused.send_ordered(b"key".to_vec(), |bytes| Err(PtyInputError::QueueFull(bytes)));
+    let _ = refused
+        .send_ordered(b"key".as_slice().into(), |bytes| Err(PtyInputError::QueueFull(bytes)));
     assert_eq!(refused.last_admitted, None, "a refused combined write admits no motion");
 }
 
@@ -208,7 +209,7 @@ fn rejection_event_debug_does_not_expose_terminal_input() {
     let event = pty_input_rejected_event(
         7,
         PtyInputSource::Paste,
-        PtyInputError::QueueFull(private_input.clone()),
+        PtyInputError::QueueFull(private_input.clone().into()),
         input_observation(),
     );
     let diagnostic = format!("{event:?}");
@@ -234,7 +235,7 @@ fn rejection_event_preserves_identity_and_observations_without_payload() {
         let event = pty_input_rejected_event(
             7,
             source,
-            PtyInputError::QueueFull(b"same bytes".to_vec()),
+            PtyInputError::QueueFull(b"same bytes".to_vec().into()),
             input_observation(),
         );
         assert!(
@@ -283,7 +284,7 @@ fn rejected_input_remains_observable_when_event_delivery_fails() {
             pty_input_rejected_event(
                 7,
                 PtyInputSource::TerminalReply,
-                PtyInputError::QueueFull(private_input.clone()),
+                PtyInputError::QueueFull(private_input.clone().into()),
                 input_observation(),
             ),
         );
@@ -316,7 +317,7 @@ fn delivered_rejections_are_logged_once_by_the_event_loop() {
             pty_input_rejected_event(
                 7,
                 PtyInputSource::Keyboard,
-                PtyInputError::QueueFull(vec![b'x']),
+                PtyInputError::QueueFull(vec![b'x'].into()),
                 input_observation(),
             ),
         );

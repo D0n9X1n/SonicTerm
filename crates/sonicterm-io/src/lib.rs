@@ -22,6 +22,8 @@ mod reply_spill_pool;
 mod reply_spool;
 pub mod terminal_holder;
 mod thread_priority;
+/// Terminal input that several panes can share without a copy.
+pub use bytes::Bytes;
 pub use input_observer::InputSubscription;
 pub use thread_priority::enter_interactive_thread;
 

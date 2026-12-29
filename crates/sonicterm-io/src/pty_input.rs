@@ -198,8 +198,9 @@ impl PtyInputSender {
     /// Returns [`PtyInputError`] when the message exceeds the cap, the queue
     /// is full, or the writer has gone. The error retains the bytes so the
     /// caller can retry or report rather than losing them silently.
-    pub fn send(&self, bytes: Vec<u8>) -> Result<(), PtyInputError> {
-        try_queue_pty_input((&self.tx, &*self.queued_bytes), &self.writer_progress, bytes, true)
+    pub fn send(&self, bytes: impl Into<Bytes>) -> Result<(), PtyInputError> {
+        let queue = (&self.tx, &*self.queued_bytes);
+        try_queue_pty_input(queue, &self.writer_progress, bytes, true)
     }
 
     /// The oldest outstanding user-input write, or how the writer stopped.
@@ -224,7 +225,7 @@ impl PtyInputSender {
 impl PtyInputError {
     /// Recover the rejected bytes so a caller can retry or report their size.
     #[must_use]
-    pub fn into_bytes(self) -> Vec<u8> {
+    pub fn into_bytes(self) -> Bytes {
         match self {
             Self::MessageTooLarge(bytes)
             | Self::QueueFull(bytes)
@@ -244,9 +245,10 @@ pub(super) fn pty_input_channel() -> (Sender<Outgoing>, Receiver<Outgoing>) {
 pub(super) fn try_queue_pty_input(
     queue: (&Sender<Outgoing>, &AtomicUsize),
     progress: &PtyWriterProgress,
-    bytes: Vec<u8>,
+    bytes: impl Into<Bytes>,
     mark: bool,
 ) -> Result<(), PtyInputError> {
+    let bytes = bytes.into();
     let (tx, queued_bytes) = queue;
     if !pty_input_message_allowed(bytes.len()) {
         // When: `bytes` exceeds the cap, reject it before charging or entering the bounded queue.
@@ -268,7 +270,7 @@ pub(super) fn try_queue_pty_input(
         // would decrement a counter that had never been incremented.
         let len = bytes.len();
         queued_bytes.fetch_add(len, Ordering::Relaxed);
-        // A successful send transfers the buffer. Only an armed observer needs a copy,
+        // A successful send transfers the buffer. Only an armed observer needs a second handle to it,
         // and notification stays under admission so concurrent producers cannot reorder it.
         let observed = progress.observer.current().map(|observer| (observer, bytes.clone()));
         tx.try_send(bytes).map_err(|error| {

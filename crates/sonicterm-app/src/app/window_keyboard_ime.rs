@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::FrontmostKind;
+use sonicterm_io::Bytes;
 
 impl App {
     /// Where an IME commit in `win_id` goes now, or `None` when the window is gone. The handler and
@@ -91,7 +92,7 @@ impl App {
     /// Type `text` into `active_pane` of `win_id`, and into its broadcast receivers when it is the
     /// broadcast source.
     fn type_text(&mut self, win_id: WindowId, active_pane: u64, text: String) {
-        let bytes = text.into_bytes();
+        let bytes = Bytes::from(text.into_bytes());
         self.write_source_input(win_id, active_pane, bytes.clone(), None);
         self.broadcast_from(active_pane, bytes, PtyInputSource::Ime);
     }

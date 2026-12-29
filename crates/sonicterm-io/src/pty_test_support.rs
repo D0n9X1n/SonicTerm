@@ -8,7 +8,7 @@ pub(super) fn lock_live_pty_test() -> std::sync::MutexGuard<'static, ()> {
     LIVE_PTY_TEST_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-pub(super) fn diagnostic_input_channel() -> (PtyInputSender, Receiver<Vec<u8>>) {
+pub(super) fn diagnostic_input_channel() -> (PtyInputSender, Receiver<Outgoing>) {
     let (tx, rx) = pty_input_channel();
     (
         PtyInputSender {

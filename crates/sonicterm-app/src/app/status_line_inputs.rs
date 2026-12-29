@@ -118,10 +118,10 @@ pub(crate) fn presenter_kind(
 
 /// Map a refused PTY input's error text to the reason the strip shows.
 pub(crate) fn not_sent_reason(reason: &str) -> NotSentReason {
-    use sonicterm_io::pty::PtyInputError;
-    if reason == PtyInputError::QueueFull(Vec::new()).to_string() {
+    use sonicterm_io::{pty::PtyInputError, Bytes};
+    if reason == PtyInputError::QueueFull(Bytes::new()).to_string() {
         NotSentReason::Busy
-    } else if reason == PtyInputError::MessageTooLarge(Vec::new()).to_string() {
+    } else if reason == PtyInputError::MessageTooLarge(Bytes::new()).to_string() {
         // When: reason is the MessageTooLarge text, the message exceeded the per-message cap.
         NotSentReason::TooLarge
     } else {

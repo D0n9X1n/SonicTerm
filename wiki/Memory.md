@@ -344,7 +344,7 @@ One pane report contains nine disjoint seams:
 | `hyperlink_bytes` | interned OSC 8 strings — one allocation per distinct URI and one per client id under it — and the lookup tables |
 | `inline_media_bytes` | decoded image pixels retained by the pane |
 | `pty_output_bytes` | ring memory pinned by queued PTY output |
-| `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted) |
+| `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted). Panes that were sent the same broadcast input or paste share one buffer, and each counts all of it |
 | `program_metadata_bytes` | OSC 7501 status records and OSC 1337 user variables (vector capacity, record blocks and string capacity), plus frozen display metadata. Both count toward `ProtocolMetadata` alongside hyperlinks, not `parser_bytes`. Cancelling a stalled capture releases only capture bytes. |
 
 `MAX_PROGRAM_METADATA_BYTES` bounds the records and variables only. Frozen facts add bytes, not items.

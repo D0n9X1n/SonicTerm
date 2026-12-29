@@ -249,7 +249,7 @@ PANE_COMMITTED_BUDGET_BYTES = 2 × PANE_SEAM_CAP_SUM_BYTES
 | `hyperlink_bytes` | 驻留的 OSC 8 字符串（每个不同的 URI 一次分配，其下每个客户端 id 一次分配）及查找表 |
 | `inline_media_bytes` | 窗格保留的已解码图像像素 |
 | `pty_output_bytes` | 排队 PTY 输出固定的环形缓冲内存 |
-| `pty_input_bytes` | 输入侧内存：排队输入向量、写入线程正在写的消息，以及回复暂存区的常驻环形缓冲（溢出到磁盘的回复不计入） |
+| `pty_input_bytes` | 输入侧内存：排队输入向量、写入线程正在写的消息，以及回复暂存区的常驻环形缓冲（溢出到磁盘的回复不计入）。收到相同广播输入或粘贴内容的窗格共用一个缓冲区，每个窗格都计入其全部大小 |
 | `program_metadata_bytes` | OSC 7501 状态记录与 OSC 1337 用户变量（向量容量、记录块和字符串容量），以及冻结的显示元数据。两者与超链接一起计入 `ProtocolMetadata`，不计入 `parser_bytes`。取消停滞的捕获只释放捕获字节。 |
 
 `MAX_PROGRAM_METADATA_BYTES` 只限制记录和变量。冻结的显示数据只增加字节数，不增加项目数。

@@ -124,7 +124,7 @@ impl App {
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_write_to_pane_with_broadcast(&mut self, pane_id: u64, bytes: Vec<u8>) {
         self.write_to_pane(pane_id, bytes.clone(), PtyInputSource::Keyboard);
-        self.broadcast_from(pane_id, bytes, PtyInputSource::Keyboard);
+        self.broadcast_from(pane_id, bytes.into(), PtyInputSource::Keyboard);
     }
 
     /// Test-only: child render pane ids with the broadcast participant flag that

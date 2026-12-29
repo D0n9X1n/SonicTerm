@@ -241,7 +241,7 @@ fn real_pty_alltabs_byte_fanout_excludes_readonly_receivers() {
             BroadcastState::On { scope: BroadcastScope::AllTabs, source_pane: source };
         app.wait_for_input_queues();
         let submitted = PtySubmissions::start();
-        app.broadcast_from(source, b"fanout".to_vec(), PtyInputSource::Ime);
+        app.broadcast_from(source, b"fanout".as_slice().into(), PtyInputSource::Ime);
         assert_eq!(submitted.take(), vec![(peer, b"fanout".to_vec())]);
     }
 }

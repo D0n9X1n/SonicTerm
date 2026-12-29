@@ -29,6 +29,28 @@ fn text_paste_allocates_only_the_admitted_buffer() {
     }
 }
 
+/// A paste to 32 panes makes one buffer for each encoding they want, not one for each pane, and every pane
+/// gets the bytes that its own paste mode and shell ask for. Text is the same for every shell.
+#[test]
+fn panes_with_the_same_paste_target_share_one_buffer() {
+    let shells = [ShellDialect::Posix, ShellDialect::Fish, ShellDialect::PowerShell];
+    let text = UserPayload::Text("a line\n".repeat(4096));
+    let paths = UserPayload::Paths(vec!["it's here".into()]);
+    let refused = UserPayload::Paths(vec!["bell\u{7}".into()]);
+    for (payload, distinct) in [(text, 2), (paths, 6), (refused, 0)] {
+        let mut encodings = PasteEncodings::default();
+        let mut buffers = std::collections::BTreeSet::new();
+        for pane in 0..32 {
+            let target = PasteTarget { bracketed: pane % 2 == 0, dialect: shells[pane % 3] };
+            let shared = encodings.encode(&payload, target);
+            let own = encode_payload(&payload, target, MAX_PTY_INPUT_MESSAGE_BYTES);
+            assert_eq!(shared.as_deref(), own.as_deref(), "pane {pane}");
+            buffers.extend(shared.map(|bytes| bytes.as_ptr() as usize).ok());
+        }
+        assert_eq!(buffers.len(), distinct);
+    }
+}
+
 #[cfg(any(windows, unix))]
 #[test]
 fn real_pty_large_text_paste_admits_only_writable_broadcast_recipients() {
