@@ -32,6 +32,7 @@ from perf_test_fixture import (
     SPEC,
     perf,
 )
+from perf_latency_rows_tests import LatencyRowsTests, LatencyTailTests, OpenChecksTests
 from perf_statistics_tests import (
     StatisticsTests,
     AbbaScheduleTests,

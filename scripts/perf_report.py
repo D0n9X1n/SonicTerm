@@ -10,6 +10,7 @@ import sys
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_comparison_rows
+import perf_latency_rows
 import perf_sets
 import perf_settings
 
@@ -128,6 +129,12 @@ def comparison_document(rows: Sequence[Sequence[str]], lap_rows: Sequence[Sequen
     import perf_inventory
     parts = ["## Performance comparison\n\n" + perf_inventory.render_table(rows)
              + (f"\n{capped_note}\n" if capped_note else "")]
+    if any("latency p99" in row[1] for row in rows):
+        parts.append(perf_latency_rows.NOTE + "\n")
+    undecided = [row for row in rows if row[-1].startswith("open: ")]
+    if undecided:
+        parts.append("### Open checks\n\nThese checks neither passed nor failed.\n\n"
+                     + "".join(f"- {row[0]}, {row[1]}: {row[-1].removeprefix('open: ')}\n" for row in undecided))
     if incomplete:
         parts.append(f"### Incomplete\n\n{INCOMPLETE_NOTE}\n\n" + "\n".join(incomplete) + "\n")
     if counters_only_rows:

@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
+import perf_latency_rows
 import perf_latency_schema
 import perf_metrics
 import perf_outcomes
@@ -252,6 +253,7 @@ def comparison_rows(label: str, base: perf_metrics.SideRuns, head: perf_metrics.
     if include is None:
         rows.extend(transition_rows(label, base, head))
         rows.extend(diagnostic_rows(label, base, head))
+        rows.extend(perf_latency_rows.latency_tail_rows(label, base, head))
     coverage = [perf_metrics.latency_coverage(side) for side in (base, head)]
     if include is None and any(coverage):
         cells = [perf_metrics._missing_cell(side) if side.blocked or pair is None else

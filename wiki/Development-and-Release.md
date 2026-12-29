@@ -927,7 +927,13 @@ the columns Scenario, Metric (unit), Baseline, PR, and Change.
   none. A base built before the facts reads `n/a`.
 - S2 credits a keypress-to-present latency only when it can attribute the
   sample to one frame unambiguously, and reports the attribution coverage; read
-  the latency together with its coverage.
+  the latency together with its coverage. The latency ends when the event that drew
+  the echo has been handled, not when the echo is on the screen. Beside the median and
+  p95, the table gives the maximum, the key presses without a frame by reason, and the
+  p99 as a range: those key presses count once as the fastest and once as the slowest.
+  When more than about 1 in 100 has no frame, the range has no upper figure. While the
+  two sides' ranges overlap, the p99 stays open. `### Open checks` lists every check
+  that neither passed nor failed. No p99 result fails a comparison.
 - S2/default's and S2/flood's credited samples are also split at the flush publication when the
   harness is built with `perf-echo-trace` and the counter gate is on
   ([Logging](Logging#the-s2-echo-watch) defines the parts). The harness's `--list`
