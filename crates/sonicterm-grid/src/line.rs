@@ -57,6 +57,7 @@ pub use line_packed::PackedRow;
 #[path = "line_colored.rs"]
 mod line_colored;
 pub use line_colored::{shared_table_bytes, ColoredRow};
+pub(crate) use line_colored::{starts_with_mark, MarkedText};
 
 #[path = "line_text.rs"]
 mod line_text;

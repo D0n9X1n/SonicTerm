@@ -353,7 +353,7 @@ fn quit_confirmation_deadline_survives_a_pending_main_window_redraw() {
     let frame_boundary = now + COMPOSE_PERIOD;
 
     // The two are unambiguously apart: quit expires ~10ms out, the frame
-    // boundary ~83ms out.
+    // boundary 50 ms out.
     assert!(
         quit_deadline < frame_boundary,
         "test setup: quit deadline must precede the frame boundary"

@@ -401,9 +401,9 @@ fn input_display_prefers_failure_then_held_then_records() {
 fn rejection_text_maps_to_its_reason() {
     use sonicterm_io::pty::PtyInputError;
     let reason = |error: PtyInputError| not_sent_reason(&error.to_string());
-    assert_eq!(reason(PtyInputError::QueueFull(vec![1])), NotSentReason::Busy);
-    assert_eq!(reason(PtyInputError::MessageTooLarge(vec![1])), NotSentReason::TooLarge);
-    assert_eq!(reason(PtyInputError::WriterDisconnected(vec![1])), NotSentReason::Closed);
+    assert_eq!(reason(PtyInputError::QueueFull(vec![1].into())), NotSentReason::Busy);
+    assert_eq!(reason(PtyInputError::MessageTooLarge(vec![1].into())), NotSentReason::TooLarge);
+    assert_eq!(reason(PtyInputError::WriterDisconnected(vec![1].into())), NotSentReason::Closed);
 }
 
 /// A successful paste records nothing; a READONLY paste sends nothing and records `Blocked`; an

@@ -83,6 +83,7 @@ fn a_deferred_flush_requires_a_live_matching_wake_and_no_other_work() {
         "stale",
         "elapsed",
         "input",
+        "quiet",
         "topology",
         "visibility",
         "recovery",
@@ -120,6 +121,10 @@ fn a_deferred_flush_requires_a_live_matching_wake_and_no_other_work() {
             "stale" => wake.deadline = at_ms(base, 11),
             "elapsed" => now = wake.deadline,
             "input" => window.mark_redraw(RedrawCause::Input),
+            "quiet" => {
+                window.mark_redraw(RedrawCause::Input);
+                window.redraw.note_quiet_input();
+            }
             "topology" => window.mark_redraw(RedrawCause::Topology),
             "visibility" => window.invalidate_visibility_frame(),
             "recovery" => window.mark_redraw(RedrawCause::DeviceRecovered),
@@ -143,8 +148,10 @@ fn a_deferred_flush_requires_a_live_matching_wake_and_no_other_work() {
         }
         let before = native_requests();
         app.service_output_event(event, now);
-        assert_eq!(native_requests(), before + 1, "{case}");
-        assert!(app.registry.windows[&child].redraw.request_in_flight, "{case}");
+        // A key that asked for no frame adds nothing: the armed wake also draws its echo.
+        let own_request = case != "quiet";
+        assert_eq!(native_requests(), before + u64::from(own_request), "{case}");
+        assert_eq!(app.registry.windows[&child].redraw.request_in_flight, own_request, "{case}");
         assert!(!app.registry.windows[&main].redraw.request_in_flight);
     }
 }
@@ -368,6 +375,7 @@ fn idle_geometry_adoption_never_credits_an_echo_check() {
     *pane.redraw_target.lock() = Some(main);
     let before = pane.display_view().unwrap().clone();
     pane.parser.lock().resize(40, 12);
+    pane.display_resized();
     pane.resize_pty(pane_id, 40, 12, (0, 0));
     pane.request_view(pane.display_key());
     assert!(pane.service_local_view());

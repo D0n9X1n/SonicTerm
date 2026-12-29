@@ -19,8 +19,8 @@ use std::time::Duration;
 use super::server::{spawn_connection, Transport, READ_POLL, WRITE_DEADLINE};
 use super::McpShared;
 
-/// How often the listener checks the stop flag between connection attempts.
-const ACCEPT_POLL: Duration = Duration::from_millis(100);
+/// How long the listener pauses after a failed accept, so a lasting failure cannot spin it.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 
 /// The current process's effective uid.
 pub(crate) fn current_uid() -> u32 {
@@ -245,27 +245,72 @@ pub(crate) fn start_in(shared: &Arc<McpShared>, dir: &Path) -> io::Result<Endpoi
     let meta = std::fs::symlink_metadata(&path)?;
     let guard = SocketGuard { path: path.clone(), identity: (meta.dev(), meta.ino()) };
     listener.set_nonblocking(true)?;
+    let (stop, stopped) = stop_signal()?;
+    *shared.listener_stop.lock() = Some(stop);
     let shared = Arc::clone(shared);
     std::thread::Builder::new().name("sonicterm-mcp-listen".into()).spawn(move || {
-        accept_loop(&shared, &listener, uid);
+        accept_loop(&shared, &listener, &stopped, uid);
     })?;
     Ok(Endpoint { path: path.to_string_lossy().into_owned(), guard })
 }
 
+/// One end of a socket pair whose other end the listener watches.
+pub(crate) struct ListenerStop(UnixStream);
+
+// Lifecycle: ListenerStop drop calls shutdown, which wakes the listener even if a child process inherited the socket.
+impl Drop for ListenerStop {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// A stop signal and the end that [`wait_for_client`] watches.
+pub(crate) fn stop_signal() -> io::Result<(ListenerStop, UnixStream)> {
+    let (signal, watched) = UnixStream::pair()?;
+    Ok((ListenerStop(signal), watched))
+}
+
+/// Sleep until a client waits on `listener` (`true`) or the signal of `stopped` was dropped (`false`).
+pub(crate) fn wait_for_client(listener: &UnixListener, stopped: &UnixStream) -> io::Result<bool> {
+    let watch = |fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let mut watched = [watch(listener.as_raw_fd()), watch(stopped.as_raw_fd())];
+    loop {
+        let ready =
+            // SAFETY: `watched` is a local array of that length, and both descriptors outlive the call.
+            unsafe { libc::poll(watched.as_mut_ptr(), watched.len() as libc::nfds_t, -1) };
+        if ready >= 0 {
+            // When: `ready >= 0`, either a client waits or the stop signal is gone.
+            return Ok(watched[1].revents == 0);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != ErrorKind::Interrupted {
+            // When: error.kind() is not Interrupted, `poll` itself failed, and the caller decides about a retry.
+            return Err(error);
+        }
+    }
+}
+
 /// Accept connections until the server stops, admitting only peers with our uid.
-fn accept_loop(shared: &Arc<McpShared>, listener: &UnixListener, uid: u32) {
+fn accept_loop(shared: &Arc<McpShared>, listener: &UnixListener, stopped: &UnixStream, uid: u32) {
     while !shared.is_stopped() {
-        let stream = match listener.accept() {
+        let accepted = match wait_for_client(listener, stopped) {
+            Ok(true) => listener.accept(),
+            Ok(false) => {
+                // When: `wait_for_client` returns `false`, the stop signal is gone and the listener ends.
+                return;
+            }
+            Err(error) => Err(error),
+        };
+        let stream = match accepted {
             Ok((stream, _)) => stream,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                // When: `accept` would block, no client waits; the stop flag is rechecked.
-                std::thread::sleep(ACCEPT_POLL);
+                // When: `accept` would block, the client left before it was accepted.
                 continue;
             }
             Err(error) => {
                 // When: `accept` failed otherwise, the `error` is logged and the loop retries.
                 tracing::warn!(target: "mcp", %error, "accept failed");
-                std::thread::sleep(ACCEPT_POLL);
+                std::thread::sleep(ACCEPT_RETRY);
                 continue;
             }
         };

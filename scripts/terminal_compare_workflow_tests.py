@@ -10,11 +10,13 @@ import re
 import shlex
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/terminal-comparison.yml"
 RELEASE_WORKFLOW = ROOT / ".github/workflows/release.yml"
-SPEC = importlib.util.spec_from_file_location("terminal_compare", ROOT / "scripts/terminal-compare.py")
+# The tool finds itself by this name, so each test file needs its own.
+SPEC = importlib.util.spec_from_file_location("terminal_compare_for_workflow_tests", ROOT / "scripts/terminal-compare.py")
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
 SPEC.loader.exec_module(compare)
@@ -84,6 +86,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("    needs: [package-mac, build-windows, package-linux, compare-macos, compare-windows]\n", publish)
         # A condition such as always() would publish after a failed comparison.
         self.assertNotRegex(publish, r"(?m)^    if:")
+
+
+class SharedProcessTests(unittest.TestCase):
+    """One Python process can run every comparison test file."""
+
+    def test_each_test_file_keeps_its_own_copy_of_the_tool(self):
+        """The tool finds itself by name, so a name used twice hands one file the other file's classes."""
+        names = ("terminal-compare_tests", "terminal_compare_windows_tests", "terminal_compare_workflow_tests",
+                 "terminal_compare_workload_tests", "upstream-bench_tests")
+        tools = []
+        # Loading this file again must not replace the copy its other tests use.
+        with mock.patch.dict(sys.modules):
+            for name in names:
+                spec = importlib.util.spec_from_file_location(name, ROOT / f"scripts/{name}.py")
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                tools.append(module.core if name == "upstream-bench_tests" else module.compare)
+            for tool in tools:
+                self.assertIs(sys.modules[tool.__name__], tool)
+                self.assertIs(tool.table().core.Failed, tool.Failed)
 
 
 if __name__ == "__main__":

@@ -280,6 +280,8 @@ pub(super) fn tick_seq_continues_across_an_arm() {
     pend_link(&mut app, main, base);
     fire_at(&mut app, main, at_ms(base, 16));
     assert!(redraw_at(&mut app, main, at_ms(base, 16)), "the pre-arm tick admits");
+    let snapshot = app.snapshot_window_redraw_at(main, at_ms(base, 16)).unwrap();
+    app.complete_window_redraw(main, &snapshot, crate::app::redraw::FrameSettlement::Presented);
     let token = armed(arm_on_both_clocks(&mut app, pane_id));
     publish_output(&app, main);
     app.mark_window_redraw(main, RedrawCause::Output);

@@ -384,6 +384,9 @@ pub struct GpuRenderer {
     /// Where the last presented frame's tab-title glyphs draw; written only beside
     /// `last_recolor` on a presented frame, so it always describes the title pixels on screen.
     last_tab_ink: crate::cursor::RecolorBounds,
+    /// Where the last presented frame drew composed text, its background and the cursor in it;
+    /// written only beside `last_recolor` on a presented frame.
+    last_preedit_ink: crate::cursor::RecolorBounds,
     /// Test seam: a glyph `(x, y, w, h)` surface-pixel rectangle and color appended before the
     /// cursor recolors; only `__inject_test_glyph` sets it, so production keeps `None`.
     injected_test_glyph: Option<((f32, f32, f32, f32), [f32; 4])>,
@@ -393,6 +396,8 @@ pub struct GpuRenderer {
     /// Test seam: a glyph `(x, y, w, h)` and color attached to the row at `(pane, slot)`, drawn
     /// only when that row is emitted; only `__inject_row_glyph` sets it, so production keeps `None`.
     injected_row_glyph: Option<InjectedRowGlyph>,
+    /// How long the last wgpu acquisition blocked.
+    pub(crate) drawable_wait: Duration,
     /// Test seam: the reason the next wgpu acquisition reports instead of asking the surface; only
     /// `__fail_next_surface_acquire` sets it, so production keeps `None`.
     fault_surface_acquire: Option<SurfaceRetryReason>,
@@ -758,6 +763,7 @@ pub use tab_geometry::ACTIVE_PANEL_MARKER_ALPHA_UNFOCUSED;
 mod frame_identity;
 use frame_identity::drawn_cursor_cell;
 use frame_identity::invalidate_planned_quad_rows;
+use frame_identity::terminal_cursor_cell;
 use frame_identity::terminal_cursor_columns;
 use frame_identity::terminal_cursor_drawn_at_view;
 

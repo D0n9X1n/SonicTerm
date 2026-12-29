@@ -3,6 +3,7 @@
 
 use super::pane_signal::InputFlush;
 use super::*;
+use sonicterm_io::Bytes;
 
 /// Wrap clipboard text for paste, applying DECSET 2004 bracketed-paste
 /// guards (`ESC [ 200 ~` / `ESC [ 201 ~`) when the active pane has
@@ -71,7 +72,7 @@ pub(super) struct PendingPointerMotion {
     profile: Option<MotionProfile>,
     /// The whole profile and bytes of the last 1016 report the writer admitted; `None` after an
     /// admitted report in a cell format.
-    last_admitted: Option<(MotionProfile, Vec<u8>)>,
+    last_admitted: Option<(MotionProfile, Bytes)>,
 }
 
 impl Default for PendingPointerMotion {
@@ -116,7 +117,7 @@ impl PendingPointerMotion {
 
     /// Record `bytes`, encoded under `profile`, as admitted by the writer: only a 1016 report is
     /// kept for comparison, so an admitted cell-format report clears the comparison.
-    fn remember_admitted(&mut self, profile: Option<MotionProfile>, bytes: Vec<u8>) {
+    fn remember_admitted(&mut self, profile: Option<MotionProfile>, bytes: Bytes) {
         self.last_admitted = profile
             .filter(|profile| profile.format == sonicterm_vt::vt::MouseFormat::SgrPixels)
             .map(|profile| (profile, bytes));
@@ -130,15 +131,15 @@ impl PendingPointerMotion {
         self.len = bytes.len();
     }
 
-    fn take(&mut self) -> Vec<u8> {
-        let bytes = self.bytes[..self.len].to_vec();
+    fn take(&mut self) -> Bytes {
+        let bytes = Bytes::copy_from_slice(&self.bytes[..self.len]);
         self.len = 0;
         bytes
     }
 
     fn flush(
         &mut self,
-        send: impl FnOnce(Vec<u8>) -> Result<(), sonicterm_io::pty::PtyInputError>,
+        send: impl FnOnce(Bytes) -> Result<(), sonicterm_io::pty::PtyInputError>,
     ) -> Result<(), sonicterm_io::pty::PtyInputError> {
         use sonicterm_io::pty::PtyInputError;
         if self.len == 0 {
@@ -163,8 +164,8 @@ impl PendingPointerMotion {
 
     fn send_ordered(
         &mut self,
-        bytes: Vec<u8>,
-        send: impl FnOnce(Vec<u8>) -> Result<(), sonicterm_io::pty::PtyInputError>,
+        bytes: Bytes,
+        send: impl FnOnce(Bytes) -> Result<(), sonicterm_io::pty::PtyInputError>,
     ) -> Result<(), sonicterm_io::pty::PtyInputError> {
         use sonicterm_io::pty::{pty_input_message_allowed, PtyInputError};
         let prefix_len = self.len;
@@ -176,7 +177,7 @@ impl PendingPointerMotion {
         let mut combined = Vec::with_capacity(prefix_len + bytes.len());
         combined.extend_from_slice(&pending);
         combined.extend_from_slice(&bytes);
-        match send(combined) {
+        match send(combined.into()) {
             Ok(()) => {
                 // The prepended motion reached the writer with the discrete input.
                 self.remember_admitted(self.profile, pending);
@@ -184,10 +185,7 @@ impl PendingPointerMotion {
             }
             Err(error) => {
                 // Rejection attribution covers only discrete input; stale motion cannot replay after it.
-                let strip = |mut rejected: Vec<u8>| {
-                    rejected.drain(..prefix_len);
-                    rejected
-                };
+                let strip = |rejected: Bytes| rejected.slice(prefix_len..);
                 Err(match error {
                     PtyInputError::QueueFull(bytes) => PtyInputError::QueueFull(strip(bytes)),
                     PtyInputError::WriterDisconnected(bytes) => {
@@ -448,10 +446,10 @@ impl App {
     pub(super) fn write_to_pane(
         &mut self,
         pane_id: u64,
-        bytes: Vec<u8>,
+        bytes: impl Into<Bytes>,
         source: PtyInputSource,
     ) -> bool {
-        self.submit_discrete(pane_id, bytes, source, &mut None)
+        self.submit_discrete(pane_id, bytes.into(), source, &mut None)
     }
 
     /// Submit the original keyboard press or IME commit. Its copies use ordinary discrete writes.
@@ -459,9 +457,10 @@ impl App {
         &mut self,
         owner: WindowId,
         pane_id: u64,
-        bytes: Vec<u8>,
+        bytes: impl Into<Bytes>,
         physical: Option<PhysicalKey>,
     ) -> bool {
+        let bytes = bytes.into();
         let source =
             if physical.is_some() { PtyInputSource::Keyboard } else { PtyInputSource::Ime };
         // Publication need not predict a visible insertion. Only the separate verified edit
@@ -493,7 +492,7 @@ impl App {
     fn submit_discrete(
         &mut self,
         pane_id: u64,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         source: PtyInputSource,
         demand: &mut Option<pane_priority::Demand>,
     ) -> bool {
@@ -547,7 +546,7 @@ impl App {
         pane: &mut PaneState,
         pane_id: u64,
         source: PtyInputSource,
-        bytes: Vec<u8>,
+        bytes: Bytes,
         demand: &mut Option<pane_priority::Demand>,
     ) -> bool {
         if pane.pending_pointer_motion.len != 0 {
@@ -672,11 +671,10 @@ impl App {
         let submitted = mod_tests::submission_snapshot(&bytes);
         // A script draft is typed without Enter and runs nothing, so it alone keeps the pane's
         // shell token trusted; every other source withdraws that trust.
-        let send = match source {
-            PtyInputSource::ScriptDraft => sonicterm_io::pty::PtyHandle::send_draft_nonblocking,
-            _ => sonicterm_io::pty::PtyHandle::send_input_nonblocking,
+        let queued = match source {
+            PtyInputSource::ScriptDraft => pty.send_draft_nonblocking(bytes),
+            _ => pty.send_input_nonblocking(bytes),
         };
-        let queued = send(pty, bytes);
         if let Err(error) = queued {
             // When: `queued` holds an error, report metadata rather than retaining or replaying the payload.
             Self::report_pty_input_rejection(

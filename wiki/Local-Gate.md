@@ -642,8 +642,8 @@ include:
 
 Only an occlusion is retried, at most 3 times per case; when a case has no valid
 exercised run, the smoke reports `BLOCKED`. The local gate accepts only exit 0,
-so `BLOCKED` fails the step. The scenarios run on macOS and Windows; on Linux the
-harness prints `NOT_EXERCISED`, so the step runs on macOS and, as
+so `BLOCKED` fails the step. The smoke runs on macOS and Windows; on Linux it
+reports `BLOCKED`, so the step runs on macOS and, as
 `windows-perf-smoke`, on Windows ([Windows](#windows)).
 
 The smoke judges focus as a comparison does: the harness becoming the front

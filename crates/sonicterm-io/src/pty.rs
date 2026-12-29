@@ -27,8 +27,9 @@ pub use crate::command_resolve::CommandSpawnError;
 pub use crate::reply_spool::PtyReplySender;
 use crate::reply_spool::{reply_spool, ReplyReader};
 
-/// Outgoing message: bytes to write to the pty master (typed by user).
-type Outgoing = Vec<u8>;
+/// Outgoing message: bytes to write to the pty master (typed by user). Panes that get the same input share
+/// one buffer.
+type Outgoing = Bytes;
 /// Incoming message: bytes read from the pty master (program output).
 ///
 /// Wraps a [`bytes::Bytes`] — a refcounted slice — so the reader thread can
@@ -320,13 +321,13 @@ pub struct PtyInputSender {
 pub enum PtyInputError {
     /// The message exceeds [`MAX_PTY_INPUT_MESSAGE_BYTES`].
     #[error("PTY input message exceeds the per-message byte limit")]
-    MessageTooLarge(Vec<u8>),
+    MessageTooLarge(Bytes),
     /// The bounded writer queue has no available slot.
     #[error("PTY input writer queue is full")]
-    QueueFull(Vec<u8>),
+    QueueFull(Bytes),
     /// The PTY writer has already stopped.
     #[error("PTY input writer is disconnected")]
-    WriterDisconnected(Vec<u8>),
+    WriterDisconnected(Bytes),
 }
 
 /// Live totals for one pane's queued PTY output.
@@ -672,7 +673,7 @@ impl PtyHandle {
     ///
     /// On failure, the error retains the rejected bytes so the caller can
     /// retry or notify the user instead of silently losing terminal input.
-    pub fn send_input_nonblocking(&self, bytes: Vec<u8>) -> Result<(), PtyInputError> {
+    pub fn send_input_nonblocking(&self, bytes: impl Into<Bytes>) -> Result<(), PtyInputError> {
         let queue = (&self.in_tx, &*self.queued_input_bytes);
         try_queue_pty_input(queue, &self.writer_progress, bytes, true)
     }
@@ -683,7 +684,7 @@ impl PtyHandle {
     /// # Errors
     ///
     /// The same [`PtyInputError`] as [`Self::send_input_nonblocking`].
-    pub fn send_draft_nonblocking(&self, bytes: Vec<u8>) -> Result<(), PtyInputError> {
+    pub fn send_draft_nonblocking(&self, bytes: impl Into<Bytes>) -> Result<(), PtyInputError> {
         let queue = (&self.in_tx, &*self.queued_input_bytes);
         try_queue_pty_input(queue, &self.writer_progress, bytes, false)
     }

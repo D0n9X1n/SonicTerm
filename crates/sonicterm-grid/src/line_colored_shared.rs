@@ -24,7 +24,8 @@ const SIGHTINGS: u8 = 4;
 const WINDOW: u32 = 8192;
 /// Counters of those appearances: so many that different cells hardly ever reach [`SIGHTINGS`] together.
 const COUNTERS: usize = 8 * WINDOW as usize;
-static TABLE: [OnceLock<Cell>; CELLS] = [const { OnceLock::new() }; CELLS];
+/// Each cell with its key beside it, so that comparing keys does not follow the cell to its marks.
+static TABLE: [OnceLock<(Key, Cell)>; CELLS] = [const { OnceLock::new() }; CELLS];
 static SEEN: [AtomicU8; COUNTERS] = [const { AtomicU8::new(0) }; COUNTERS];
 /// Cells without a place counted so far in this window.
 static MISSES: AtomicU32 = AtomicU32::new(0);
@@ -63,15 +64,10 @@ pub(in crate::line) fn code_of(cell: &Cell) -> Option<u16> {
     }
     let key = key_of(cell)?;
     let hash = hash_of(key);
-    let first = hash as usize % CELLS;
-    let mut places = (first..first + PROBES).map(|place| place % CELLS);
-    let code = |place: usize| Some(FIRST_SHARED_CODE + place as u16);
-    // The first place that has this cell, or that is free: no later one can have it then.
-    let place =
-        places.find(|&place| TABLE[place].get().is_none_or(|known| key_of(known) == Some(key)))?;
-    if let Some(known) = TABLE[place].get() {
-        // When: TABLE has a cell there, it is this one, unless another thread just took the free place.
-        return (key_of(known) == Some(key)).then(|| code(place)).flatten();
+    let (place, known) = place_of(key, hash)?;
+    if known {
+        // When: the cell is `known`, its place is its code.
+        return Some(FIRST_SHARED_CODE + place as u16);
     }
     if MISSES.fetch_add(1, Ordering::Relaxed) >= WINDOW {
         // Cells that did not come back often enough start again.
@@ -84,8 +80,28 @@ pub(in crate::line) fn code_of(cell: &Cell) -> Option<u16> {
         return None;
     }
     // Another thread can take the place first. Its cell is this one, or this one asks again next time.
-    let kept = TABLE[place].get_or_init(|| cell.clone());
-    (key_of(kept) == Some(key)).then(|| code(place)).flatten()
+    let kept = TABLE[place].get_or_init(|| (key, cell.clone()));
+    (kept.0 == key).then_some(FIRST_SHARED_CODE + place as u16)
+}
+
+/// The first place that has the cell of `key`, or that is free: no later one can have it then. The second value
+/// tells which. `None` when other cells hold every place it can have.
+#[inline]
+fn place_of(key: Key, hash: u64) -> Option<(usize, bool)> {
+    let first = hash as usize % CELLS;
+    (first..first + PROBES).map(|place| place % CELLS).find_map(|place| match TABLE[place].get() {
+        Some(known) => (known.0 == key).then_some((place, true)),
+        None => Some((place, false)),
+    })
+}
+
+/// The code of a letter with marks in the default style, if its cell has a place. Unlike [`code_of`] this counts
+/// nothing, so a caller that gives a row up leaves it to be counted once, when it is written.
+#[inline]
+pub(super) fn known_code(letter: char, marks: [u64; 3]) -> Option<u16> {
+    let key = (letter, CellFlags::empty(), marks);
+    let (place, known) = place_of(key, hash_of(key))?;
+    known.then_some(FIRST_SHARED_CODE + place as u16)
 }
 
 /// Count what `cells` lacks after a row turned out to lack a code, so that a text is known after it came back
@@ -98,7 +114,7 @@ pub(super) fn note<'cell>(cells: impl IntoIterator<Item = &'cell Cell>) {
 
 /// Heap bytes that the marks in the table own.
 pub(super) fn heap_bytes() -> usize {
-    TABLE.iter().filter_map(OnceLock::get).map(Cell::rare_heap_bytes).sum()
+    TABLE.iter().filter_map(OnceLock::get).map(|(_, cell)| cell.rare_heap_bytes()).sum()
 }
 
 /// The cell that `code` names.
@@ -107,7 +123,7 @@ pub(super) fn cell(code: u16) -> &'static Cell {
     // A code exists only once its place is filled, so the fallback cannot be reached.
     TABLE[usize::from(code - FIRST_SHARED_CODE)]
         .get()
-        .unwrap_or_else(|| crate::line::line_packed::ascii_cell(b' '))
+        .map_or_else(|| crate::line::line_packed::ascii_cell(b' '), |(_, cell)| cell)
 }
 
 /// A number in which every bit of a key counts.

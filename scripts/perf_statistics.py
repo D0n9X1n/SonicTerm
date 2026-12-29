@@ -24,10 +24,13 @@ def nearest_rank(values: Sequence[float], percent: int) -> float:
     """Return the nearest-rank percentile: the observed sample at rank ceil(percent * n / 100)."""
     if not values:
         raise ValueError("percentile of no samples")
-    ordered = sorted(values)
+    return sorted(values)[nearest_index(len(values), percent)]
+
+
+def nearest_index(sample_count: int, percent: int) -> int:
+    """Return where the nearest-rank percentile of `sample_count` sorted samples stands, counted from zero."""
     # Integer arithmetic keeps the ceiling exact; 0.95 has no exact binary value.
-    rank = max(1, (percent * len(ordered) + 99) // 100)
-    return ordered[rank - 1]
+    return max(1, (percent * sample_count + 99) // 100) - 1
 
 
 def percentile_95(values: Sequence[float]) -> float:

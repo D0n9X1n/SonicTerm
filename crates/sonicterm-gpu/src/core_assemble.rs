@@ -2,18 +2,19 @@
 
 use super::*;
 
-/// Whether assembly should gather committed row ink for a possible partial pass.
+/// Whether assembly should gather committed row ink for a possible partial pass; an
+/// `overlay_unbounded` in this frame is one [`FrameKey::overlay_unbounded`] will report.
 fn partial_ink_possible(
     force_full: bool,
     degraded: bool,
-    overlay_active: bool,
+    overlay_unbounded: bool,
     previous: Option<&FrameKey>,
 ) -> bool {
-    // FramePlan rejects Partial if either key has an overlay, including the frame that closes it.
+    // FramePlan rejects Partial if either key has such an overlay, including the frame that closes it.
     !force_full
         && !degraded
-        && !overlay_active
-        && previous.is_some_and(|key| !key.window.overlay_active)
+        && !overlay_unbounded
+        && previous.is_some_and(|key| !key.overlay_unbounded())
 }
 
 // A partial receipt can leave live damage on the very same publication. The retained key
@@ -264,13 +265,17 @@ impl GpuRenderer {
             .map_or(0, |quick| quick.hints.len() as u32);
         let read_only_mode = copy_mode.is_some_and(CopyModeState::is_read_only);
         let pane_focus_flash_bucket = self.pane_focus_flash_bucket(now);
-        let overlay_active = search.is_some()
+        let composing =
+            ime.is_some_and(|state| state.is_composing() || !state.preedit().is_empty());
+        let other_overlay = search.is_some()
             || palette.as_deref().is_some_and(CommandPalette::is_open)
             || notification.is_some()
             || link_preview.is_some()
-            || ime.is_some_and(|i| i.is_composing() || !i.preedit().is_empty())
             || self.drag_chip.is_some()
             || self.pane_focus_flash.is_some();
+        let overlay_active = composing || other_overlay;
+        let preedit = (composing && !other_overlay)
+            .then(|| terminal_cursor_cell(cursor_pane.grid, cursor_pane.id));
         let renderer_hash = {
             use std::hash::{Hash, Hasher};
             let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -337,7 +342,7 @@ impl GpuRenderer {
         let partial_possible = partial_ink_possible(
             force_full && !cpu_retained,
             degraded_whole,
-            overlay_active,
+            overlay_active && !(cpu_retained && preedit.is_some()),
             previous,
         );
         let row_ink = &self.row_ink;
@@ -388,6 +393,7 @@ impl GpuRenderer {
                     device_generation: self.device_errors.generation(),
                     renderer_hash,
                     overlay_active,
+                    preedit,
                     cursor_cell: drawn_cell,
                     cursor_glide,
                 },
@@ -412,6 +418,7 @@ impl GpuRenderer {
                     .then(|| (self.status_line_top(), self.status_line_height())),
                 scale: self.scale_factor,
                 previous_recolor: self.last_recolor,
+                previous_preedit: self.last_preedit_ink,
             },
             panes,
             retained_key(previous, panes),
@@ -608,6 +615,7 @@ impl GpuRenderer {
         let (scratch, active_snapped_cell_x) =
             scratch_lease.overlay_parts(plan.active_index, active_origin_x, cell_w, grid.cols());
 
+        let cursor_start = scratch.quads.len();
         self.assemble_selection(
             geometry,
             inputs,
@@ -616,6 +624,8 @@ impl GpuRenderer {
             active_rows,
             &mut frame_recolor,
         );
+        // With nothing but composed text over the rows, only the cursor in it was drawn here.
+        let cursor_quads = cursor_start..scratch.quads.len();
 
         // OSC 8 hyperlinks are semantic, not visual. Do not tint/underline
         // every hyperlink cell permanently: prompts such as Oh My Posh wrap
@@ -651,6 +661,7 @@ impl GpuRenderer {
             field_selection_fg,
         );
 
+        let (box_start, glyph_start) = (scratch.overlay_quads.len(), scratch.overlay_glyphs.len());
         self.assemble_preedit(
             geometry,
             inputs,
@@ -659,6 +670,18 @@ impl GpuRenderer {
             search_ime_anchor,
             &palette_layout,
         );
+        let preedit_ink = if preedit.is_some() {
+            crate::cursor::preedit_ink_bounds(
+                &scratch.quads[cursor_quads],
+                &scratch.overlay_quads[box_start..],
+                &scratch.overlay_glyphs[glyph_start..],
+                sw,
+                sh,
+            )
+        } else {
+            // When: `preedit` is None, no composed text is drawn, or beside an overlay whose frames are whole.
+            crate::cursor::RecolorBounds::Empty
+        };
 
         self.assemble_transients(geometry, inputs, scratch);
 
@@ -694,8 +717,9 @@ impl GpuRenderer {
         #[cfg(windows)]
         let software_area = self.software_write_area(
             &mut plan,
-            frame_recolor.bounds,
+            frame_recolor,
             tab_ink,
+            preedit_ink,
             missing_chars_this_frame.is_empty() && missing_chrome_chars.is_empty(),
         );
         #[cfg(windows)]
@@ -728,6 +752,7 @@ impl GpuRenderer {
             receipts,
             recolor: frame_recolor,
             tab_ink,
+            preedit_ink,
             #[cfg(windows)]
             software_area,
         }))

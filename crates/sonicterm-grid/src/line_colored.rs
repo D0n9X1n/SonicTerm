@@ -19,12 +19,17 @@ mod learned;
 #[path = "line_colored_shared.rs"]
 mod shared;
 
+#[path = "line_colored_marked.rs"]
+mod marked;
+pub(crate) use marked::{starts_with_mark, MarkedText};
+
 /// Codes below this are plain ASCII characters in the default colors.
 const FIRST_STYLED_CODE: u16 = 128;
 /// Scratch codes a row is priced from before anything is reserved: enough for a usual window, and for
 /// the longest text stored this way. Clearing the longer one for every row would cost more than the row.
 const USUAL_CODES: usize = 256;
 const MAX_CODES: usize = 1024;
+const CODE_BYTES: usize = size_of::<u16>();
 /// The most runs, the row's end included, that history stores a row as.
 const MAX_RUNS: usize = 4;
 /// The characters each style has a cell for: a blank up to `~`.
@@ -223,7 +228,6 @@ impl ColoredRow {
         spare: &mut Option<LineStorage>,
     ) -> Option<(Self, bool)> {
         let ask_for_runs = std::mem::take(runs_apply);
-        const SPARE_CODES: usize = 32;
         let mut scratch = [0u16; SCRATCH];
         let len = cells.len() + 1;
         let codes = scratch.get_mut(..len)?;
@@ -282,6 +286,14 @@ impl ColoredRow {
             *runs_apply = true;
             return None;
         }
+        Some(Self::store(codes, spare))
+    }
+
+    /// A row of `codes`, the width before them included, in `spare`'s buffer when it fits without much waste,
+    /// else in a new one. Returns whether it allocated.
+    fn store(codes: &[u16], spare: &mut Option<LineStorage>) -> (Self, bool) {
+        const SPARE_CODES: usize = 32;
+        let len = codes.len();
         let reused = match spare.take() {
             Some(LineStorage::Colored(row))
                 if (len..=len * 2 + SPARE_CODES).contains(&row.width_and_codes.capacity()) =>
@@ -298,7 +310,7 @@ impl ColoredRow {
         let mut stored = reused.unwrap_or_else(|| Vec::with_capacity(len));
         stored.clear();
         stored.extend_from_slice(codes);
-        Some((Self { width_and_codes: stored }, allocated))
+        (Self { width_and_codes: stored }, allocated)
     }
 }
 

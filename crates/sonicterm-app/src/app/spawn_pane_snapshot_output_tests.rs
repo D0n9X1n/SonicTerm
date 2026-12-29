@@ -751,6 +751,7 @@ fn old_idle_wake_accepts_only_the_current_geometry_once() {
         let mut events = Vec::new();
         for cols in [60, 40] {
             handles.parser.lock().resize(cols, 12);
+            pane.display_resized();
             pane.resize_pty(pane_id, cols, 12, (0, 0));
             assert!(!pane.adopt_display_view());
             assert!(!pane.publication.has_ready());
@@ -915,6 +916,7 @@ fn changed_surface_during_sync_publishes_one_replacement_for_the_resize() {
         window.redraw.resize_pending = true;
         let pane = &window.panes[&pane_id];
         pane.parser.lock().resize(43, 12);
+        pane.display_resized();
         pane.resize_pty(pane_id, 43, 12, (0, 0));
         window.adopt_display_changes();
         let (_output, receiver) = crossbeam_channel::bounded::<u8>(1);

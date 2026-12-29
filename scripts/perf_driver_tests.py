@@ -44,7 +44,7 @@ class CompareHarness:
                 head_manifest=perf_home_tests.HEAD_MANIFEST, listing=None, scenarios=("S1",), base_manifest=perf_home_tests.BASE_MANIFEST,
                 logging_api=("base", "head"), build_status="PASS", list_fail=(), base_run=None,
                 head_build="PASS", hook_trees=(), head_run=None,
-                trim_trees=(), counters_run=None, api_trees=("base", "head")):
+                trim_trees=(), counters_run=None, api_trees=("base", "head"), run_environ=os.environ):
         """Drive the comparison with fake git, Cargo and runs; return the exit code, gate, git calls and paths.
 
         A counters run answers with the gate on; what the comparison printed is kept in `self.printed`.
@@ -53,7 +53,8 @@ class CompareHarness:
         `trim_trees` names the trees whose app source defines the trim hook method;
         `hook_trees` names the trees whose app source defines the
         checkpoint-memory hook method; `api_trees` the trees that define S1/atlas-retry's App and renderer
-        methods (by default both, as two current trees do).
+        methods (by default both, as two current trees do). `run_environ` is what each run inherits; the one the
+        driver gave its host is kept in `self.host_environ`.
         """
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -137,12 +138,12 @@ class CompareHarness:
         printed = io.StringIO()
         # An installed Linux package's assets would win over the worktree's, so this host has none.
         with mock.patch.object(perf_scenarios, "LINUX_SHARED_ASSETS", root / "no-installed-assets"), \
-                mock.patch.object(perf_smoke, "production_host", return_value=None), \
+                mock.patch.object(perf_smoke, "production_host", return_value=None) as host, \
                 mock.patch.object(perf_execution, "execute_run", side_effect=fake_run), \
                 mock.patch.dict(os.environ, environ or {}), \
                 contextlib.redirect_stdout(printed):
-            code = perf_driver._compare(args, gate, out, work, perf_worktrees.Worktrees(host_run, work), host_run)
-        self.printed = printed.getvalue()
+            code = perf_driver._compare(args, gate, out, work, perf_worktrees.Worktrees(host_run, work), host_run, run_environ)
+        self.printed, self.host_environ = printed.getvalue(), host.call_args.args[1]
         return code, gate, git_calls, plans, work, out
 
 

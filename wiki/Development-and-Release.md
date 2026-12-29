@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -144,7 +144,8 @@ substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Comparisons run on macOS and Windows only; on any other host
+builds and works. Comparisons run on macOS and Windows, and on a GitHub-hosted
+Linux runner ([Linux comparisons](#linux-comparisons)); on any other host
 the script reports `BLOCKED` (exit 3). CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
@@ -157,7 +158,10 @@ WezTerm on one Mac. `fetch` downloads the builds pinned in
 into an empty folder without installing them. `run` opens each terminal in turn with the
 same grid, font and requested history and runs a small program in it. The order changes
 from round to round: after as many rounds as terminals, each had every place once and each two of them ran next
-to each other twice. The next rounds turn that back to front. `report` prints a Markdown table of medians and ranges. With `--require-lead TAG` it checks that SonicTerm is that version. It
+to each other twice. The next rounds turn that back to front. Idle CPU is measured over `--idle-s` seconds twice: right after
+output, and from `--rest-after-s` seconds after it (16 by default), when SonicTerm's cursor no longer blinks. The file records both
+lengths. `report` prints a Markdown table of medians and ranges. The second idle figure stands below the table and never
+counts as a row. With `--require-lead TAG` it checks that SonicTerm is that version. It
 also counts the best rows of each terminal, lists the rows SonicTerm lost, and fails unless SonicTerm
 has more best rows than every other terminal and no row is clearly worse than in the previous release
 ([Release Process](Release-Process#comparison-with-other-terminals)). When five rounds suspect a loss, `run` adds five more of only the two SonicTerm builds. A lead needs the five rounds and every terminal a release is
@@ -346,6 +350,13 @@ S10/sync: each run's `presented_frames` divided by that run's own `updates`,
 never by a constant, summarized like the other per-run rows. A side whose
 harness predates the field reads `n/a` with no change shown, and a result whose
 `updates` is not a positive integer is invalid.
+
+The sender of those updates records what it did as `sent_frames`, which gives four more
+rows: `stream sent updates (fps)`, the rate that really went out; `stream late updates
+(count)`, those that started a whole interval late; `stream time in writes (ms)`, where a
+full terminal holds the sender back; and `stream sleep overrun (ms)`, by how much its sleeps
+lasted too long. Read the presented rate beside the sent one. A full-length macOS run and
+Linux play the frames with a shell loop, which records nothing.
 
 After each phase's endpoints are latched (startup, every measured phase, and an
 early finish), the harness takes the App's raw guard-correlation records once and
@@ -649,6 +660,54 @@ What differs from macOS:
   10 s of the window opening, the reason names a locked or disconnected session
   as the likely cause.
 
+### Linux comparisons
+
+The `Linux comparison` workflow (`.github/workflows/linux-comparison.yml`) compares two commits
+on a hosted Linux runner. Only a person starts it. No pull request, push or tag does, nothing
+waits for it, and it is outside the 25-minute budget of the pull-request comparison:
+
+```bash
+gh workflow run linux-comparison.yml --ref <branch> -f base=<sha> -f head=<sha>
+```
+
+`head` may be left out; it is then the commit the run starts from. Both sides use the head's
+harness. The workflow runs this command, and `perf-compare.py` accepts nothing wider on Linux:
+
+```bash
+python3 scripts/perf-compare.py --base <sha> --head <sha> --require-base --short --scenario S1 S2 S3 S10 S12 S13
+```
+
+Only these six default variants run, always with `--short`. Laps, counters, allocations, any
+other variant and a longer run are usage errors (exit 2), and `--smoke` reports `BLOCKED`.
+
+The runner has no GPU and no display, so the table shows software drawing on X11. Read it only
+as one commit against another. It ranks nothing: Wayland and a real GPU are not measured.
+
+What differs from macOS:
+
+- **Display.** The script starts its own `Xvfb` at scale 1 and an Openbox window manager, and
+  forces Mesa's lavapipe driver through Vulkan. It never uses the display it inherits. It stops
+  both processes on every exit, and a comparison whose display ended early or could not be
+  stopped fails. `linux-display.json` in the evidence records the server, the driver file and
+  the package versions. A host that is not a GitHub-hosted runner, or lacks a tool, is
+  `BLOCKED` before anything is built.
+- **Focus.** No front application is sampled. The harness waits for native X11 focus before
+  GO and ends the run as invalid when it loses that focus. S12's cover window never takes
+  focus, and the pointer rests in the screen's corner, outside every window.
+- **Occlusion.** The harness delivers S12's occlusion itself when X11 reports no change within
+  2 s; `synthetic_occlusion` in `result.json` says so.
+- **Proof of the backend.** A valid run's `result.json` names `display_server` and
+  `graphics_backend` under `linux`, and its log names the adapter. A run that is not on X11
+  with software Vulkan never counts.
+- **Memory.** At each checkpoint the script reads the harness's `VmRSS` from
+  `/proc/<pid>/status`, shown as `resident set from /proc`.
+- **What Linux cannot supply.** The table prints `n/a` with the reason for `footprint`, for the
+  App's own `process_resident_bytes`, and for S10's sent and late updates, because the Linux
+  role script plays S10's frames from a shell loop.
+
+The host block names the display system and the graphics backend. The evidence is kept as
+`linux-comparison-<run id>-<attempt>`.
+
 ### How a comparison runs
 
 ```mermaid
@@ -927,7 +986,13 @@ the columns Scenario, Metric (unit), Baseline, PR, and Change.
   none. A base built before the facts reads `n/a`.
 - S2 credits a keypress-to-present latency only when it can attribute the
   sample to one frame unambiguously, and reports the attribution coverage; read
-  the latency together with its coverage.
+  the latency together with its coverage. The latency ends when the event that drew
+  the echo has been handled, not when the echo is on the screen. Beside the median and
+  p95, the table gives the maximum, the key presses without a frame by reason, and the
+  p99 as a range: those key presses count once as the fastest and once as the slowest.
+  When more than about 1 in 100 has no frame, the range has no upper figure. While the
+  two sides' ranges overlap, the p99 stays open. `### Open checks` lists every check
+  that neither passed nor failed. No p99 result fails a comparison.
 - S2/default's and S2/flood's credited samples are also split at the flush publication when the
   harness is built with `perf-echo-trace` and the counter gate is on
   ([Logging](Logging#the-s2-echo-watch) defines the parts). The harness's `--list`
@@ -1290,11 +1355,14 @@ receive the same bytes.
 On macOS, short `S10` and `S10/sync` runs use one writer per stream. After GO,
 the role script runs a scratch link to its own harness with no arguments and
 `SONICTERM_PERF_S10_PLAYER` set to `default` or `sync` for that command only.
-The writer checks each of the 300 frame files against its generated bytes,
-flushes it, then waits 16 ms, including after the last frame. The script emits
-its sentinel only on success. Startup and backpressure still count. Avoiding
-per-frame process launches changes the offered rate, so compare both refs with
-the same harness. Full-length macOS runs keep the 1,200-frame shell loop.
+The writer checks all 300 frame files against their generated bytes before the
+first is sent. It then starts a frame every 20 ms of a monotonic clock, which a 60 Hz display and the
+Windows console can both show, flushes each,
+and waits out the last interval. A frame that starts 20 ms or more late moves the plan of
+the rest, so a stall is never followed by a burst. The writer declares its schedule to macOS,
+which otherwise ends its sleeps late, together with other timers. The Windows program sends
+its frames on the same plan. The script emits its sentinel only on success. Startup and backpressure
+still count. Compare both refs with the same harness. Full-length macOS runs keep the 1,200-frame shell loop.
 
 On Windows no shell script runs the workloads. The harness binary is every
 pane's program: ConPTY starts it with no arguments and `SONICTERM_PERF_SCRATCH`

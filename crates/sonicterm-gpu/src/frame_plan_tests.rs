@@ -14,6 +14,7 @@ pub(super) fn facts(degraded: bool) -> FrameFacts {
         status_band: None,
         scale: 1.0,
         previous_recolor: RecolorRecord::default(),
+        previous_preedit: RecolorBounds::Empty,
     }
 }
 

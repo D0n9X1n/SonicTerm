@@ -20,6 +20,14 @@ enum Repr {
 /// What fits beside the length in the space a boxed string and its tag take.
 const INLINE_BYTES: usize = 22;
 
+/// The bytes of a key as numbers, which compare and hash faster.
+#[inline]
+fn words_of(key: &[u8; 24]) -> [u64; 3] {
+    std::array::from_fn(|index| {
+        u64::from_le_bytes(std::array::from_fn(|offset| key[index * 8 + offset]))
+    })
+}
+
 impl ClusterText {
     /// The characters.
     #[must_use]
@@ -55,10 +63,18 @@ impl ClusterText {
         let mut key = [0; 24];
         key[0] = *length;
         key[1..=INLINE_BYTES].copy_from_slice(bytes);
-        let word = |index: usize| {
-            u64::from_le_bytes(std::array::from_fn(|offset| key[index * 8 + offset]))
-        };
-        Some([word(0), word(1), word(2)])
+        Some(words_of(&key))
+    }
+
+    /// [`Self::short_key`] of the text whose UTF-8 bytes are `text`, without building it.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn short_key_of(text: &[u8]) -> Option<[u64; 3]> {
+        let mut key = [0; 24];
+        key.get_mut(1..=text.len()).filter(|_| text.len() <= INLINE_BYTES)?.copy_from_slice(text);
+        key[0] = text.len() as u8;
+        Some(words_of(&key))
     }
 
     /// The length of the text in bytes, which is not read for it.

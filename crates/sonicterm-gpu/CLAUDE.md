@@ -18,12 +18,13 @@ GDI presentation.
 - `atlas_lifecycle.rs` - private atlas reset, promotion/demotion, gated upload rebuild and retry settlement.
 - `device_errors.rs` - per-device wgpu error and loss state, the GPU-work gate,
   the frame-outcome decision, and the test fault kinds.
-- `frame_plan.rs` - owned metadata-only key, mode, damage, clips, viewport slots, and revision expectations; damage is classified per changed identity field; `Partial` mode and per-pane emitted rows. `frame_plan_scroll.rs` decides when a pane that scrolled with live output repaints alone; anything it cannot prove safe is a full change. `frame_plan_software.rs` says which plans the Windows CPU presenter may bound (edited rows, scrolled panes and the cursor, by the hardware path's damage and row rules) and the area of its retained buffer they rewrite.
+- `frame_plan.rs` - owned metadata-only key, mode, damage, clips, viewport slots, and revision expectations; damage is classified per changed identity field; `Partial` mode and per-pane emitted rows. `frame_plan_scroll.rs` decides when a pane that scrolled with live output repaints alone; anything it cannot prove safe is a full change. `frame_plan_software.rs` says which plans the Windows CPU presenter may bound (edited rows, scrolled panes, the cursor and composed text that is the only overlay, by the hardware path's damage and row rules) and the area of its retained buffer they rewrite.
 - `completeness.rs` - the perf-end glyph completeness certificate: stored at each presented `Full` frame with its scene (`FrameKey::scene`, the key without dirt fields) and atlas stamp, extended by same-scene frames (so the counts are an upper bound after partial updates), read by `GpuRenderer::completeness_checkpoint` only while scene and atlas still match.
 - `row_ink.rs` - per-row ink records of the presented frame, valid only for the absolute row and content stamp they were drawn from; a partial plan emits by them.
 - `present.rs` - the presentation seam: the wgpu and Windows GDI presenters and the typed `PresentOutcome`.
 - `software_frame.rs` - co-located CPU pixel loops, sampling, blending and shared color encoding; flat sibling pixel tests.
-- `software_windows.rs` - Windows-only HWND/HDC presentation of a validated borrowed frame.
+- `software_windows.rs` - Windows-only HWND/HDC presentation of the rows a validated borrowed frame changed.
+- `software_exposure.rs` - Windows-only: whether a window was uncovered since its last complete transfer, read by a subclass before winit validates the update region.
 - `recovery.rs`, `recovery_context.rs`, `rebind.rs` - pure recovery coordinator, owned context negotiation, and same-callback renderer rebind driven by the App.
 - `quad.rs` - the quad instance: cursor, selection, underline, pane border, and UI quads.
 - `wezterm_pipeline.rs` - production glyph and geometry presentation via the shared atlas.

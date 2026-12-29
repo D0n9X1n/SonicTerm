@@ -217,10 +217,8 @@ class CliTests(unittest.TestCase):
         with mock.patch.object(perf.sys, "platform", "darwin"), mock.patch.object(perf_smoke, "smoke_main", return_value=7) as smoke:
             self.assertEqual(perf_main.main(["--smoke"]), 7)
         smoke.assert_called_once()
-        for platform_name in ("linux", "freebsd"):
-            with self.subTest(platform=platform_name), mock.patch.object(perf.sys, "platform", platform_name), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(perf_main.main(["--base", "main", "--head", "HEAD"]), 3)
+        with mock.patch.object(perf.sys, "platform", "freebsd"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(perf_main.main(["--base", "main", "--head", "HEAD"]), 3)
 
     def test_a_legacy_console_encoding_still_prints_the_counters_table(self):
         # Windows runners give Python a cp1252 console, which cannot encode the `≤` of a histogram bucket bound.

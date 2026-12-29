@@ -382,6 +382,7 @@ fn revoke(app: &mut App, owner: WindowId, pane_id: u64, action: &str, after_read
         "size" => {
             pane.parser.lock().resize(22, 3);
             if after_ready {
+                pane.display_resized();
                 pane.resize_pty(pane_id, 22, 3, (0, 0));
             }
         }

@@ -28,7 +28,7 @@ fn check_request(request: &RunArgs, counter: Option<fn() -> u64>) -> Result<(), 
         }
         None => {
             request.short
-                && matches!(request.scenario, "S2" | "S3" | "S7")
+                && matches!(request.scenario, "S1" | "S2" | "S3" | "S7" | "S10" | "S12" | "S13")
                 && request.variant == "default"
         }
     };
@@ -43,7 +43,7 @@ fn check_request(request: &RunArgs, counter: Option<fn() -> u64>) -> Result<(), 
         })
     {
         // When: the request is not a timed driver run, Linux has no comparable measurement to make.
-        return Err("Linux requires managed short S2/S3/S7 default or a full pane matrix cell, a full harness hash and no extra modes".into());
+        return Err("Linux requires managed short S1/S2/S3/S7/S10/S12/S13 default or a full pane matrix cell, a full harness hash and no extra modes".into());
     }
     Ok(())
 }
@@ -161,6 +161,10 @@ struct Identity {
 #[derive(Default)]
 pub(super) struct Linux {
     window: Option<Identity>,
+    /// The display protocol of the main window's native handle.
+    display_server: Option<&'static str>,
+    /// The graphics API the main window's renderer opened.
+    pub(super) graphics_backend: Option<&'static str>,
     native_focus: bool,
     pending_position: bool,
     native_focused_at_go: bool,
@@ -198,6 +202,8 @@ impl Linux {
         write_atomic(&scratch.join("linux-window.json"), json!(identity).to_string().as_bytes())
             .map_err(|error| format!("write linux-window.json: {error}"))?;
         self.window = Some(identity);
+        // Only an Xlib or XCB handle reaches here, and both name an X11 window.
+        self.display_server = Some("x11");
         Ok(())
     }
 
@@ -275,7 +281,8 @@ impl Linux {
     }
 
     fn document(&self) -> Value {
-        let mut document = json!({"window":self.window, "go_ns":self.go_ns, "end_ns":self.end_ns,
+        let mut document = json!({"window":self.window, "display_server":self.display_server,
+            "graphics_backend":self.graphics_backend, "go_ns":self.go_ns, "end_ns":self.end_ns,
             "native_focused_at_go":self.native_focused_at_go, "has_focus_at_go":self.has_focus_at_go,
             "focus_lost":self.focus_lost, "phase_start_seq":self.phase_start_seq});
         if let Some(flood) = &self.flood {
@@ -342,6 +349,8 @@ fn required(scenario: &str) -> &'static [&'static str] {
         "S2" | "S13" => &["typing"],
         "S3" => &["flood"],
         "S7" => &["print", "scroll"],
+        "S10" => &["stream"],
+        "S12" => &["print"],
         _ => &[],
     }
 }

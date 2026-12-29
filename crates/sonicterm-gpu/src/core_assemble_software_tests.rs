@@ -10,6 +10,9 @@ const CLEAR: [f32; 4] = [0.05, 0.05, 0.08, 1.0];
 /// Pixels a pane's rectangle leaves around its cells.
 const SLACK_PX: u32 = 4;
 
+/// Size of terminal and composed text, which is what the rig's fonts rasterize at.
+const FONT_PX: f32 = 14.0;
+
 /// How the panes of a window share it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Split {
@@ -18,7 +21,8 @@ enum Split {
 }
 
 /// One CPU-presented window: fonts and caches, ink records, last presented key, retained buffer,
-/// recolor and missing-glyph state, for equal panes with ids from 1.
+/// recolor and missing-glyph state, for equal panes with ids from 1, and what an input method
+/// composes at the active pane's cursor.
 struct Window {
     rig: GlyphRig,
     ink: crate::row_ink::RowInkTable,
@@ -29,6 +33,10 @@ struct Window {
     rects: Vec<PixelRect>,
     surface: (u32, u32),
     padding: [f32; 4],
+    cursor_shown: bool,
+    composed: String,
+    composed_ink: crate::cursor::RecolorBounds,
+    composed_glyphs_right_px: f32,
 }
 
 /// How one presented frame was assembled and composed.
@@ -77,6 +85,10 @@ impl Window {
             rects,
             surface,
             padding: fallback_facts().padding,
+            cursor_shown: true,
+            composed: String::new(),
+            composed_ink: Default::default(),
+            composed_glyphs_right_px: 0.0,
         }
     }
 
@@ -109,8 +121,9 @@ impl Window {
             })
             .collect();
         let history = grids[active].scrollback_len() as u64;
+        let shown = self.cursor_shown;
         let cursor =
-            drawn_cursor_cell(&grids[active], panes[active].id, history, true, true, false);
+            drawn_cursor_cell(&grids[active], panes[active].id, history, shown, true, false);
         let (width_px, height_px) = self.surface;
         let (surface_w, surface_h) = self.rig.surface;
         let (outcome, stats) = counted(|| {
@@ -121,9 +134,17 @@ impl Window {
                     window: WindowIdentity {
                         width: width_px,
                         height: height_px,
-                        cursor_visible: true,
+                        cursor_visible: shown,
                         window_focused: true,
                         cursor_cell: cursor,
+                        ime_hash: self
+                            .composed
+                            .bytes()
+                            .fold(0, |hash, byte| hash * 31 + u64::from(byte)),
+                        overlay_active: !self.composed.is_empty(),
+                        preedit: (!self.composed.is_empty()).then(|| {
+                            terminal_cursor_cell((&grids[active]).into(), active as u64 + 1)
+                        }),
                         ..Default::default()
                     },
                     cell_w: CELL.0,
@@ -131,6 +152,7 @@ impl Window {
                     vertical_ink_pad: CELL.1.ceil(),
                     degraded: true,
                     previous_recolor: self.recolor,
+                    previous_preedit: self.composed_ink,
                     padding: self.padding,
                     ..fallback_facts()
                 };
@@ -191,10 +213,8 @@ impl Window {
                         cursor_edges = snapped;
                     }
                 }
-                let cell = cursor.expect("the cursor is drawn");
-                let left_px = cursor_edges[usize::from(cell.col)];
-                let top_px = plan.panes[active].layout.y + f32::from(cell.slot) * CELL.1;
-                let cursor_w = cursor_edges[usize::from(cell.col + cell.span)] - left_px;
+                let top_px =
+                    plan.panes[active].layout.y + f32::from(grids[active].cursor.row) * CELL.1;
                 let sharp = |rect: (f32, f32, f32, f32), color| {
                     let (left, top, width, height) = rect;
                     QuadInstance::sharp(
@@ -212,20 +232,76 @@ impl Window {
                         sharp(rect, [0.2, 0.0, 0.2, 0.4])
                     })
                     .collect();
-                quads.push(sharp((left_px, top_px, cursor_w, CELL.1), [0.9, 0.7, 0.1, 1.0]));
-                let recolor = recolor_cursor_glyphs_in(
-                    &mut glyphs,
-                    &mut spans,
-                    left_px,
-                    top_px,
-                    cursor_w,
-                    CELL.1,
-                    surface_w,
-                    surface_h,
-                    [0.0, 0.0, 0.0, 1.0],
-                    true,
-                )
-                .record;
+                let layout = plan.panes[active].layout;
+                let clip = |rect| clip_rect_to_pane(rect, layout.x, layout.y, layout.w, layout.h);
+                let cursor_start = quads.len();
+                let mut recolor = RecolorRecord::default();
+                if let Some(cell) = cursor {
+                    // Composed text moves the cursor to its end.
+                    let left_px = cursor_edges[usize::from(cell.col)];
+                    let cursor_w = cursor_edges[usize::from(cell.col + cell.span)] - left_px;
+                    let left_px = left_px
+                        + preedit_caret_advance(&self.composed, self.composed.len(), FONT_PX);
+                    let block = clip((left_px, top_px, cursor_w, CELL.1));
+                    quads.extend(block.map(|rect| sharp(rect, [0.9, 0.7, 0.1, 1.0])));
+                    recolor = recolor_cursor_glyphs_in(
+                        &mut glyphs,
+                        &mut spans,
+                        left_px,
+                        top_px,
+                        cursor_w,
+                        CELL.1,
+                        surface_w,
+                        surface_h,
+                        [0.0, 0.0, 0.0, 1.0],
+                        true,
+                    )
+                    .record;
+                }
+                let (mut overlay_quads, mut overlay_glyphs) = (Vec::new(), Vec::new());
+                if preedit_has_visible_ink(&self.composed) {
+                    // The geometry the renderer draws composed text with, on a translucent
+                    // background, which shows a pixel composed twice.
+                    let start_px = cursor_edges[usize::from(grids[active].cursor.col)];
+                    let width_px = estimate_badge_text_width(&self.composed, FONT_PX).max(CELL.0);
+                    let back = clip(preedit_bg_rect(start_px, top_px, width_px, 2.0, CELL.1));
+                    overlay_quads.extend(back.map(|rect| sharp(rect, [0.0, 0.1, 0.1, 0.8])));
+                    let scope = crate::chrome_text::MissingChromeScope::enter();
+                    let boxes = emit_overlay_text_glyphs(
+                        &mut self.rig.atlas,
+                        self.rig.stack.as_ref().unwrap(),
+                        FONT_PX,
+                        FONT_PX,
+                        self.rig.raster.as_mut().unwrap(),
+                        &self.composed,
+                        ChromeColor::rgb(230, 230, 230),
+                        ChromeAttrs::default(),
+                        start_px + 2.0,
+                        top_px + (CELL.1 + FONT_PX * 0.8) * 0.5,
+                        [start_px, top_px, width_px, CELL.1],
+                        surface_w,
+                        surface_h,
+                        &mut overlay_glyphs,
+                        None,
+                    );
+                    overlay_quads.extend(boxes);
+                    missing.extend(scope.finish());
+                }
+                self.composed_glyphs_right_px = overlay_glyphs
+                    .iter()
+                    .map(|glyph| crate::cursor::ndc_rect_px(glyph.rect, surface_w, surface_h))
+                    .fold(0.0, |right, (left, _, width, _)| f32::max(right, left + width));
+                let composed_ink = if self.composed.is_empty() {
+                    crate::cursor::RecolorBounds::Empty
+                } else {
+                    crate::cursor::preedit_ink_bounds(
+                        &quads[cursor_start..],
+                        &overlay_quads,
+                        &overlay_glyphs,
+                        surface_w,
+                        surface_h,
+                    )
+                };
                 let stamp = GlyphContentStamp::capture(1, 1, &self.rig.atlas);
                 let pass = PassEnd {
                     atlas_stamp_at_start: stamp,
@@ -243,7 +319,7 @@ impl Window {
                 let area = plan.software_area(crate::frame_plan::SoftwareEvidence {
                     row_ink: &self.ink,
                     certified: fits && missing.is_empty() && self.missing.is_empty(),
-                    recolors: [self.recolor.bounds, recolor.bounds],
+                    drawn: [self.recolor.bounds, recolor.bounds, self.composed_ink, composed_ink],
                 });
                 let receipts = match ended {
                     Ok(receipts) if plan.mode != RenderMode::Partial || area.is_some() => receipts,
@@ -264,7 +340,15 @@ impl Window {
                 });
                 frame.replace_quads(&fills.collect::<Vec<_>>());
                 let atlas = &self.rig.atlas;
-                frame.draw_layers(atlas, atlas, &quads, &[], &glyphs, &[], &[]);
+                frame.draw_layers(
+                    atlas,
+                    atlas,
+                    &quads,
+                    &[],
+                    &glyphs,
+                    &overlay_quads,
+                    &overlay_glyphs,
+                );
                 let emitted = plan
                     .panes
                     .iter()
@@ -275,6 +359,7 @@ impl Window {
                     self.rig.cache.commit_slots();
                     self.ink.commit(plan.drawn_row_counts().as_slice());
                     (self.recolor, self.missing) = (recolor, missing);
+                    self.composed_ink = composed_ink;
                     let mode = plan.mode;
                     self.key = Some(plan.key);
                     return (mode, fell_back, area, emitted, receipts);
@@ -288,6 +373,22 @@ impl Window {
         let (mode, fell_back, area, emitted, receipts) = outcome;
         let cells_hashed = stats.row_cells_hashed;
         Presented { mode, fell_back, area, emitted, cells_hashed, receipts }
+    }
+
+    /// Draw one frame, and compare its pixels with those of a frame `whole` assembles from nothing.
+    fn draw_beside(&mut self, whole: &mut Self, grids: &mut [Grid], active: usize) -> Presented {
+        let drawn = self.draw(grids, active, None, true);
+        whole.key = None;
+        (whole.composed, whole.cursor_shown) = (self.composed.clone(), self.cursor_shown);
+        whole.draw(grids, active, None, true);
+        let width_px = self.surface.0 as usize;
+        let stale = self.pixels().into_iter().zip(whole.pixels()).enumerate();
+        let stale = stale.filter(|(_, (kept, fresh))| kept != fresh);
+        let stale: Vec<_> =
+            stale.map(|(index, pixels)| ((index % width_px, index / width_px), pixels)).collect();
+        assert!(stale.is_empty(), "{:?} {drawn:?} differs at {stale:?}", self.composed);
+        acknowledge(grids, &drawn);
+        drawn
     }
 
     fn pixels(&self) -> Vec<[u8; 4]> {
@@ -569,3 +670,7 @@ fn a_cursor_leaves_no_trail_before_a_pane_with_negative_padding() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "core_assemble_software_tests_preedit_tests.rs"]
+mod preedit_tests;

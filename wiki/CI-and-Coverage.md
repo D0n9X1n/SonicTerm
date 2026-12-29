@@ -52,6 +52,10 @@ benchmarks in SonicTerm and other terminals on macOS, Windows or Linux. Only a p
 nothing waits for it ([Running other projects'
 benchmarks](Development-and-Release#running-other-projects-benchmarks)).
 
+`.github/workflows/linux-comparison.yml` (`Linux comparison`) compares two commits on a hosted
+Linux runner, on X11 with software Vulkan. Only a person starts it, and nothing waits for it
+([Linux comparisons](Development-and-Release#linux-comparisons)).
+
 Never merge or enable auto-merge while a required pull-request job is queued,
 in progress, missing, cancelled, unexpectedly skipped, or failed. The macOS,
 Windows, and Ubuntu jobs must each finish successfully on the exact reviewed

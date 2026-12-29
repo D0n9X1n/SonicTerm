@@ -3,7 +3,6 @@
 
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
-use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
@@ -65,7 +64,8 @@ fn accepted_instance_round_trips_bytes() {
         client.read_exact(&mut reply).unwrap();
         reply
     });
-    assert!(wait_for_client(&AtomicBool::new(false), &pipe).unwrap());
+    let (_stop, stopped) = stop_signal().unwrap();
+    assert!(wait_for_client(&stopped, &pipe).unwrap());
     let mut transport = transport(pipe).unwrap();
     let mut request = [0u8; 6];
     transport.reader.read_exact(&mut request).unwrap();
@@ -82,7 +82,8 @@ fn idle_read_times_out_and_closed_client_reads_eof() {
     let security = PipeSecurity::current_user().unwrap();
     let pipe = create_instance(&name, &security, true).unwrap();
     let client = open_client(&name);
-    assert!(wait_for_client(&AtomicBool::new(false), &pipe).unwrap());
+    let (_stop, stopped) = stop_signal().unwrap();
+    assert!(wait_for_client(&stopped, &pipe).unwrap());
     let mut transport = transport(pipe).unwrap();
     let mut buffer = [0u8; 16];
     let started = Instant::now();
@@ -93,15 +94,26 @@ fn idle_read_times_out_and_closed_client_reads_eof() {
     assert_eq!(transport.reader.read(&mut buffer).unwrap(), 0);
 }
 
-/// A set stop flag ends a wait with no client, and the pending connect is cancelled.
+/// The wait has no timeout, so only a stop ends one with no client: one given before the wait and one
+/// given while it sleeps.
 #[test]
 fn stop_ends_a_wait_with_no_client() {
-    let name = test_pipe("stop");
-    let security = PipeSecurity::current_user().unwrap();
-    let pipe = create_instance(&name, &security, true).unwrap();
-    let started = Instant::now();
-    assert!(!wait_for_client(&AtomicBool::new(true), &pipe).unwrap());
-    assert!(started.elapsed() < Duration::from_secs(2));
+    for pause in [None, Some(Duration::from_millis(50))] {
+        let name = test_pipe("stop");
+        let security = PipeSecurity::current_user().unwrap();
+        let pipe = create_instance(&name, &security, true).unwrap();
+        let (stop, stopped) = stop_signal().unwrap();
+        let Some(pause) = pause else {
+            drop(stop);
+            assert!(!wait_for_client(&stopped, &pipe).unwrap());
+            continue;
+        };
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ended.send(wait_for_client(&stopped, &pipe).unwrap()));
+        assert!(end.recv_timeout(pause).is_err(), "the wait sleeps while nothing happens");
+        drop(stop);
+        assert!(!end.recv_timeout(Duration::from_secs(5)).unwrap());
+    }
 }
 
 /// The pipe's DACL holds exactly one allow entry, for the current user, and is protected from

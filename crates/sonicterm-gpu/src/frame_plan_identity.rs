@@ -8,6 +8,7 @@ impl ChangeClass {
         self.tab_band
             || self.status_band
             || self.cursor
+            || self.preedit
             || self.focus
             || self.selection
             || self.scrollbar
@@ -53,6 +54,7 @@ impl WindowIdentity {
             device_generation,
             renderer_hash,
             overlay_active,
+            preedit,
             cursor_cell,
             cursor_glide,
         } = self;
@@ -88,16 +90,23 @@ impl WindowIdentity {
             device_generation: previous_device_generation,
             renderer_hash: previous_renderer_hash,
             overlay_active: previous_overlay_active,
+            preedit: previous_preedit,
             cursor_cell: previous_cursor_cell,
             cursor_glide: previous_cursor_glide,
         } = previous;
+        let overlay_changed = ime_hash != previous_ime_hash
+            || overlay_active != previous_overlay_active
+            || preedit != previous_preedit;
+        let only_preedit = (preedit.is_some() || previous_preedit.is_some())
+            && *overlay_active == preedit.is_some()
+            && *previous_overlay_active == previous_preedit.is_some();
         ChangeClass {
-            full: copy_mode != previous_copy_mode
+            full: (overlay_changed && !only_preedit)
+                || copy_mode != previous_copy_mode
                 || quick_select_hint_count != previous_quick_select_hint_count
                 || tab != previous_tab
                 || search_hash != previous_search_hash
                 || palette_hash != previous_palette_hash
-                || ime_hash != previous_ime_hash
                 || notification_hash != previous_notification_hash
                 || width != previous_width
                 || height != previous_height
@@ -110,8 +119,7 @@ impl WindowIdentity {
                 || background != previous_background
                 || style_rev != previous_style_rev
                 || device_generation != previous_device_generation
-                || renderer_hash != previous_renderer_hash
-                || overlay_active != previous_overlay_active,
+                || renderer_hash != previous_renderer_hash,
             tab_band: tab_hash != previous_tab_hash
                 || hover_tab != previous_hover_tab
                 || close_override != previous_close_override
@@ -122,6 +130,7 @@ impl WindowIdentity {
                 || cursor_blink_off != previous_cursor_blink_off
                 || cursor_cell != previous_cursor_cell
                 || cursor_glide != previous_cursor_glide,
+            preedit: overlay_changed && only_preedit,
             focus: window_focused != previous_window_focused,
             selection: selection != previous_selection,
             scrollbar: false,
@@ -203,6 +212,7 @@ impl PaneIdentity {
             tab_band: false,
             status_band: false,
             cursor: false,
+            preedit: false,
             focus: false,
             selection: false,
         }
@@ -210,9 +220,9 @@ impl PaneIdentity {
 }
 
 /// Classify a changed key against the previous one: window fields, frame-wide policy and every
-/// pane pair. While an overlay is active on either side, any change to the key is `full`:
-/// overlays draw over everything in batch order, and a preedit follows the live cursor, which
-/// the key omits, so even a revision, dirty-generation or hover change can move overlay pixels.
+/// pane pair. While an overlay without known bounds is active on either side, any change to the key
+/// is `full`: overlays draw over everything in batch order, so even a revision, dirty-generation or
+/// hover change can move overlay pixels.
 pub(super) fn classify_frame(previous: &FrameKey, key: &FrameKey) -> ChangeClass {
     let mut change = key.window.classify(&previous.window);
     if previous.metrics != key.metrics
@@ -229,14 +239,20 @@ pub(super) fn classify_frame(previous: &FrameKey, key: &FrameKey) -> ChangeClass
         change.scrollbar |= pane_change.scrollbar;
         change.scroll |= pane_change.scroll;
     }
-    if previous != key && (previous.window.overlay_active || key.window.overlay_active) {
-        // Either key's overlay may have moved with the live cursor, so the whole surface repaints.
+    if previous != key && (previous.overlay_unbounded() || key.overlay_unbounded()) {
+        // Where either key's overlay draws is unknown, so the whole surface repaints.
         change.full = true;
     }
     change
 }
 
 impl FrameKey {
+    /// Whether an overlay is drawn whose pixels the planner cannot bound. The degraded path keeps
+    /// where composed text drew; every other overlay, and any on the hardware path, is unbounded.
+    pub(crate) fn overlay_unbounded(&self) -> bool {
+        self.window.overlay_active && !(self.degraded && self.window.preedit.is_some())
+    }
+
     /// The key without its dirt fields, each pane's revision and dirty generation, which only say
     /// that rows changed. The completeness certificate compares scenes with it: a partial frame of the
     /// same scene adds its missing characters, and any other field change is a new scene.

@@ -32,6 +32,7 @@ from perf_test_fixture import (
     SPEC,
     perf,
 )
+from perf_latency_rows_tests import LatencyRowsTests, LatencyTailTests, OpenChecksTests
 from perf_statistics_tests import (
     StatisticsTests,
     AbbaScheduleTests,
@@ -468,6 +469,17 @@ from perf_contention_verdict_tests import (
     ContentionVerdictTests,
     CounterColumnTests,
     WideScalingTests,
+)
+
+from perf_linux_display_tests import (
+    LinuxCliTests,
+    LinuxDisplayTests,
+)
+from perf_linux_validation_tests import (
+    LinuxComparisonTests,
+    LinuxMemoryTests,
+    LinuxReportTests,
+    LinuxResultTests,
 )
 
 if __name__ == "__main__":

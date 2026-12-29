@@ -680,6 +680,7 @@ fn each_window_field_has_exactly_its_class() {
         (|window| window.device_generation += 1, full),
         (|window| window.renderer_hash = 1, full),
         (|window| window.overlay_active = true, full),
+        (|window| window.preedit = cursor_at(0), full),
     ];
     let baseline = facts(false).window;
     for (index, (change, expected)) in cases.into_iter().enumerate() {
@@ -760,6 +761,7 @@ fn identity_destructures_name_every_field() {
         device_generation: _,
         renderer_hash: _,
         overlay_active: _,
+        preedit: _,
         cursor_cell: _,
         cursor_glide: _,
     } = WindowIdentity::default();

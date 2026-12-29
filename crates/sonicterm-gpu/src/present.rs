@@ -330,8 +330,8 @@ impl GpuRenderer {
                 // Inject at the transfer boundary so the next expose must rebuild even with the same key.
                 anyhow::bail!("injected cached presentation failure");
             }
-            crate::frame_stats::note_software_blit(frame.bgra_frame().pixels().len(), true);
-            crate::software_windows::present_frame(frame, &self.window)?;
+            let sent_bytes = crate::software_windows::present_frame(frame, &self.window, true)?;
+            crate::frame_stats::note_software_blit(sent_bytes, true);
         }
         // A reblit submits nothing, so its entry reading is also its submission reading.
         let outcome = decide_frame_outcome(before, before, self.device_errors.gate());
@@ -409,8 +409,8 @@ impl GpuRenderer {
             // Fail after composition to test that unpresented pixels never become the cached frame.
             anyhow::bail!("injected software presentation failure");
         }
-        crate::frame_stats::note_software_blit(frame.bgra_frame().pixels().len(), false);
-        crate::software_windows::present_frame(frame, &self.window)?;
+        let sent_bytes = crate::software_windows::present_frame(frame, &self.window, false)?;
+        crate::frame_stats::note_software_blit(sent_bytes, false);
         lap(timing, "software_present");
         let outcome = decide_frame_outcome(before, after_submit, self.device_errors.gate());
         drop(frame_scope);
@@ -474,6 +474,7 @@ impl GpuRenderer {
         lap(timing, "glyph_upload");
 
         frame_scope.set_operation("render.acquire");
+        let asked_at = Instant::now();
         // An armed test seam stands in for a surface that handed back no texture.
         let acquired = if let Some(reason) = self.fault_surface_acquire.take() {
             Err(reason)
@@ -532,6 +533,7 @@ impl GpuRenderer {
                 return Ok(self.finish_surface_retry(reason));
             }
         };
+        self.drawable_wait = asked_at.elapsed();
         lap(timing, "surface_acquire");
         frame_scope.set_operation("render.encode");
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());

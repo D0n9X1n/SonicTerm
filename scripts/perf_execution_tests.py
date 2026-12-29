@@ -23,6 +23,7 @@ import perf_guard_schema
 import perf_guard_tests
 import perf_home
 import perf_inventory
+import perf_linux_validation_tests
 import perf_memory_tests
 import perf_outcomes
 import perf_outcomes_tests
@@ -333,6 +334,27 @@ class ExecuteRunTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue((evidence / name).is_file())
         self.assertEqual(list(self.temp_root.iterdir()), [])
+        self.assertTrue(json.loads((evidence / "cleanup.json").read_text(encoding="utf-8"))["settled"])
+
+    def test_a_linux_run_is_judged_by_its_own_receipts_without_a_front_sampler(self):
+        # lsappinfo does not exist on Linux, so sampling with it would fail every run. The harness's focus record and
+        # the App's adapter line decide instead, and the run inherits the owned display.
+        self.result_body = perf_linux_validation_tests.linux_result()
+        self.scratch_files = {"logs/adapter.log": perf_linux_validation_tests.ADAPTER_LINE.encode() + b"\n"}
+        display = {"HOME": "/h", "DISPLAY": ":71"}
+        gate = perf_watcher_tests.FakeGate(lambda step: self.fake_harness(step, False))
+        host = perf_outcomes.Host(gate, self.table, mock.Mock(side_effect=AssertionError("sampled")), self.home,
+                                  self.temp_root, set(), display, clock=lambda: perf_processes_tests.LAUNCH_UNIX_S,
+                                  platform="linux")
+        plan = dataclasses.replace(perf_linux_validation_tests.linux_outcome().plan, binary=Path("/b/perf_scenarios"),
+                                   source_root=self.source_root)
+        evidence = Path(self.temporary.name) / "evidence" / "linux"
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcome = perf_execution.execute_run(plan, host, evidence)
+        self.assertEqual(perf_outcomes.classify_outcome(outcome), ("valid", []))
+        self.assertEqual(outcome.renderer["backend"], "Vulkan")
+        self.assertEqual(gate.environs[0]["DISPLAY"], ":71")
+        self.assertFalse((evidence / "front-samples.log").exists())
         self.assertTrue(json.loads((evidence / "cleanup.json").read_text(encoding="utf-8"))["settled"])
 
     def test_gate_interruption_still_cleans_sessions_and_retains_the_attempt(self):

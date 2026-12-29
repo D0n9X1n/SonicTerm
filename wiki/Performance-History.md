@@ -183,7 +183,8 @@ From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52356
   three accents on each letter, `strings` sends messages that no terminal shows, and `images` uploads and
   deletes small images. A terminal without kitty graphics only skips those images.
 - **CPU per MiB of output:** the work behind that speed, which costs battery.
-- **Idle CPU:** an open window with nothing happening.
+- **Idle CPU:** an open window with nothing happening, right after output, so a cursor may still blink. SonicTerm's
+  rests after 15 seconds. The line below the table of a comparison gives the same figure from 16 seconds on.
 - **Memory:** what the app's own process holds after the whole run, and the most it ever held.
 
 ## Why it is fast

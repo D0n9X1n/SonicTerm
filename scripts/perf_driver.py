@@ -174,7 +174,7 @@ def finalize_report(args: argparse.Namespace, out: Path, progress: ComparisonPro
 
 
 def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-             host_run: Callable) -> int:
+             host_run: Callable, environ: Mapping[str, str] = os.environ) -> int:
     """Run the comparison's steps under the stop signals, so every exit path leaves comparison.md.
 
     comparison.md reads `preparing` with the step in flight from the start; a failed step, a stop or a cancel
@@ -186,7 +186,7 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
         try:
             progress.on_step = lambda step: write_preparing(args, out, step)
             progress.on_step(progress.step)
-            return _compare_steps(args, gate, out, work, worktrees, host_run, progress)
+            return _compare_steps(args, gate, out, work, worktrees, host_run, progress, environ)
         except BaseException as error:
             # From here a later signal is only recorded, so a second one cannot cut the partial report short.
             progress.signals.hold()
@@ -200,8 +200,10 @@ def _compare(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: p
 
 
 def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktrees: perf_worktrees.Worktrees,
-                   host_run: Callable, progress: ComparisonProgress) -> int:
+                   host_run: Callable, progress: ComparisonProgress, environ: Mapping[str, str]) -> int:
     """Build both refs with the head's harness, run every selected set and write comparison.md.
+
+    `environ` is what each run inherits; on Linux it names the display compare_main started.
 
     compare_main owns the worktrees' removal, which runs whatever this raises.
     """
@@ -228,7 +230,7 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
     progress.advance("selecting the variants and reading the host")
     by_id = {scenario.id: scenario for scenario in scenarios}
     selected = perf_scenarios.select_scenarios(args.scenario or ["all"], scenarios)
-    host = perf_smoke.production_host(gate)
+    host = perf_smoke.production_host(gate, environ)
     # Only these variants run the laps set; every selected one with --laps, none without a laps selection.
     laps_selection = (perf_scenarios.select_laps_scenarios(args.laps_scenario, scenarios, selected) if args.laps_scenario
                       else selected if args.laps else [])
@@ -267,6 +269,8 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
     # The host's figures, read once before measuring, so every report, even one written after a stop, names the host.
     if sys.platform == "win32":
         host_outputs = perf_host_info.windows_host_outputs(host_run)
+    elif sys.platform == "linux":
+        host_outputs = perf_host_info.linux_host_outputs(environ)
     else:
         host_outputs = {}
         for name, argv in perf_worktrees.HOST_COMMANDS.items():
@@ -371,6 +375,8 @@ def _compare_steps(args: argparse.Namespace, gate, out: Path, work: Path, worktr
             counters_text += "".join(f" Presenter mismatch: {note}." for note in presenter_notes)
         if sys.platform == "win32":
             host_lines = perf_host_info.host_block_windows(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
+        elif sys.platform == "linux":
+            host_lines = perf_host_info.host_block_linux(host_outputs, display.monitor, perf_build_policy.comparison_renderer(results))
         else:
             host_lines = perf_host_info.host_block(host_outputs, display.monitor)
         pending = {}

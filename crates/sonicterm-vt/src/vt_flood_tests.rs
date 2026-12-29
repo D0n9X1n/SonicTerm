@@ -116,6 +116,27 @@ fn lines_of_every_kind_end_where_the_writer_puts_them() {
     }
 }
 
+/// Lines that wrap over several rows end up the same cut at every byte. Some characters hold the byte that
+/// opens a string, and a string at the end holds line feeds that end no line.
+#[test]
+fn wrapped_lines_mean_the_same_cut_at_every_byte() {
+    let line = "0123456789 log data with several words that go on over the edge ";
+    for tail in ["", "\u{4e1f}\u{df}\u{1f600}", "\ttab", "\u{9f}\n\n\n\u{9c}"] {
+        let stream = (0..9).map(|number| line[number..].repeat(number % 4 + 1) + tail + "\r\n");
+        let stream: String = stream.chain(["the end".to_owned()]).collect();
+        for columns in [19, 20, 21] {
+            let mut reference = parser(columns, 3, 12);
+            stream.as_bytes().chunks(1).for_each(|byte| drop(reference.advance(byte)));
+            for split in 0..=stream.len() {
+                let mut cut = parser(columns, 3, 12);
+                cut.advance(&stream.as_bytes()[..split]);
+                cut.advance(&stream.as_bytes()[split..]);
+                assert_same_output(&cut, &reference, &format!("{tail:?}, {columns}, {split}"));
+            }
+        }
+    }
+}
+
 /// A style, a link or shell input reaches the cells that history keeps, and an old row under the
 /// first line shows through where that line is shorter.
 #[test]
@@ -150,10 +171,14 @@ fn line_feeds_inside_a_string_are_not_counted() {
         &b"\x9fignored;\n\n\n\n\n\n\n\n\x9c"[..],
         b"\xc2\x9f\n\n\n\n\n\n\n\n",
         b"\xff\n\n\n\n\n\n\n",
+        b"\xe4\x9f\n\n\n\n\n\n\n\n\x9c",
     ] {
-        for setup in ["", "\x1b[?1049h"] {
-            let stream = [setup.as_bytes(), b"A\r\nB\r\nC\r\nD\r\n", string].concat();
-            check(8, 3, 40, stream, &format!("{setup:?} {:?}", string.escape_ascii().to_string()));
+        // Behind much text, the string lies in a later block of bytes than the first.
+        for (setup, count) in [("", 1), ("\x1b[?1049h", 1), ("", 20), ("\x1b[?1049h", 20)] {
+            let lines = b"A\r\nB\r\nC\r\nD\r\n".repeat(count);
+            let stream = [setup.as_bytes(), &lines, string].concat();
+            let context = format!("{setup:?} {count} {:?}", string.escape_ascii().to_string());
+            check(8, 3, 40, stream, &context);
         }
     }
 }
@@ -179,7 +204,7 @@ fn a_reused_history_row_forgets_the_wrap_it_had() {
 /// Random mixes of everything above, on screens and histories of many sizes, in several pieces.
 #[test]
 fn random_floods_match_the_writer() {
-    let pieces: [&[u8]; 22] = [
+    let pieces: [&[u8]; 24] = [
         b"y\r\n",
         b"\r\n",
         b"\n",
@@ -202,6 +227,8 @@ fn random_floods_match_the_writer() {
         "\u{4e2d}\u{6587}\r\n".as_bytes(),
         b"tab\tbed\r\n",
         b"\r\n\r\n",
+        "e\u{301}o\u{323}\u{302}u\u{31b} n\u{303}\r\n".as_bytes(),
+        "a\u{30a}".as_bytes(),
     ];
     let functions: [&[u8]; 27] = [
         b"\x1b[31m",
@@ -256,6 +283,22 @@ fn random_floods_match_the_writer() {
         taken += whole.performer.unseen_bytes;
     }
     assert!(taken > 20_000, "only {taken} bytes were taken");
+}
+
+/// Letters with marks that came back a few times are stored unwritten too, on a row of any length that has a
+/// blank left. Under mode 2027 only the writer knows what joins a letter.
+#[test]
+fn a_flood_of_marked_letters_reaches_history_unwritten() {
+    let word = "e\u{301}o\u{323}\u{302}u\u{31b}\u{309} n\u{303}a\u{30a}";
+    for (columns, words) in [(20, 3), (120, 8), (120, 19), (120, 20), (120, 21), (250, 40)] {
+        for (setup, stored) in [("", words * 6 < columns), ("\x1b[?2027h", false)] {
+            let line = format!("{}\r\n", word.repeat(words));
+            let stream = format!("{setup}{}end", line.repeat(400));
+            let context = format!("{words} words in {columns} columns, {setup:?}");
+            let taken = check(columns as u16, 6, 100, &stream, &context);
+            assert_eq!(taken > stream.len() / 2, stored, "{context}: {taken} bytes");
+        }
+    }
 }
 
 /// A stream reader records every line, so its lines are printed one by one.
@@ -319,7 +362,7 @@ fn the_memory_budget_gives_up_the_same_rows() {
         // One line at a time never holds a screen of lines.
         (0..count).for_each(|_| drop(cut.advance(line.as_bytes())));
         // One letter of its own costs more as text than as cells, so the writer stores that line.
-        let stores = !["blanks behind the text", "marks past the budget"].contains(&context);
+        let stores = context != "blanks behind the text";
         assert_eq!(whole.performer.unseen_bytes > text.len() / 2, stores, "{context}");
         assert_eq!(cut.performer.unseen_bytes, 0, "{context}");
         let counts = |parser: &Parser| {

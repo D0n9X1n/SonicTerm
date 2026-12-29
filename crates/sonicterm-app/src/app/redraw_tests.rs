@@ -744,7 +744,7 @@ pub(super) fn outcomes_that_advance_the_streaming_clock() {
     }
 }
 
-/// Degraded software keeps its exact 25 ms cadence after a keypress, and 83,333 µs while composing.
+/// Degraded software keeps its exact 25 ms cadence after a keypress, and 50 ms while composing.
 #[test]
 pub(super) fn degraded_software_keeps_its_cadence_after_a_keypress() {
     use super::super::frame_counters::DeferRule;
@@ -753,7 +753,7 @@ pub(super) fn degraded_software_keeps_its_cadence_after_a_keypress() {
             let (mut app, main, _) = counting_owners();
             app.software_render_degrade = true;
             let period = if composing {
-                Duration::from_micros(83_333)
+                Duration::from_micros(50_000)
             } else {
                 Duration::from_micros(25_000)
             };

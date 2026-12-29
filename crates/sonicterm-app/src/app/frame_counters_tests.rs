@@ -380,6 +380,10 @@ pub(super) const NON_PARSER_LOCKS: &[(&str, &str, usize)] = &[
     ("mcp-server/server.rs", "writer", 1),
     // The MCP server's list of sleeping waits' pane signals: weak pointers, never a parser.
     ("mcp-server/server.rs", "waiters", 4),
+    // What wakes the listener: stored when it starts and dropped when the server stops.
+    ("mcp-server/server.rs", "listener_stop", 1),
+    ("mcp-server/endpoint_unix.rs", "listener_stop", 1),
+    ("mcp-server/endpoint_windows.rs", "listener_stop", 1),
     // The live agent sessions' records: names, counters and close flags, never a parser.
     ("mcp-server/agents.rs", "live", 11),
     // Diagnostic tap membership and copied stream pages never contain a parser.

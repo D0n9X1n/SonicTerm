@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 import perf_attribution_schema
 import perf_guard_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_settings
 import perf_timeline_schema
 
@@ -97,6 +98,9 @@ def _atlas_reading_ok(reading: object) -> bool:
 # The longest dispatches a phase records with their times; a harness that predates them records none.
 SLOW_DISPATCH_LIMIT = 64
 SLOW_DISPATCH_KEYS = ("start_unix_s", "end_unix_s", "ms")
+# What the sender of S10's updates records: its frames, the rate they really went out at, how many were a whole
+# interval late, and the time that writes and too long sleeps took.
+SENT_FRAMES_KEYS = ("frames", "rate_fps", "late_frames", "write_ms", "oversleep_ms")
 # The counts a kitty receipt holds.
 KITTY_RECEIPT_KEYS = ("images", "placements", "runs")
 # Each phase field's check; a field the result leaves out is a metric the harness does not have.
@@ -112,6 +116,9 @@ _PHASE_FIELDS = {
     "dispatch_count": lambda value: perf_latency_schema._is_int(value) and value >= 0,
     # The logical updates S10's stream phase played; a harness older than the field leaves it out.
     "updates": lambda value: perf_latency_schema._is_int(value) and value > 0,
+    # What the sender of those updates recorded; a shell loop or an older harness records nothing.
+    "sent_frames": lambda value: isinstance(value, dict) and set(value) == set(SENT_FRAMES_KEYS)
+    and all(_finite_non_negative(value[key]) for key in SENT_FRAMES_KEYS),
     # S11/kitty-placeholders' receipt at the end of `print` and `cap`: the images, placements and
     # resolved runs its pane held; the harness invalidates a run whose receipt is not the plan's.
     "kitty_receipt": lambda value: isinstance(value, dict) and set(value) == set(KITTY_RECEIPT_KEYS) | {"exact"}
@@ -649,6 +656,8 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
         # trusted; a macOS row counts only when that record shows the hardware path.
         host = "Windows" if platform_name == "win32" else "macOS"
         problems.append(f"a valid {host} result has no presenter")
+    if platform_name == "linux" and status == "valid":
+        problems.extend(perf_linux_validation.result_problems(data))
     if data.get("trim_experiment") not in (None, perf_metrics.TRIM_EXPERIMENT):
         problems.append(f"trim_experiment is {data.get('trim_experiment')!r}, not null or {perf_metrics.TRIM_EXPERIMENT!r}")
     after_hook = data.get("trim_seq_after_hook")

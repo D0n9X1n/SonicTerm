@@ -327,6 +327,9 @@ impl Probe {
         // The window's end edge: the instant the counter end was observed, latched before any transport.
         let counters_end_at = self.guard_now();
         let mut record = meter.finish(counters_end, completion);
+        if record.updates.is_some() {
+            record.sent_frames = crate::workload::pacer::saved(&self.scratch);
+        }
         record.s10_attribution = self.attribution.take();
         record.kitty_receipt = self.kitty_receipt.take();
         record.search_receipt = self.search_trial.take().and_then(|trial| trial.receipt);

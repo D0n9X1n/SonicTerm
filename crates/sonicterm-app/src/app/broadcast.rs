@@ -1,14 +1,10 @@
 //! Broadcast input: fan-out from the source pane and its receiver and participant sets.
 
 use super::*;
+use sonicterm_io::Bytes;
 
 impl App {
-    pub(super) fn broadcast_from(
-        &mut self,
-        active_id: u64,
-        bytes: Vec<u8>,
-        source: PtyInputSource,
-    ) {
+    pub(super) fn broadcast_from(&mut self, active_id: u64, bytes: Bytes, source: PtyInputSource) {
         let BroadcastState::On { source_pane, .. } = self.interaction.broadcast else {
             // When: `broadcast` is not `On`, so there is no fan-out group and the
             // bytes belong to the focused pane alone.

@@ -413,6 +413,8 @@ pub(super) struct AssembledLayers {
     pub(super) recolor: crate::cursor::RecolorRecord,
     /// Where this frame's tab-title glyphs draw; kept as `last_tab_ink` only if it presents.
     pub(super) tab_ink: crate::cursor::RecolorBounds,
+    /// Where this frame drew composed text; kept as `last_preedit_ink` only if it presents.
+    pub(super) preedit_ink: crate::cursor::RecolorBounds,
     /// The pixels the CPU presenter may rewrite; `None` rewrites every pixel.
     #[cfg(windows)]
     pub(super) software_area: Option<PixelRect>,

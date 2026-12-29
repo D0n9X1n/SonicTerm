@@ -50,7 +50,8 @@ impl WindowRedrawState {
     }
 
     /// A pane flush can share a streaming wake only if output is already the sole
-    /// unsettled cause. In particular, it must not consume input's immediate attempt.
+    /// unsettled cause. In particular, it must not consume input's immediate attempt. Input that
+    /// asked for no frame has none: its echo is output, which `frame_deadline` lets lead when it may.
     pub(in crate::app) fn streaming_output_only(&self) -> bool {
         self.deferred
             && self.deferred_rule == Some(super::super::frame_counters::DeferRule::Streaming)
@@ -59,8 +60,11 @@ impl WindowRedrawState {
             && self.sync_stretch_start.is_none()
             && !self.link_permit_valid()
             && self.cause_pending(RedrawCause::Output)
+            && !self.input_owed()
             && (0..CAUSES).all(|index| {
-                index == RedrawCause::Output as usize || self.pending[index] == self.observed[index]
+                index == RedrawCause::Output as usize
+                    || index == RedrawCause::Input as usize
+                    || self.pending[index] == self.observed[index]
             })
     }
 

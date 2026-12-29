@@ -11,7 +11,8 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("terminal_compare", ROOT / "scripts/terminal-compare.py")
+# The tool finds itself by this name, so each test file needs its own.
+SPEC = importlib.util.spec_from_file_location("terminal_compare_for_workload_tests", ROOT / "scripts/terminal-compare.py")
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
 SPEC.loader.exec_module(compare)

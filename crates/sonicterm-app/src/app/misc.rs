@@ -20,6 +20,7 @@ use sonicterm_grid::grid::Grid;
 #[cfg(all(test, windows))]
 use sonicterm_io::pty::PtyHandle;
 use sonicterm_io::pty::MAX_PTY_INPUT_MESSAGE_BYTES;
+use sonicterm_io::Bytes;
 use sonicterm_types::{
     classify_shell, encode_payload, PasteRefusal, PasteTarget, ShellDialect, UserPayload,
 };
@@ -522,6 +523,32 @@ impl App {
     }
 }
 
+/// One paste's encodings, each made once: panes that want the same share its bytes, so a large paste to many
+/// panes is held once for each kind of pane.
+#[derive(Default)]
+struct PasteEncodings(Vec<(PasteTarget, Result<Bytes, PasteRefusal>)>);
+
+impl PasteEncodings {
+    /// `payload`, which must be the same in every call, as `target` takes it.
+    fn encode(
+        &mut self,
+        payload: &UserPayload,
+        mut target: PasteTarget,
+    ) -> Result<Bytes, PasteRefusal> {
+        if matches!(payload, UserPayload::Text(_)) {
+            // Only paths are quoted for a shell.
+            target.dialect = ShellDialect::Unknown;
+        }
+        if let Some((_, made)) = self.0.iter().find(|(known, _)| *known == target) {
+            // When: iter finds the target, another pane already had this encoding made.
+            return made.clone();
+        }
+        let made = encode_payload(payload, target, MAX_PTY_INPUT_MESSAGE_BYTES).map(Bytes::from);
+        self.0.push((target, made.clone()));
+        made
+    }
+}
+
 impl App {
     /// Encode each live admitted target, returning the attempted destination count and payload-free refusals.
     pub(super) fn paste_payload_to_destinations(
@@ -577,6 +604,7 @@ impl App {
     ) -> (usize, Vec<PasteRefusal>) {
         let mut attempted = 0;
         let mut refusals = Vec::new();
+        let mut encodings = PasteEncodings::default();
         for &pane_id in destinations {
             let Some(pane) = self.pane_by_id(pane_id) else {
                 // When: pane_id is stale, it has no target state and must not select another pane.
@@ -591,11 +619,7 @@ impl App {
                 .as_ref()
                 .map(|pty| classify_shell(pty.shell_program_path()))
                 .unwrap_or(ShellDialect::Unknown);
-            match encode_payload(
-                payload,
-                PasteTarget { bracketed, dialect },
-                MAX_PTY_INPUT_MESSAGE_BYTES,
-            ) {
+            match encodings.encode(payload, PasteTarget { bracketed, dialect }) {
                 Ok(bytes) => {
                     self.write_to_pane(pane_id, bytes, source);
                 }

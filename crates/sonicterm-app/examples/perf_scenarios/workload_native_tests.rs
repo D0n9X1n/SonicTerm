@@ -67,7 +67,7 @@ pub(super) fn run_steps_plays_each_fixture_in_order() {
 
 #[test]
 pub(super) fn run_steps_writes_the_frames_of_both_s10_variants() {
-    // S10 plays its frame files in order, each once and paced 16 ms; only `sync` brackets them.
+    // S10 plays its frame files in order, each once and paced 20 ms; only `sync` brackets them.
     for (variant, synchronized) in [("default", false), ("sync", true)] {
         let stream = plan("S10", variant, true).unwrap();
         let dir = program_dir(&format!("frames-{variant}"), &stream, true);
@@ -88,7 +88,7 @@ pub(super) fn run_steps_writes_the_frames_of_both_s10_variants() {
             rest = tail;
         }
         assert_eq!(rest, format!("{}\n", sentinel_line(0, NONCE)).as_bytes());
-        assert_eq!(host.sleeps, vec![Duration::from_millis(16); 300]);
+        assert_eq!(host.sleeps, vec![Duration::from_millis(20); 300]);
         assert_eq!(host.shells, 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

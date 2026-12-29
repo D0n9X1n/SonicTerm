@@ -16,18 +16,18 @@ const IMAGE_STOPS: [u8; 5] = [0x07, 0x18, 0x1a, 0x1b, 0x9c];
 
 /// How many bytes at the start of `bytes` are none of `stops`.
 fn length_before<const COUNT: usize>(bytes: &[u8], stops: [u8; COUNT]) -> usize {
-    let plain = |byte: &u8| stops.iter().fold(true, |all, stop| all & (byte != stop));
+    let stopped = |byte: &u8| stops.iter().fold(0, |any, stop| any | u8::from(byte == stop));
     let mut length = 0;
     // Whole blocks are checked without a branch per byte, which the compiler can vectorize.
-    for block in bytes.as_chunks::<32>().0 {
-        if !block.iter().fold(true, |all, byte| all & plain(byte)) {
+    for block in bytes.as_chunks::<64>().0 {
+        if block.iter().fold(0, |any, byte| any | stopped(byte)) != 0 {
             // When: `block` holds a stop, the scan below finds which byte it is.
             break;
         }
         length += block.len();
     }
     let rest = &bytes[length..];
-    length + rest.iter().position(|byte| !plain(byte)).unwrap_or(rest.len())
+    length + rest.iter().position(|byte| stopped(byte) != 0).unwrap_or(rest.len())
 }
 
 /// How many bytes at the start of `bytes` are printable or part of a character, which vte only stores.

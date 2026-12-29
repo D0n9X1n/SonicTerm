@@ -23,6 +23,7 @@ pub(in crate::core) fn scrolled_back_cache_plan(dirty_live_rows: Vec<usize>) -> 
         status_band: None,
         scale: 1.0,
         previous_recolor: crate::cursor::RecolorRecord::default(),
+        previous_preedit: crate::cursor::RecolorBounds::Empty,
     };
     let metadata = |revision, dirty_rows| PaneMetadata {
         id: 7,

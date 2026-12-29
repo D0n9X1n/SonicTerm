@@ -5,10 +5,13 @@
 //! all, and rows that history keeps are stored there at once.
 
 use super::*;
-use crate::line::{character_columns, LineStorage};
+use crate::line::{character_columns, starts_with_mark, LineStorage, MarkedText};
 
 /// The byte that opens an application string where a character could start.
 const STRING_START: u8 = 0x9f;
+
+/// How much text is looked at before a branch. It is less than a `u8` can count.
+const BLOCK_BYTES: usize = 64;
 
 /// The length of the start of `bytes` that is text, tabs and line ends. Text beyond ASCII is not checked here.
 #[must_use]
@@ -19,7 +22,7 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
     };
     let mut length = 0;
     // Whole blocks are checked without a branch per byte, which the compiler can vectorize.
-    for block in bytes.as_chunks::<64>().0 {
+    for block in bytes.as_chunks::<BLOCK_BYTES>().0 {
         if block.iter().fold(0, |any, byte| any | u8::from(stops(*byte))) != 0 {
             // When: `block` holds a byte that is no such text, the scan below finds which one.
             break;
@@ -34,7 +37,6 @@ pub fn flowing_text_len(bytes: &[u8]) -> usize {
 /// swallow those behind it.
 #[must_use]
 pub fn length_before_string(text: &[u8]) -> usize {
-    const BLOCK_BYTES: usize = 64;
     // Most such bytes follow the lead of a character, or one byte that goes on after the lead of a longer one,
     // which is seen in whole blocks at a time. Any other is looked at alone.
     let unclear = |before: u8, last: u8, byte: u8| {
@@ -44,6 +46,11 @@ pub fn length_before_string(text: &[u8]) -> usize {
     };
     let mut starts = (0..text.len()).step_by(BLOCK_BYTES).filter_map(|block_start| {
         let block = block_start..text.len().min(block_start + BLOCK_BYTES);
+        // Most text holds no such byte at all, which a look at each byte alone tells soonest.
+        if !text[block.clone()].iter().fold(false, |any, byte| any | (*byte == STRING_START)) {
+            // When: `block` holds no STRING_START, nothing in it can open a string.
+            return None;
+        }
         let near = &text[block_start.saturating_sub(2)..block.end];
         let triples = near.iter().zip(near.iter().skip(1)).zip(near.iter().skip(2));
         // The first two bytes of the text have nothing before them.
@@ -70,8 +77,21 @@ fn inside_character(bytes: &[u8], index: usize) -> bool {
 /// The offset in `text` behind the newest line feed that `line_count` others follow.
 #[must_use]
 pub fn start_of_last_lines(text: &[u8], line_count: usize) -> Option<usize> {
-    let mut feeds = text.iter().enumerate().rev().filter(|(_, byte)| **byte == b'\n');
-    feeds.nth(line_count).map(|(offset, _)| offset + 1)
+    let is_feed = |byte: &u8| *byte == b'\n';
+    let mut following = line_count;
+    let mut end = text.len();
+    // Whole blocks are counted without a branch per byte, which the compiler can vectorize.
+    for block in text.rchunks(BLOCK_BYTES) {
+        let feeds = usize::from(block.iter().fold(0, |sum, byte| sum + u8::from(is_feed(byte))));
+        if feeds > following {
+            // When: `feeds` is more than are still to follow, the one looked for is in this block.
+            let mut before = block.iter().rev().enumerate().filter(|(_, byte)| is_feed(byte));
+            return before.nth(following).map(|(distance, _)| end - distance);
+        }
+        following -= feeds;
+        end -= block.len();
+    }
+    None
 }
 
 /// Where text that is not written would have left the cursor.
@@ -206,8 +226,27 @@ impl Grid {
             // When: matches! finds a line end or a tab behind the ASCII, the rest of the line is not looked at.
             return true;
         }
+        if let Some(marked) = self.marked_line(text, printable_ascii_len(text), &valid_text) {
+            // When: marked_line finds a mark behind the ASCII, its letters decide.
+            return marked.is_some();
+        }
         let line = Line::text_of(valid_text(text), usize::from(self.cols), &mut self.row_buffers);
         line.map(|line| line.discard_text(&mut self.row_buffers)).is_some()
+    }
+
+    /// The line at the start of `text` when a combining mark follows its first `ascii_len` bytes, which are
+    /// ASCII: `Some(None)` when only the writer can store it. `None` when no mark follows.
+    fn marked_line(
+        &self,
+        text: &[u8],
+        ascii_len: usize,
+        valid_text: impl Fn(&[u8]) -> &str,
+    ) -> Option<Option<MarkedText>> {
+        (ascii_len > 0 && starts_with_mark(&text[ascii_len..])).then(|| {
+            // An empty valid_text says that only the writer knows which characters share a cell.
+            let joins = !valid_text(&text[ascii_len..]).is_empty();
+            joins.then(|| MarkedText::read(text, usize::from(self.cols))).flatten()
+        })
     }
 
     /// Store the lines at the start of `text` in history, as if each had been printed in the default style on the
@@ -231,6 +270,7 @@ impl Grid {
             let mut length = printable_ascii_len(rest);
             let mut line = &rest[..length];
             let mut other = None;
+            let mut marked = None;
             match rest.get(length) {
                 Some(b'\r') => {
                     // When: get finds a line end, the line is ASCII and complete.
@@ -243,6 +283,15 @@ impl Grid {
                     };
                     length = taken;
                     line = &expanded;
+                }
+                _ if let Some(read) = self.marked_line(rest, length, &valid_text) => {
+                    // When: marked_line finds a mark behind length, letters and marks are named by their codes.
+                    let Some(read) = read else {
+                        // When: `read` is None, some letter has no code yet, and writing it is what earns one.
+                        break;
+                    };
+                    length = read.bytes;
+                    marked = Some(read);
                 }
                 _ => {
                     // When: get finds another byte, the row takes palette cells for its characters.
@@ -268,12 +317,17 @@ impl Grid {
                 }
                 stamp = self.content_seq;
             }
-            if let Some(other) = other {
+            if let Some(marked) = marked {
+                evicted += self.store_marked_line(marked, stamp);
+                stored += 1;
+                self.check_history_budget(1);
+            } else if let Some(other) = other {
+                // When: `other` is there, the line has characters outside ASCII.
                 evicted += self.store_text_line(other, stamp);
                 stored += 1;
                 self.check_history_budget(1);
             } else {
-                // When: `other` is None, the line is ASCII, and each row it wraps over takes its share.
+                // When: `marked` and `other` are None, the line is ASCII, and each row it wraps over takes its share.
                 let row_count = line.len().div_ceil(columns).max(1);
                 for number in 0..row_count {
                     let row = &line[number * columns..line.len().min((number + 1) * columns)];
@@ -344,6 +398,17 @@ impl Grid {
         let mut spare = self.take_oldest_buffers();
         let allocated = line.pack_text_for_history(&mut spare, &mut self.row_buffers);
         self.row_storage_allocs += u64::from(allocated == Some(true));
+        line.set_content_seq(stamp);
+        self.scrollback.push_back(RowSlot::Owned(line));
+        u64::from(full)
+    }
+
+    /// [`Self::store_text_row`] for a line whose letters have marks.
+    fn store_marked_line(&mut self, marked: MarkedText, stamp: u64) -> u64 {
+        let full = self.scrollback.len() >= self.scrollback_limit;
+        let mut spare = self.take_oldest_buffers();
+        let (mut line, allocated) = marked.into_line(&mut spare);
+        self.row_storage_allocs += u64::from(allocated);
         line.set_content_seq(stamp);
         self.scrollback.push_back(RowSlot::Owned(line));
         u64::from(full)

@@ -539,7 +539,7 @@ pub(super) fn a_120hz_monitor_is_untouched_on_the_hardware_path() {
 
 /// The IME drop engages while composing **and releases afterwards**.
 ///
-/// The release is the half worth hunting: a cap stuck at ~12 fps after
+/// The release is the half worth hunting: a cap stuck at 20 fps after
 /// composition ends would make every later keystroke feel heavy, and the path
 /// never runs on macOS so no developer would meet it. Driven as a sequence —
 /// normal, composing, normal — because a stuck cap is only visible as a
@@ -591,7 +591,7 @@ pub(super) fn the_ime_compose_drop_engages_and_then_releases() {
 /// The issue asks whether typing at 40 fps "feels acceptable", which is a
 /// judgement. What can be established is the quantity the judgement is about:
 /// a keystroke arriving just after a frame waits at most one frame period, so
-/// the software path adds at most 25 ms and the compose path at most ~83 ms.
+/// the software path adds at most 25 ms and the compose path at most 50 ms.
 /// Measured through the pacing path rather than restated from the constants.
 #[test]
 pub(super) fn a_deferred_keystroke_waits_at_most_one_frame_period() {

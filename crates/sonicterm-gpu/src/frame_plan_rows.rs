@@ -301,12 +301,12 @@ pub(super) fn records_complete(pane: &PlannedPane) -> bool {
 
 /// The rows a partial plan assembles for `pane`: every dirty slot, every slot whose padded strip
 /// meets `damage`, and every slot whose valid record meets `damage` or a `reach` rectangle (the
-/// drawn cursor cell and the last frame's recolor bounds). A record is not clipped to its pane, so
+/// drawn cursor cell, the last frame's recolor bounds and the line composed text is drawn on). A record is not clipped to its pane, so
 /// a neighbour's overhanging glyph is assembled. A pane off the surface assembles nothing.
 pub(super) fn partial_emit_rows(
     pane: &PlannedPane,
     damage: PixelRect,
-    reach: [Option<PixelRect>; 2],
+    reach: [Option<PixelRect>; 3],
     geometry: DamageGeometry,
     mut emit: Vec<bool>,
 ) -> Vec<bool> {

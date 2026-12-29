@@ -198,20 +198,39 @@ pub fn recolor_cursor_glyphs(
 /// `Empty` for no glyph, and `Unbounded` for a non-finite glyph or an empty surface, whose ink
 /// cannot be located.
 pub(crate) fn glyph_ink_bounds(glyphs: &[GlyphInstance], sw: f32, sh: f32) -> RecolorBounds {
-    if glyphs.is_empty() {
-        // When: `glyphs` is empty, nothing was drawn.
+    ndc_ink_bounds(glyphs.iter().map(|glyph| glyph.rect), sw, sh)
+}
+
+/// Where composed text drew: the `cursor` moved into it, its background and missing-glyph `boxes`,
+/// and its `glyphs`, by the rules of [`glyph_ink_bounds`].
+pub(crate) fn preedit_ink_bounds(
+    cursor: &[QuadInstance],
+    boxes: &[QuadInstance],
+    glyphs: &[GlyphInstance],
+    sw: f32,
+    sh: f32,
+) -> RecolorBounds {
+    let quads = cursor.iter().chain(boxes).map(|quad| quad.rect);
+    ndc_ink_bounds(quads, sw, sh).merge(glyph_ink_bounds(glyphs, sw, sh))
+}
+
+/// The outward union of NDC instance rectangles, as [`glyph_ink_bounds`] reports it.
+fn ndc_ink_bounds(rects: impl Iterator<Item = [f32; 4]>, sw: f32, sh: f32) -> RecolorBounds {
+    let mut rects = rects.peekable();
+    if rects.peek().is_none() {
+        // When: `rects` yields nothing, nothing was drawn.
         return RecolorBounds::Empty;
     }
     if sw <= 0.0 || sh <= 0.0 {
         // When: `sw` or `sh` is nonpositive, no NDC rectangle maps back to pixels.
         return RecolorBounds::Unbounded;
     }
-    glyphs.iter().fold(RecolorBounds::Empty, |bounds, glyph| {
-        let glyph_px = glyph_rect_px(glyph, sw, sh);
-        let this = if finite_rect(glyph_px) {
-            RecolorBounds::Rect(outward_rect(glyph_px))
+    rects.fold(RecolorBounds::Empty, |bounds, rect| {
+        let rect_px = ndc_rect_px(rect, sw, sh);
+        let this = if finite_rect(rect_px) {
+            RecolorBounds::Rect(outward_rect(rect_px))
         } else {
-            // When: `finite_rect` rejects `glyph_px`, where the glyph draws is unknown.
+            // When: `finite_rect` rejects `rect_px`, where the instance draws is unknown.
             RecolorBounds::Unbounded
         };
         bounds.merge(this)

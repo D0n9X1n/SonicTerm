@@ -9,9 +9,13 @@ use super::*;
 
 /// Whether nothing is drawn over the rows or anchored to them: no overlay, selection, copy mode,
 /// hovered link or scrolled-back active view.
-pub(super) fn is_plain(window: &WindowIdentity) -> bool {
-    !window.overlay_active
-        && window.selection.is_none()
+fn is_plain(window: &WindowIdentity) -> bool {
+    !window.overlay_active && is_unmarked(window)
+}
+
+/// Whether nothing but an overlay can be drawn over the rows or anchored to them.
+pub(super) fn is_unmarked(window: &WindowIdentity) -> bool {
+    window.selection.is_none()
         && window.copy_mode.is_none()
         && window.hovered_url_cells.is_none()
         && window.viewport_top_abs.is_none()

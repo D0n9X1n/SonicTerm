@@ -453,7 +453,7 @@ On wgpu, `AtlasUpload::sync` moves dirty rectangles into the atlas texture; a ca
 blits it to the surface, submits commands, and calls `queue.present(frame)`.
 
 On Windows with degradation enabled, the same prepared instances are composed
-into a full CPU BGRA frame and presented with `SetDIBitsToDevice`. CPU atlas bytes
+into a full CPU BGRA frame, whose changed rows are presented with `SetDIBitsToDevice`. CPU atlas bytes
 remain unchanged; the GPU mirrors are placeholders. Color conversion, layer order,
 sampling, and size limits are specified in [Rendering and Fonts](Rendering-and-Fonts).
 

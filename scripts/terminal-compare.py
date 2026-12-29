@@ -39,7 +39,7 @@ import tempfile
 import time
 from pathlib import Path
 
-SCHEMA = "terminal-compare-4"
+SCHEMA = "terminal-compare-5"
 SYSTEM = "macOS"
 PINS = Path(__file__).with_suffix(".json")
 RELEASES = "https://github.com/D0n9X1n/SonicTerm/releases/download"
@@ -53,6 +53,8 @@ QUERY = b"\x1b[6n"
 REPLY = re.compile(rb"\x1b\[(\d+);(\d+)R")
 # The newest SonicTerm for macOS that takes no command and opens another grid than its config asks for.
 LAST_SONICTERM_WITHOUT_COMMAND = (1, 6, 3)
+# SonicTerm's cursor blinks for 15 s after the last output and then rests.
+REST_AFTER_S = 16.0
 REPLY_TIMEOUT_S, MARK_TIMEOUT_S, HELPER_TIMEOUT_S = 60, 5, 120
 MIN_SAMPLES = 100
 # A build of this name is SonicTerm's previous release, against which `report --require-lead` looks for losses.
@@ -231,6 +233,18 @@ def mark(out, name):
         time.sleep(0.002)
 
 
+def measure_idle(args):
+    """Let the launcher sample a terminal with nothing to do: right after the last output, and again once a cursor
+    that stops blinking has stopped."""
+    mark(args.out, "idle-start")
+    time.sleep(args.idle_s)
+    mark(args.out, "idle-end")
+    time.sleep(max(0, args.rest_after_s - args.idle_s))
+    mark(args.out, "rest-start")
+    time.sleep(args.idle_s)
+    mark(args.out, "rest-end")
+
+
 def measure(args, console):
     """The probe's work, once the terminal is raw. The grid is checked after every stage."""
     began_unix_s = time.time()
@@ -247,9 +261,7 @@ def measure(args, console):
         time.sleep(0.004)
     check_grid(console)
     console.write(b"\x1b[2J\x1b[H")
-    mark(args.out, "idle-start")
-    time.sleep(args.idle_s)
-    mark(args.out, "idle-end")
+    measure_idle(args)
     check_grid(console)
     cases = {}
     # The order differs between blocks and is the same for every terminal in one.
@@ -595,8 +607,9 @@ def add_cpu(record, stages):
 
     for case, result in record["cases"].items():
         result["cpu_s"] = span(case)[0]
-    cpu_s, wall_s = span("idle")
-    record["idle_cpu_percent"] = 100 * cpu_s / wall_s
+    for key in ("idle", "rest"):
+        cpu_s, wall_s = span(key)
+        record[f"{key}_cpu_percent"] = 100 * cpu_s / wall_s
 
 
 def watch_probe(out, binary, process, before, timeout_s):
@@ -641,7 +654,7 @@ def run_one(name, app, block, args):
         out = scratch / "probe.json"
         command = [sys.executable, "-I", str(Path(__file__).resolve()), "probe", "--out", str(out),
                    "--block", str(block), "--samples", str(args.samples), "--mib", str(args.mib),
-                   "--idle-s", str(args.idle_s)]
+                   "--idle-s", str(args.idle_s), "--rest-after-s", str(args.rest_after_s)]
         argv, extra, binary = host().launch_plan(name, app, scratch, command, args.wezterm_front_end)
         version = host().app_version(name, app)
         before = set(host().processes())
@@ -693,7 +706,8 @@ def check_record(record, samples, mib):
             (len(record["replies_ns"]) != samples or not all(number(value, 1) for value in record["replies_ns"]),
              "it lacks replies"),
             (sorted(record["cases"]) != sorted(workload.CASES), "it lacks a case"),
-            (not number(record["startup_ms"], 1) or not number(record["idle_cpu_percent"]), "a time is not valid"),
+            (not number(record["startup_ms"], 1) or not number(record["idle_cpu_percent"])
+             or not number(record["rest_cpu_percent"]), "a time is not valid"),
             (not number(record["end_footprint_bytes"], 1)
              or not number(record["peak_footprint_bytes"], record["end_footprint_bytes"]), "its memory is not valid"),
         ) if wrong]
@@ -710,10 +724,10 @@ def check_record(record, samples, mib):
         raise Failed("invalid record: " + "; ".join(problems))
 
 
-def setup_of(samples, mib, system):
+def setup_of(samples, mib, system, idle_s, rest_after_s):
     """The experiment on `system` as the file states it; `report` refuses a file that states another."""
     return {"grid": [COLS, ROWS], "font": FONT_LABELS[system], "history_rows": HISTORY_ROWS, "mib": mib,
-            "samples": samples}
+            "samples": samples, "idle_s": idle_s, "rest_after_s": rest_after_s}
 
 
 def left_out(entries, names):
@@ -737,7 +751,7 @@ def run(args):
     names = list(apps)
     data = {"schema": SCHEMA, "machine": host().machine(), "os": host().SYSTEM,
             "system": host().system_version(), "terminals": names, "blocks": args.blocks,
-            "setup": setup_of(args.samples, args.mib, host().SYSTEM), "wezterm_front_end": args.wezterm_front_end,
+            "setup": setup_of(args.samples, args.mib, host().SYSTEM, args.idle_s, args.rest_after_s), "wezterm_front_end": args.wezterm_front_end,
             "left_out": left_out(args.left_out, names),
             "records": [], "problems": [], "added_blocks": 0, "suspected": []}
     # Written before the first run, so an older file is never mistaken for this comparison.
@@ -820,6 +834,8 @@ def main():
         command.add_argument("--samples", type=at_least(MIN_SAMPLES), default=300)
         command.add_argument("--mib", type=at_least(1), default=16)
         command.add_argument("--idle-s", type=positive, default=4.0)
+        command.add_argument("--rest-after-s", type=positive, default=REST_AFTER_S,
+                             help="idle time after the last output before idle CPU is measured a second time")
     inside.add_argument("--block", type=at_least(0), required=True)
     inside.add_argument("--settle-s", type=float, default=1.0)
     inside.add_argument("--linger-s", type=float, default=30.0)

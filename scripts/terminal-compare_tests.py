@@ -28,7 +28,8 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/terminal-compare.py"
-SPEC = importlib.util.spec_from_file_location("terminal_compare", SCRIPT)
+# The tool finds itself by this name, so each test file needs its own.
+SPEC = importlib.util.spec_from_file_location("terminal_compare_for_its_tests", SCRIPT)
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
 SPEC.loader.exec_module(compare)
@@ -47,14 +48,15 @@ def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
                        "writes_ns": [elapsed_ns] * compare.workload.WRITES}
     return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
-            "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
+            "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1, "rest_cpu_percent": 0.05,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}
 
 
 def document(records, problems=(), terminals=("SonicTerm", "kitty"), blocks=1):
     return {"schema": compare.SCHEMA, "machine": "test", "system": "1", "terminals": list(terminals),
             "blocks": blocks, "records": records, "problems": list(problems),
-            "setup": {"grid": [120, 32], "font": "Menlo 13", "history_rows": 8000, "mib": 1, "samples": 100}}
+            "setup": {"grid": [120, 32], "font": "Menlo 13", "history_rows": 8000, "mib": 1, "samples": 100, "idle_s": 4.0,
+                      "rest_after_s": 16}}
 
 
 def fake_app(folder, executable="fake", version="v1.2.3"):
@@ -93,7 +95,7 @@ class ProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "probe.json")
             argv = [sys.executable, "-I", str(SCRIPT), "probe", "--out", str(out), "--block", "1",
-                    "--samples", "100", "--mib", "1", "--idle-s", "0.01", "--settle-s", "0", "--linger-s", "0"]
+                    "--samples", "100", "--mib", "1", "--idle-s", "0.01", "--rest-after-s", "0.02", "--settle-s", "0", "--linger-s", "0"]
             # A forked pseudo-terminal controls its session, so a resize signals the probe as a window does.
             child, terminal = pty.fork()
             if child == 0:
@@ -202,7 +204,7 @@ class MeasureTests(unittest.TestCase):
 
             drop_input = watch_resizes = request_grid = lambda self: None
 
-        args = types.SimpleNamespace(out="unused", settle_s=0, samples=0, idle_s=0, block=7, mib=1)
+        args = types.SimpleNamespace(out="unused", settle_s=0, samples=0, idle_s=0, rest_after_s=0, block=7, mib=1)
         with mock.patch.object(compare, "mark"), mock.patch.object(compare.time, "sleep"):
             cases = compare.measure(args, Answering())["cases"]
         self.assertEqual(list(cases), [*compare.workload.CASES[7:], *compare.workload.CASES[:7]])
@@ -216,6 +218,16 @@ class MeasureTests(unittest.TestCase):
             output = compare.workload.payload(case, compare.workload.size_bytes(case, 1))
             self.assertTrue(all(sent.startswith(output) and sent.endswith(compare.QUERY) for sent in outputs), case)
             self.assertLessEqual(len(warm_up), len(outputs[0]))
+
+
+    def test_idle_is_measured_again_after_the_cursor_rests(self):
+        """The wait counts from the last output, and each of the two spans lasts `idle_s`."""
+        for idle_s, rest_after_s, wanted in ((4, 16, [4, 12, 4]), (20, 16, [20, 0, 20])):
+            steps = []
+            with mock.patch.object(compare, "mark", lambda _out, name: steps.append(name)), \
+                    mock.patch.object(compare.time, "sleep", steps.append):
+                compare.measure_idle(types.SimpleNamespace(out="unused", idle_s=idle_s, rest_after_s=rest_after_s))
+            self.assertEqual(steps, ["idle-start", wanted[0], "idle-end", wanted[1], "rest-start", wanted[2], "rest-end"])
 
 
 class LaunchTests(unittest.TestCase):
@@ -353,11 +365,11 @@ class RecordTests(unittest.TestCase):
     def test_cpu_time_needs_ordered_samples_at_both_ends(self):
         """A lost or late mark would otherwise count another stage's CPU time."""
         sample = record()
-        keys = [f"{case}-{edge}" for case in (*compare.workload.CASES, "idle") for edge in ("start", "end")]
+        keys = [f"{case}-{edge}" for case in (*compare.workload.CASES, "idle", "rest") for edge in ("start", "end")]
         stages = {key: {"cpu_s": index * 0.5, "at_s": index * 2.0} for index, key in enumerate(keys)}
         compare.add_cpu(sample, stages)
         self.assertEqual({case["cpu_s"] for case in sample["cases"].values()}, {0.5})
-        self.assertEqual(sample["idle_cpu_percent"], 25.0)
+        self.assertEqual((sample["idle_cpu_percent"], sample["rest_cpu_percent"]), (25.0, 25.0))
         swapped = {**stages, "color-start": stages["color-end"], "color-end": stages["color-start"]}
         lost = {key: value for key, value in stages.items() if key != "color-end"}
         for broken in (swapped, lost):
@@ -395,7 +407,7 @@ class RecordTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "out.json")
             out.write_text("an older comparison")
-            args = argparse.Namespace(app=["SonicTerm=/one", "kitty=/two"], blocks=2, samples=100, mib=1,
+            args = argparse.Namespace(app=["SonicTerm=/one", "kitty=/two"], blocks=2, samples=100, mib=1, idle_s=4.0, rest_after_s=16,
                                       out=out, pause_s=0, wezterm_front_end=None,
                                       left_out=["Ghostty=not here"])
             with mock.patch.object(compare, "run_one", side_effect=run_one), \
@@ -417,7 +429,7 @@ class RecordTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "out.json")
-            args = argparse.Namespace(app=[f"{name}=/one" for name in terminals], blocks=blocks, samples=100, mib=1, out=out,
+            args = argparse.Namespace(app=[f"{name}=/one" for name in terminals], blocks=blocks, samples=100, mib=1, idle_s=4.0, rest_after_s=16, out=out,
                                       pause_s=0, wezterm_front_end=None, left_out=[])
             with mock.patch.object(compare, "run_one", side_effect=run_one), \
                     mock.patch.object(compare, "machine", return_value="chip"), \
@@ -469,6 +481,9 @@ class ReportTests(unittest.TestCase):
         self.assertIsNone(error)
         row = next(line for line in table.splitlines() if line.startswith("| Output speed, plain"))
         self.assertIn("| 100 (100–100) | **200** (200–200) |", row)
+        # A second idle row would change who leads a release, so the later figure stands below the table.
+        self.assertIn("Idle CPU covers 4 s right after output", table)
+        self.assertIn("from 16 s after output, which is not ranked: SonicTerm 0.05% (0.05–0.05), kitty 0.05%", table)
         self.assertIn("Valid runs out of 2: SonicTerm 2, kitty 1. Failed runs: 1.", table)
         self.assertIn("1 MiB per output case and half of that for fullscreen, region, controls, combining, strings, "
                       "images, each sent 3 times in a row.", table)
@@ -719,7 +734,7 @@ class ReportTests(unittest.TestCase):
                                   builds.get(name, "1.6.4"))
                            for name in taking_part for block in range(blocks)]
                 data = {**document(records, terminals=taking_part, blocks=blocks), "os": system}
-                return {**data, "setup": compare.setup_of(100, 1, system)}
+                return {**data, "setup": compare.setup_of(100, 1, system, 4.0, 16)}
 
             with self.subTest(system):
                 self.assertIn("does not lead", self.report(comparison(names), require_lead="v1.6.4")[1])

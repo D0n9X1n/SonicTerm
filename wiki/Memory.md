@@ -142,9 +142,10 @@ forms that applies:
   room for 243 styles, about 0.5 MiB for the whole process, and is charged to no pane. A third table holds
   characters outside ASCII, wide characters, and letters with at most 22 bytes of combining marks, in the
   default style without a link. One gets a place when it comes up four times within a batch of 8,192 that have none, and
-  keeps it, so random output hardly ever gets any. There is room for 16,384, about 1.5 MiB if every one has
+  keeps it, so random output hardly ever gets any. There is room for 16,384, about 2 MiB if every one has
   marks. A row with marks looks its characters up as it leaves the screen, and gives its boxes to the
-  letters to come. Text without marks is packed first and gets its codes in the pass over cold history,
+  letters to come. A line of ASCII letters with accents that scrolls away unseen is stored as codes at once,
+  if each of its letters has a place already. Text without marks is packed first and gets its codes in the pass over cold history,
   because a lookup for each character would slow output down. In a colored log
   nearly every pair of character and color is different, and in a Chinese text nearly every character, so
   a palette kept with the row would save nothing. The last code repeats through the tail. A row of at most four long repeats becomes runs instead.
@@ -343,7 +344,7 @@ One pane report contains nine disjoint seams:
 | `hyperlink_bytes` | interned OSC 8 strings — one allocation per distinct URI and one per client id under it — and the lookup tables |
 | `inline_media_bytes` | decoded image pixels retained by the pane |
 | `pty_output_bytes` | ring memory pinned by queued PTY output |
-| `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted) |
+| `pty_input_bytes` | input-side memory: queued input vectors, the message the writer is writing, and the reply spool's resident ring (spilled replies are on disk and not counted). Panes that were sent the same broadcast input or paste share one buffer, and each counts all of it |
 | `program_metadata_bytes` | OSC 7501 status records and OSC 1337 user variables (vector capacity, record blocks and string capacity), plus frozen display metadata. Both count toward `ProtocolMetadata` alongside hyperlinks, not `parser_bytes`. Cancelling a stalled capture releases only capture bytes. |
 
 `MAX_PROGRAM_METADATA_BYTES` bounds the records and variables only. Frozen facts add bytes, not items.

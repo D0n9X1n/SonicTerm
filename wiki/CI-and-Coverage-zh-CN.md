@@ -35,6 +35,9 @@ pull request 证据。
 kitty 与 Alacritty 自己的基准测试。只有人能启动它，也没有任何流程等待它（见
 [运行其他项目的基准测试](Development-and-Release-zh-CN#运行其他项目的基准测试)）。
 
+`.github/workflows/linux-comparison.yml`（`Linux comparison`）在托管的 Linux runner 上对比两个 commit，使用 X11 与软件 Vulkan。
+只有人能启动它，也没有任何流程等待它（见 [Linux 对比](Development-and-Release-zh-CN#linux-对比)）。
+
 只要任一必需的 pull-request job 仍在排队、运行、缺失、被取消、意外跳过或失败，就绝不能
 合并，也不能启用 auto-merge。macOS、Windows 与 Ubuntu job 必须都在完全相同的已审核 head
 commit 上成功结束后才能合并。Windows 成功是强制条件，因为只有该 job 能可靠编译并运行

@@ -23,7 +23,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/terminal-compare.py"
-SPEC = importlib.util.spec_from_file_location("terminal_compare", SCRIPT)
+# The tool finds itself by this name, so each test file needs its own.
+SPEC = importlib.util.spec_from_file_location("terminal_compare_for_windows_tests", SCRIPT)
 compare = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = compare
 SPEC.loader.exec_module(compare)
@@ -43,14 +44,15 @@ def record(terminal="SonicTerm", block=0, speed_mib_s=100, version="1.6.4"):
         cases[case] = {"bytes": size, "sha256": digest, "cpu_s": 0.01,
                        "writes_ns": [elapsed_ns] * compare.workload.WRITES}
     return {"schema": compare.SCHEMA, "terminal": terminal, "version": version, "block": block,
-            "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1,
+            "startup_ms": 200.0, "replies_ns": [100_000] * 100, "cases": cases, "idle_cpu_percent": 0.1, "rest_cpu_percent": 0.05,
             "end_footprint_bytes": 1 << 27, "peak_footprint_bytes": 1 << 28, "grid": [120, 32]}
 
 
 def document(records, problems=(), terminals=("SonicTerm", "kitty"), blocks=1):
     return {"schema": compare.SCHEMA, "machine": "test", "system": "1", "terminals": list(terminals),
             "blocks": blocks, "records": records, "problems": list(problems),
-            "setup": {"grid": [120, 32], "font": "Menlo 13", "history_rows": 8000, "mib": 1, "samples": 100}}
+            "setup": {"grid": [120, 32], "font": "Menlo 13", "history_rows": 8000, "mib": 1, "samples": 100, "idle_s": 4.0,
+                      "rest_after_s": 16}}
 
 
 def key_record(unit, pressed=True):

@@ -7,7 +7,7 @@ thread_local! {
 }
 
 /// Each kind of string a parser can hold, with the bytes that matter in it. `~` stands for a long run.
-const STRINGS: [&[u8]; 23] = [
+const STRINGS: [&[u8]; 28] = [
     b"\x1b]6;~\x07",
     b"\x1b]6;~;~\x1b\\",
     b"\x1b]6;~\x18after",
@@ -31,6 +31,11 @@ const STRINGS: [&[u8]; 23] = [
     b"\x1b]52;pqrs0123456789;~\x07text",
     b"\x1b]1337;Copy=:~~\x07text",
     b"\x1b]133;A;~\x07text",
+    b"\x1b]6;file://host/~\x1b\\text",
+    b"\x1b]6;~\x1atext",
+    b"\x1b]6;~\x1b\x07text",
+    b"\x1b]6;~\x1b\x1b\\text",
+    b"\x1b]6;~\xe4\xb8\xad~\x07\x1b]6;~\x1b\\text",
 ];
 
 fn expand(text: &[u8], run: usize) -> Vec<u8> {
@@ -72,7 +77,7 @@ fn run_by_bytes(bytes: &[u8], pool: &Arc<CaptureStagingPool>) -> (Parser, String
 fn strings_mean_the_same_however_they_arrive() {
     let pool = CaptureStagingPool::new();
     for (index, text) in STRINGS.iter().enumerate() {
-        for length in [0, 1, 31, 32, 33, 70] {
+        for length in [0, 1, 31, 32, 63, 64, 65, 130] {
             let bytes = [expand(text, length), b"\x1b[mX".to_vec()].concat();
             let (expected, told) = run_by_bytes(&bytes, &pool);
             for split in 0..=bytes.len() {
@@ -88,6 +93,25 @@ fn strings_mean_the_same_however_they_arrive() {
             }
         }
     }
+}
+
+/// Payload ends at the first byte that stops it, wherever in a block of bytes that is, and a byte that stops
+/// only another kind of string goes with it.
+#[test]
+fn payload_ends_at_the_first_stop() {
+    fn check<const COUNT: usize>(stops: [u8; COUNT]) {
+        for length in 0..200 {
+            for byte in 0..=u8::MAX {
+                let mut bytes = vec![b'x'; length + 70];
+                bytes[length] = byte;
+                let end = if stops.contains(&byte) { length } else { bytes.len() };
+                assert_eq!(length_before(&bytes, stops), end, "{byte:#x} behind {length} bytes");
+            }
+        }
+    }
+    check(OSC_STOPS);
+    check(APC_STOPS);
+    check(IMAGE_STOPS);
 }
 
 /// Limits refuse a string at the same byte whether it arrives whole or one byte at a time.

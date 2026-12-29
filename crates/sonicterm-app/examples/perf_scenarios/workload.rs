@@ -426,7 +426,7 @@ pub(crate) enum ProgramStep {
     DateLoop,
     /// Write `y` lines with no pause, never ending, as `exec yes` does.
     SustainedYes,
-    /// Play this many frame files in order, each followed by a 16 ms sleep.
+    /// Play this many frame files in order, one every 20 ms.
     Frames(u32),
     /// Print the completion sentinel.
     Sentinel,
@@ -684,6 +684,12 @@ pub(crate) mod glyph_oracle;
 
 #[path = "workload_duplex.rs"]
 pub(crate) mod duplex;
+
+// Linux plays its frames with the role script, so there only the record's reader runs, and its tests bring their
+// own clock.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+#[path = "workload_pacer.rs"]
+pub(crate) mod pacer;
 
 #[path = "workload_fixtures.rs"]
 mod fixtures;

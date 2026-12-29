@@ -118,12 +118,15 @@ pub const PANE_COMMITTED_BUDGET_BYTES: usize = PANE_SEAM_CAP_SUM_BYTES * BACKSTO
 pub const SOFTWARE_RENDER_FRAME_PERIOD: Duration = Duration::from_micros(25_000);
 
 /// Frame period cap while an IME composition is in flight on the software
-/// rasterizer (~12 fps). Each preedit keystroke forces a full-surface raster
-/// composing is interactive but doesn't need a high rate, so we
-/// cap it lower to roughly halve the whole-surface presents while the user
-/// types a long pinyin run. Only applied when BOTH software-render and
-/// composing.
-pub const SOFTWARE_RENDER_COMPOSE_FRAME_PERIOD: Duration = Duration::from_micros(83_333);
+/// rasterizer (20 fps). Only applied when BOTH software-render and composing.
+///
+/// A step of text composed at the cursor rewrites only that text, so its frame
+/// is as cheap as one for a typed character, and this cadence keeps up with
+/// fast typing. It stays twice the ordinary software period because other
+/// frames while composing still repaint the whole window: text composed in the
+/// search field or the palette, and output that scrolls behind it. The pacer
+/// cannot tell those frames apart in advance, so it halves their rate.
+pub const SOFTWARE_RENDER_COMPOSE_FRAME_PERIOD: Duration = Duration::from_micros(50_000);
 
 pub const WARM_WINDOW_POOL_MAX: usize = 5;
 

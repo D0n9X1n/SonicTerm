@@ -90,6 +90,24 @@ class ComparisonTableTests(unittest.TestCase):
                 problems = perf_result_schema.validate_result(perf_result_tests.valid_result(phases=[phase]), perf_memory_tests.HARNESS_HASH, 0)
                 self.assertTrue(any("updates" in problem for problem in problems), problems)
 
+    def test_the_rate_that_was_sent_stands_beside_the_one_shown(self):
+        # A slow sender would otherwise read as a slow terminal. A shell loop records nothing and gets no row.
+        sent = {"frames": 300, "rate_fps": 62.5, "late_frames": 2, "write_ms": 810.0, "oversleep_ms": 45.5}
+
+        def stream_side(**fields):
+            phase = dict(perf_result_tests.valid_result()["phases"][0], name="stream", updates=300, **fields)
+            return perf_metrics.SideRuns([perf_outcomes_tests.make_outcome(result=perf_result_tests.valid_result(phases=[phase]))])
+
+        rows = perf_comparison_rows.comparison_rows("S10/default", stream_side(), stream_side(sent_frames=sent))
+        for metric, shown in (("stream sent updates (fps)", "62.50"), ("stream late updates (count)", "2.00"),
+                              ("stream time in writes (ms)", "810.00"), ("stream sleep overrun (ms)", "45.50")):
+            self.assertEqual(row_for(rows, metric)[2:], ["n/a", f"{shown} ({shown}–{shown})", "n/a"])
+        for bad in ({**sent, "rate_fps": -1.0}, {**sent, "write_ms": None}, {"frames": 300}, 62.5):
+            with self.subTest(bad=bad):
+                phase = dict(perf_result_tests.valid_result()["phases"][0], name="stream", sent_frames=bad)
+                problems = perf_result_schema.validate_result(perf_result_tests.valid_result(phases=[phase]), perf_memory_tests.HARNESS_HASH, 0)
+                self.assertTrue(any("sent_frames" in problem for problem in problems), problems)
+
     def test_frame_rows_show_pooled_statistics_with_the_per_run_spread(self):
         # Each cell is the pooled figure followed by the min-max of per-run figures.
         base = perf_metrics.SideRuns([timed_outcome([1.0, 2.0]), timed_outcome([3.0, 4.0])])

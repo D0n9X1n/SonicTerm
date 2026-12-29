@@ -66,10 +66,14 @@ fn short_keys_tell_texts_apart() {
     let texts = ["\u{301}", "\u{302}", "\u{301}\u{302}", "\u{302}\u{301}", "\u{301}\u{301}", "a"];
     for (index, text) in texts.iter().enumerate() {
         assert_eq!(build(text).short_key(), ClusterText::from(Box::from(*text)).short_key());
+        assert_eq!(build(text).short_key(), ClusterText::short_key_of(text.as_bytes()));
         for other in &texts[..index] {
             assert_ne!(build(text).short_key(), build(other).short_key(), "{text:?} {other:?}");
         }
     }
     assert!(build(&"\u{301}".repeat(11)).short_key().is_some());
     assert_eq!(build(&"\u{301}".repeat(12)).short_key(), None);
+    let longest = "\u{301}".repeat(11);
+    assert_eq!(ClusterText::short_key_of(longest.as_bytes()), build(&longest).short_key());
+    assert_eq!(ClusterText::short_key_of("\u{301}".repeat(12).as_bytes()), None);
 }

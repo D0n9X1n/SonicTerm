@@ -63,13 +63,18 @@ pub(super) fn drawn_cursor_cell<'grid>(
         // When: `drawn` is false (hidden, unfocused, read-only or scrolled back), no cursor pixels exist.
         return None;
     }
+    Some(terminal_cursor_cell(grid, pane_id))
+}
+
+/// The cell the terminal cursor of `grid` (pane `pane_id`) rests on, whether or not it is drawn.
+pub(super) fn terminal_cursor_cell(grid: GridRead<'_>, pane_id: u64) -> CursorCell {
     let (first_col, span) = terminal_cursor_columns(grid);
-    Some(CursorCell {
+    CursorCell {
         pane_id,
         slot: grid.cursor().row,
         col: u16::try_from(first_col).unwrap_or(u16::MAX),
         span: u16::try_from(span).unwrap_or(u16::MAX),
-    })
+    }
 }
 
 #[cfg(test)]

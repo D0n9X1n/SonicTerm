@@ -395,6 +395,7 @@ fn opacity_plan(
         status_band: None,
         scale: 1.0,
         previous_recolor: Default::default(),
+        previous_preedit: Default::default(),
     };
     let pane = |id: u64, pane_x: i32| PaneMetadata {
         id,
@@ -588,6 +589,7 @@ fn selection_plan(
         status_band: None,
         scale: 1.0,
         previous_recolor: Default::default(),
+        previous_preedit: Default::default(),
     };
     let pane = PaneMetadata {
         id: 7,

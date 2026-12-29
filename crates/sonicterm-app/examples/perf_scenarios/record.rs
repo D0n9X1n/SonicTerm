@@ -635,6 +635,9 @@ pub(crate) struct PhaseRecord {
     /// that plays counted updates (S10's `stream`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) updates: Option<u32>,
+    /// How those updates were sent, when a sender that records it played them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) sent_frames: Option<crate::workload::pacer::SentFrames>,
     /// S10's per-present attribution for this phase; present only for a phase that plays counted updates.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) s10_attribution: Option<crate::attribution::Attribution>,

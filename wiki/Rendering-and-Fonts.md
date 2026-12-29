@@ -1175,6 +1175,7 @@ compile until it has a class.
 | selection | `selection` | the active pane's rows whose selection quads differ |
 | scrollbar | a pane's `scrollbar_bucket` alone | the drawn scrollbar track, from the geometry the draw uses |
 | scroll | a pane's `scrollback_len`, `scrollback_evicted` and `view_top_abs`, when history only advanced, or was trimmed or cleared, and the view follows live output before and after | that pane's rectangle, plus everything its rows drew in the last presented frame and draw in this one, which can overhang it |
+| preedit | `ime_hash`, `overlay_active` and `preedit`, when text composed at the cursor is the only overlay before and after; only on the Windows CPU presenter, and full on every other path | everything drawn for that text in the last presented frame and in this one (background, glyphs and the cursor inside it), plus the cursor's cell |
 | full | every other field, except the dirt and hover fields below | the whole surface |
 
 A scroll stays a scroll only when nothing drawn over the rows or anchored to them
@@ -1208,10 +1209,9 @@ mode's cursor are unchanged.
 Some changes stay whole-surface or whole-pane:
 
 - while an overlay is active in the old or new key, any key change damages the
-  whole surface, because overlays draw over everything and a preedit follows the
-  live cursor, while the key records only the drawn cursor cell, which is absent
-  when the cursor is hidden, the window unfocused, the pane read-only or the view
-  scrolled back;
+  whole surface, because overlays draw over everything and where they drew is not
+  known; only the Windows CPU presenter bounds an IME preedit that is the only
+  overlay, by what was drawn for it before and now;
 - a class change on an alternate-screen pane damages that whole pane, except a cursor or
   focus change, which moves no content and damages only the cursor's rows as on the
   primary screen. A cursor move also dirties its old and new grid rows, and any dirty

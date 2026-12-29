@@ -331,6 +331,9 @@ class RunWatcher:
         if self.context.platform != "darwin":
             # When: off macOS there is no footprint, so the checkpoint is answered at once and only logs measure it.
             record["detail"] = "no footprint on this host"
+            if self.context.platform == "linux" and self.context.table is not None and self.harness_pid is not None:
+                # The harness waits for `.done`, so this read falls outside every timed phase.
+                record["resident_bytes"] = self.context.table.resident_bytes(self.harness_pid)
             return record
         if not _CHECKPOINT_REQUEST.fullmatch(stem + ".request"):
             record["detail"] = "unrecognised checkpoint request name; no footprint was taken"

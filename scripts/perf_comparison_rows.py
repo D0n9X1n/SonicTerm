@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
+import perf_latency_rows
 import perf_latency_schema
 import perf_metrics
 import perf_outcomes
@@ -252,6 +253,7 @@ def comparison_rows(label: str, base: perf_metrics.SideRuns, head: perf_metrics.
     if include is None:
         rows.extend(transition_rows(label, base, head))
         rows.extend(diagnostic_rows(label, base, head))
+        rows.extend(perf_latency_rows.latency_tail_rows(label, base, head))
     coverage = [perf_metrics.latency_coverage(side) for side in (base, head)]
     if include is None and any(coverage):
         cells = [perf_metrics._missing_cell(side) if side.blocked or pair is None else
@@ -260,10 +262,11 @@ def comparison_rows(label: str, base: perf_metrics.SideRuns, head: perf_metrics.
                    f"open: needs ≥{perf_execution.LATENCY_MIN_PERCENT}% attributed on each side, within {perf_execution.LATENCY_MAX_GAP_POINTS} points")
         rows.append([label, "latency attribution coverage (%)", cells[0], cells[1], verdict])
     if include is None:
-        # The presenter and grid rows follow the status row; Windows n/a rows close the scenario.
+        # The presenter and grid rows follow the status row; Windows and Linux n/a rows close the scenario.
         rows[1:1] = perf_metrics.presenter_rows(label, base, head) + perf_metrics.grid_rows(label, base, head)
         rows.extend(perf_atlas_rows.glyph_atlas_rows(label, base, head))
         rows.extend(perf_metrics.windows_na_rows(label, base, head, rows))
+        rows.extend(perf_metrics.linux_na_rows(label, base, head, rows))
     return rows
 
 

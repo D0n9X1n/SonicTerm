@@ -4,10 +4,13 @@ use super::*;
 fn pty_input_queue_has_fixed_capacity() {
     let (tx, rx) = pty_input_channel();
     for _ in 0..PTY_INPUT_QUEUE_CAPACITY {
-        tx.try_send(vec![b'x']).expect("queue has bounded capacity");
+        tx.try_send(vec![b'x'].into()).expect("queue has bounded capacity");
     }
 
-    assert!(matches!(tx.try_send(vec![b'y']), Err(crossbeam_channel::TrySendError::Full(_))));
+    assert!(matches!(
+        tx.try_send(vec![b'y'].into()),
+        Err(crossbeam_channel::TrySendError::Full(_))
+    ));
     assert_eq!(rx.len(), PTY_INPUT_QUEUE_CAPACITY);
     assert!(pty_input_message_allowed(MAX_PTY_INPUT_MESSAGE_BYTES));
     assert!(!pty_input_message_allowed(MAX_PTY_INPUT_MESSAGE_BYTES + 1));
@@ -18,7 +21,7 @@ fn saturated_pty_input_queue_returns_the_rejected_bytes() {
     let (tx, _rx) = pty_input_channel();
     let queued = AtomicUsize::new(0);
     for _ in 0..PTY_INPUT_QUEUE_CAPACITY {
-        tx.try_send(vec![b'x']).expect("fill bounded input queue");
+        tx.try_send(vec![b'x'].into()).expect("fill bounded input queue");
     }
     let rejected = vec![b'y'];
 
@@ -31,6 +34,20 @@ fn saturated_pty_input_queue_returns_the_rejected_bytes() {
         0,
         "a message the queue refused was never queued memory, so it must not be counted"
     );
+}
+
+/// Two panes given the same input hold one buffer between them, and each still counts all of it as waiting:
+/// that is how much its program has not read yet.
+#[test]
+fn panes_queue_shared_input_without_a_copy() {
+    let shared = Bytes::from(vec![b'p'; 64 * 1024]);
+    let panes = [(); 2].map(|()| crate::pty::pty_test_support::diagnostic_input_channel());
+    for (sender, receiver) in &panes {
+        sender.send(shared.clone()).expect("room in the queue");
+        assert_eq!(sender.queued_bytes.load(Ordering::Relaxed), shared.len());
+        let queued = receiver.try_recv().expect("the input");
+        assert_eq!((queued.as_ptr(), queued.len()), (shared.as_ptr(), shared.len()));
+    }
 }
 
 #[test]
@@ -55,9 +72,9 @@ fn multi_megabyte_paste_fits_bounded_input_budget() {
 fn the_typed_send_refuses_a_full_queue_where_the_raw_channel_blocks() {
     use std::{sync::mpsc, time::Duration};
 
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     for _ in 0..PTY_INPUT_QUEUE_CAPACITY {
-        tx.try_send(vec![0u8; 8]).expect("precondition: the queue fills");
+        tx.try_send(vec![0u8; 8].into()).expect("precondition: the queue fills");
     }
 
     assert!(
@@ -77,7 +94,7 @@ fn the_typed_send_refuses_a_full_queue_where_the_raw_channel_blocks() {
     let (done_tx, done_rx) = mpsc::channel();
     let raw = tx.clone();
     let blocked_thread = std::thread::spawn(move || {
-        let _ = raw.send(vec![0u8; 8]);
+        let _ = raw.send(vec![0u8; 8].into());
         let _ = done_tx.send(());
     });
     assert!(
@@ -93,7 +110,7 @@ fn the_typed_send_refuses_a_full_queue_where_the_raw_channel_blocks() {
 /// The typed send refuses an oversized message; the raw one accepts it.
 #[test]
 fn the_typed_send_enforces_the_message_cap_the_raw_channel_ignores() {
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     let oversized = vec![0u8; MAX_PTY_INPUT_MESSAGE_BYTES + 1];
     let queued = AtomicUsize::new(0);
 
@@ -110,7 +127,7 @@ fn the_typed_send_enforces_the_message_cap_the_raw_channel_ignores() {
         "a message refused for size never entered the queue, so it must not be counted"
     );
     assert!(
-        tx.try_send(oversized).is_ok(),
+        tx.try_send(oversized.into()).is_ok(),
         "precondition: the raw channel accepts it, which is why the field is private"
     );
 }
@@ -157,7 +174,7 @@ fn no_first_party_caller_reaches_the_raw_input_channel() {
 #[test]
 fn input_progress_names_the_oldest_outstanding_write() {
     let progress = PtyWriterProgress::new();
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     let queued = AtomicUsize::new(0);
     assert_eq!(progress.input_progress(), PtyInputProgress::Idle);
     let before = Instant::now();
@@ -185,7 +202,7 @@ fn input_progress_names_the_oldest_outstanding_write() {
 #[test]
 fn refused_admission_rolls_back_and_a_stale_slot_is_raced() {
     let progress = PtyWriterProgress::new();
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(1);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(1);
     let queued = AtomicUsize::new(0);
     try_queue_pty_input((&tx, &queued), &progress, b"a".to_vec(), true).unwrap();
     assert!(matches!(
@@ -208,7 +225,7 @@ fn input_ordinals_wrap_onto_their_own_slot() {
         let progress = PtyWriterProgress::new();
         progress.input_admitted.store(start, Ordering::Release);
         progress.input_completed.store(start, Ordering::Release);
-        let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+        let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
         try_queue_pty_input((&tx, &AtomicUsize::new(0)), &progress, b"a".to_vec(), true).unwrap();
         assert!(
             matches!(progress.input_progress(), PtyInputProgress::Oldest { ordinal: 0, .. }),
@@ -266,7 +283,7 @@ fn admitted_input_marks_input_seen_and_a_draft_does_not() {
     assert!(try_queue_pty_input((&tx, &queued), &progress, oversized, true).is_err());
     assert!(!refused.load(Ordering::SeqCst), "a message over the cap never reached admission");
     for _ in tx.len()..PTY_INPUT_QUEUE_CAPACITY {
-        tx.try_send(vec![b'x']).expect("fill bounded input queue");
+        tx.try_send(vec![b'x'].into()).expect("fill bounded input queue");
     }
     assert!(try_queue_pty_input((&tx, &queued), &progress, vec![b'y'], true).is_err());
     assert!(refused.load(Ordering::SeqCst), "a full queue refuses after admission marked it");
@@ -314,7 +331,7 @@ fn delivery_receipts_cross_the_old_u32_boundary() {
     progress.input_admitted.store(below, Ordering::Release);
     progress.input_completed.store(below, Ordering::Release);
     let probe = crate::pty::PtyDeliveryProbe::for_tests(Arc::clone(&progress));
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     for _ in 0..3 {
         try_queue_pty_input((&tx, &AtomicUsize::new(0)), &progress, b"a".to_vec(), true).unwrap();
     }
@@ -338,7 +355,7 @@ fn delivery_receipts_cross_the_old_u32_boundary() {
 fn a_ticket_belongs_to_the_admitting_write() {
     let progress = Arc::new(PtyWriterProgress::new());
     let probe = crate::pty::PtyDeliveryProbe::for_tests(Arc::clone(&progress));
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     try_queue_pty_input((&tx, &AtomicUsize::new(0)), &progress, b"a".to_vec(), true).unwrap();
     let mine = crate::pty::last_admitted_ticket();
     // Another producer admits B before this sender reads anything more.
@@ -367,7 +384,7 @@ fn a_ticket_belongs_to_the_admitting_write() {
 fn a_completion_racing_the_writer_end_is_written() {
     let progress = Arc::new(PtyWriterProgress::new());
     let probe = crate::pty::PtyDeliveryProbe::for_tests(Arc::clone(&progress));
-    let (tx, _rx) = crossbeam_channel::bounded::<Vec<u8>>(PTY_INPUT_QUEUE_CAPACITY);
+    let (tx, _rx) = crossbeam_channel::bounded::<Outgoing>(PTY_INPUT_QUEUE_CAPACITY);
     try_queue_pty_input((&tx, &AtomicUsize::new(0)), &progress, b"a".to_vec(), true).unwrap();
     let ticket = crate::pty::last_admitted_ticket();
     let racing = Arc::clone(&progress);

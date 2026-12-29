@@ -247,3 +247,92 @@ fn warm_and_cold_scrolled_frames_emit_identical_glyphs() {
     assert!(!cold.is_empty());
     assert_eq!(bytemuck::cast_slice::<_, u8>(&warm), bytemuck::cast_slice::<_, u8>(&cold));
 }
+
+/// An 8x8 tile whose texels all differ from their neighbours, so a lost, repeated or moved column
+/// or row of a drawn part shows.
+struct GradientTile;
+
+impl sonicterm_text::glyph_atlas::Rasterizer for GradientTile {
+    fn rasterize(
+        &mut self,
+        _key: sonicterm_types::GlyphKey,
+    ) -> Option<sonicterm_text::glyph_atlas::RasterTile> {
+        Some(sonicterm_text::glyph_atlas::RasterTile {
+            width: 8,
+            height: 8,
+            offset_x: 0,
+            offset_y: 0,
+            advance: 8.0,
+            coverage: (0..64).map(|index| 60 + 3 * index).collect(),
+            is_color: false,
+            is_subpixel: false,
+        })
+    }
+}
+
+/// On the CPU presenter a glyph the cursor cuts shows the same columns as the uncut glyph, each in
+/// the color of its side, for a cut at the glyph's start, middle and end. The glyph starts half a
+/// pixel, or less or more than that, past a pixel edge on both axes. Drawn whole it lands on the
+/// pixels it lands on without the CPU projection, and the hardware projection keeps its fraction.
+#[test]
+fn a_cut_glyph_keeps_every_column_on_the_cpu_presenter() {
+    use crate::cursor::ndc_rect_px;
+    const SIDE_PX: u32 = 32;
+    const MARK: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let surface = (SIDE_PX as f32, SIDE_PX as f32);
+    let mut atlas = GlyphAtlas::new(16, 16);
+    let tile = atlas
+        .get_or_insert(sonicterm_types::GlyphKey::new('G', false, false), &mut GradientTile)
+        .expect("the tile fits");
+    let at = RowPlacement {
+        slot: 0,
+        origin: (0.0, 0.0),
+        cols: 2,
+        snapped_cell_x: &[0.0, 16.0, 32.0],
+        cell_size: (16.0, 32.0),
+        baseline_y_in_cell: 4.0,
+        surface,
+    };
+    let composed = |glyphs: &[GlyphInstance]| {
+        let clear = [0.0, 0.0, 0.0, 1.0];
+        let mut frame = crate::software_frame::SoftwareFrame::new(SIDE_PX, SIDE_PX, clear).unwrap();
+        frame.draw_layers(&atlas, &atlas, &[], &[], glyphs, &[], &[]);
+        (0..SIDE_PX * SIDE_PX)
+            .map(|index| frame.pixel_bgra_at(index % SIDE_PX, index / SIDE_PX).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for fraction in [0.5, 0.25, 0.75, 0.0] {
+        let kind = sonicterm_text::row_glyph_cache::RowGlyphKind::Shaped;
+        let mut record = tile_record(kind, 0, &tile, [0.0, 1.0, 0.0, 1.0]);
+        record.shape_offset = [5.0 + fraction, 5.0 + fraction];
+        let hardware = project_row_glyph(&record, &at, false);
+        let (left, top, ..) = ndc_rect_px(hardware.rect, surface.0, surface.1);
+        assert_eq!((left.fract(), top.fract()), (fraction, fraction), "hardware");
+        let glyph = project_row_glyph(&record, &at, true);
+        let uncut = composed(&[glyph]);
+        assert!(uncut == composed(&[hardware]), "{fraction}: the whole glyph moved");
+        let marked = composed(&[GlyphInstance { color: MARK, ..glyph }]);
+        for (place, target) in [("start", 3..8), ("middle", 7..11), ("end", 10..15)] {
+            let mut glyphs = vec![glyph];
+            let mut rows = [RowGlyphSpan::new(&glyphs, 0..1, surface.0, surface.1)];
+            recolor_cursor_glyphs_in(
+                &mut glyphs,
+                &mut rows,
+                target.start as f32,
+                0.0,
+                target.len() as f32,
+                surface.1,
+                surface.0,
+                surface.1,
+                MARK,
+                true,
+            );
+            assert!(glyphs.len() > 1, "{fraction} {place}: the glyph is cut");
+            for (index, pixel) in composed(&glyphs).into_iter().enumerate() {
+                let (col, row) = (index % SIDE_PX as usize, index / SIDE_PX as usize);
+                let wanted = if target.contains(&col) { &marked } else { &uncut };
+                assert_eq!(pixel, wanted[index], "{fraction} {place}: pixel ({col}, {row})");
+            }
+        }
+    }
+}

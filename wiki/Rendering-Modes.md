@@ -133,7 +133,7 @@ whose valid ink record meets the damage, the drawn cursor cell or the last
 presented recolor bounds ([Rendering and Fonts](Rendering-and-Fonts)). Every
 other frame is `Full`. The degraded path is `Partial` only on
 [Windows CPU presentation](#windows-cpu-presentation), for edited rows, a scrolled
-pane and the cursor.
+pane, the cursor and an IME preedit.
 
 The private production `FramePlan` owns that key together with final mode,
 damage, pane full/content clips, resolved viewport rows, and expected revisions.
@@ -175,14 +175,17 @@ LCD eligibility and blending are documented in [Rendering and Fonts](Rendering-a
 Degradation replaces the monitor period with an exact 25,000 µs period, about
 40 fps. This is an override, not `max(monitor_period, 25 ms)`: even a slower
 30 Hz monitor resolves to 25 ms. While an IME composition is active, the period
-is 83,333 µs, about 12 fps. Ending composition immediately restores 25,000 µs.
+is 50,000 µs, 20 fps. Text composed at the cursor redraws only itself, but text
+composed in the search field or the palette, or over output that scrolls, still
+repaints the whole window, so those frames run at half the ordinary software
+rate. Ending composition immediately restores 25,000 µs.
 The hardware path ignores the IME cap.
 
 | Path | Frame period |
 | --- | --- |
 | hardware | monitor period |
 | degraded software | 25,000 µs (~40 fps) |
-| degraded software with IME composition | 83,333 µs (~12 fps) |
+| degraded software with IME composition | 50,000 µs (20 fps) |
 
 On the degraded path, all redraws—including input redraws—are coalesced to the
 resolved period because every frame is CPU-expensive. A verified echo of typed
@@ -258,7 +261,7 @@ composition, scrolled-back views and stale views keep their usual rules.
 
 Monitor periods are refreshed for each window on
 creation/adoption, move, scale, resize, focus gain and un-occlusion; an unavailable
-or zero rate keeps the last period. The exact 25,000 µs degraded and 83,333 µs
+or zero rate keeps the last period. The exact 25,000 µs degraded and 50,000 µs
 IME periods still come from global degradation policy, not a per-window copy.
 
 Each window keeps two pacing clocks. `last_render` is the attempt clock: every
@@ -298,8 +301,10 @@ only for the running generation and a pending `Link` admission; an accepted tick
 authorizes one frame. Native and backend occlusion, device stop, park, hide and
 software degradation turning on invalidate link pacing at the writer, which bumps
 the generation and drops an unused tick. If no tick comes, the Frame deadline is
-a fallback ceiling two periods after the pacing clock. Input fast paths, the
-surface-timeout retry, the contention floor, the 25,000 µs and 83,333 µs periods,
+a fallback ceiling two periods after the pacing clock. A streaming frame waits
+for a tick only within one period after the pacing clock, or while a `Link`
+admission is already pending: after an unused refresh it is admitted at once. Input fast paths, the
+surface-timeout retry, the contention floor, the 25,000 µs and 50,000 µs periods,
 earlier macOS, Windows and Linux install no link and pace from the timer.
 
 A display-link-paced frame can still wait for a drawable. Admission and the
@@ -309,8 +314,12 @@ present does not release its drawable. wgpu-hal's Metal surface sets
 `maximumDrawableCount` to the frame latency plus one (3 on the hardware path),
 disables `allowsNextDrawableTimeout` and ignores the acquire timeout, so when
 three frames are still outstanding the next acquisition waits in `nextDrawable`.
-Display-link pacing does not remove that wait, and the timer path has the same
-exposure. No counter measures it; Metal System Trace in Instruments shows it.
+A key press draws between two ticks, so a busy pane beside it can fill all three;
+with a frame for each tick they would stay full, and each later frame would block for
+most of a refresh. The renderer times the acquisition. When the last presented frame
+waited for half a refresh or longer, the next accepted tick passes without a frame, at
+most once a second, and the queue drains. The timer path has the same exposure and no
+such rule. Metal System Trace in Instruments shows the waits.
 
 Output events are serviced per pane. A VT worker keeps at most one `PaneOutput`
 outstanding for each pane. The event loop acknowledges it in the window that holds
@@ -320,7 +329,8 @@ If only output is pending and streaming is already deferred, another ordinary
 flush to the same owner can share its scheduled frame. The armed deadline must
 still match that window's future timer deadline or live display-link fallback.
 The flush advances the pending generation without moving the deadline or asking
-for another native redraw. Input, changed chrome, transfers, synchronized updates
+for another native redraw. A key that asked for no frame of its own changes nothing
+here, because its echo is output too. Other input, changed chrome, transfers, synchronized updates
 and unpresented resets on the sending pane, retries and forced frames keep the
 normal request path.
 When only a tab's command badge or its frame-key command status changed, it
@@ -484,18 +494,27 @@ When degradation is active on Windows, `software_frame::SoftwareFrame` composes
 the same producer-built quads, text glyphs, color glyphs, and inline-image instances
 into a complete premultiplied BGRA buffer. The Windows-only `software_windows`
 bridge borrows the validated frame and presents it to the HWND with GDI
-`SetDIBitsToDevice`. The native transfer covers the whole frame, even when the
-CPU updates only part of it.
+`SetDIBitsToDevice`. The window still shows the frame before, so the transfer covers
+only the whole rows that the CPU wrote. It covers the whole frame for a first or resized frame,
+for an unchanged frame that is shown again, after a failed transfer, and after Windows uncovered any
+part of the window. A window subclass in `software_exposure` reads that from the update region of each
+`WM_PAINT` before winit validates it, so a paint that is put off is not forgotten.
 
-When only rows, a pane that scrolled beside a still one, or the cursor changed,
-the CPU clears and replays one rectangle of the retained buffer. The plan is
+When only rows, a pane that scrolled beside a still one, the cursor, or text that
+an input method composes at the cursor changed, the CPU clears and replays one rectangle of the retained buffer. The plan is
 `Partial` by the hardware path's rules: the same damage, the same records of what
 rows drew and the same choice of rows, in any number of panes. The rectangle
-covers the planned damage, the old and new ink of every changed row and both
-cursor recolors, padded one pixel on each side because CPU glyphs snap to whole
+covers the planned damage, the old and new ink of every changed row, both
+cursor recolors, and the old and new composed text, padded one pixel on each side because CPU glyphs snap to whole
 pixels. The clip limits writes, not texture coordinates. Typing in one split
 therefore rewrites a few rows of that pane, and output in one of several stacked
 panes rewrites that pane; two changes far apart rewrite the rectangle around both.
+
+Composed text counts with everything drawn for it: its background, every glyph
+and the cursor inside it, measured from the drawn shapes and not from the
+estimated text width. A step that grows, shrinks, replaces, cancels or commits the
+text therefore rewrites little more than one line of it. Another overlay beside
+the text, or a pane that scrolls while it is composed, repaints everything.
 
 After assembly the renderer computes the final rectangle. If a row it did not
 assemble can draw in it or one pixel beyond it, or the rectangle cannot be proven,
@@ -503,7 +522,7 @@ it assembles every row in the same call, before composing anything. The renderer
 requires a matching atlas, no missing glyph, unchanged ink in every clean row and
 a previously presented buffer of the same size. It repaints everything on
 uncertainty, and for selection, focus, tab, status line and scrollbar changes,
-copy mode, hovered links, media, overlays, resize, font changes and presenter
+copy mode, hovered links, media, other overlays, resize, font changes and presenter
 switches. A failed transfer invalidates the key so the next expose rebuilds the
 frame.
 
@@ -664,10 +683,10 @@ empty damage and acknowledges no dirt. The rows stay dirty until a frame that
 shows them, which is a whole-surface `Full` because scrolling changes the
 viewport, or a `Partial` when one pane of several scrolled with live output. While an overlay is active (IME preedit, search, palette,
 notification, link preview, drag chip, or focus flash) in the old or new key, any
-change to the frame key repaints the whole surface instead, because a preedit
-follows the live cursor, while the frame key records only the drawn cursor cell,
-which is absent when the cursor is hidden, the window unfocused, the pane
-read-only or the view scrolled back. A
+change to the frame key repaints the whole surface instead, because where the
+overlay drew is not known. The exception is an IME preedit with no other overlay on
+the Windows CPU path: the frame key records the cell it starts at, even while no
+cursor is drawn, and the renderer keeps where it drew. A
 revision change with no dirty live row and no other damage, such as one from
 `set_autowrap`, also plans `Noop` on both paths.
 
@@ -686,7 +705,7 @@ once, without a temporary row list. Damage tracking, highlight drawing and
 selected-glyph recoloring use the same geometry without
 building temporary rectangle lists. Degraded plans retain whole-surface damage and
 assemble every row, except that Windows GDI narrows both assembly and CPU writes
-for edited rows, a scrolled pane and the cursor; selection, focus, tab and scrollbar changes still
+for edited rows, a scrolled pane, the cursor and an IME preedit; selection, focus, tab and scrollbar changes still
 require full composition.
 
 ### Diagnostics

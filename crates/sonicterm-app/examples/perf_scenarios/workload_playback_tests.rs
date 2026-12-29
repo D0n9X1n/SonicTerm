@@ -27,6 +27,28 @@ impl Write for Capture {
     }
 }
 
+/// A clock that only the player's own pauses move; each is handed to `paused`.
+struct PauseClock<Paused> {
+    now: Duration,
+    paused: Paused,
+}
+
+fn pauses<Paused: FnMut(Duration)>(paused: Paused) -> PauseClock<Paused> {
+    PauseClock { now: Duration::ZERO, paused }
+}
+
+impl<Paused: FnMut(Duration)> PaceClock for PauseClock<Paused> {
+    fn now(&self) -> Duration {
+        self.now
+    }
+
+    fn sleep(&mut self, duration: Duration) -> io::Result<()> {
+        self.now += duration;
+        (self.paused)(duration);
+        Ok(())
+    }
+}
+
 /// Only the two short frame plans run one synchronous helper after GO. Shell success owns
 /// the sentinel, done file and idle shell, including when the scratch path contains spaces.
 #[test]
@@ -69,20 +91,23 @@ fn playback_flushes_every_exact_frame_before_its_pause() {
         }
         let mut out = Capture::default();
         let flushed = out.flushed.clone();
-        let mut pauses = 0;
-        play(scratch.path(), variant, &mut out, |duration| {
-            assert_eq!(duration, Duration::from_millis(16));
-            pauses += 1;
-            assert_eq!(*flushed.borrow(), ends[..pauses]);
-        })
-        .unwrap();
-        assert_eq!(pauses, 300);
+        let mut pause_count = 0;
+        let mut clock = pauses(|duration| {
+            assert_eq!(duration, FRAME_INTERVAL);
+            pause_count += 1;
+            assert_eq!(*flushed.borrow(), ends[..pause_count]);
+        });
+        let sent = play(scratch.path(), variant, &mut out, &mut clock).unwrap();
+        assert_eq!(
+            (pause_count, sent.frames, sent.late_frames, sent.rate_fps.round()),
+            (300, 300, 0, 50.0)
+        );
         assert_eq!(*flushed.borrow(), ends);
         assert!(out.bytes == expected, "{variant} bytes differ");
     }
 }
 
-/// A damaged or missing second frame cannot emit a prefix or receive a pause of its own.
+/// Every frame is checked before the first is sent, so a damaged or missing one leaves nothing on the screen.
 #[test]
 fn playback_rejects_incomplete_extra_and_changed_frames() {
     let scratch = tempfile::tempdir().unwrap();
@@ -99,9 +124,9 @@ fn playback_rejects_incomplete_extra_and_changed_frames() {
             std::fs::write(root.join("frames/1"), bytes).unwrap();
         }
         let mut out = Capture::default();
-        let mut pauses = 0;
-        assert!(play(scratch.path(), "sync", &mut out, |_| pauses += 1).is_err());
-        assert_eq!((out.bytes.len(), pauses), (frames[0].byte_len(), 1));
+        let mut no_pause = pauses(|_| panic!("nothing is sent"));
+        assert!(play(scratch.path(), "sync", &mut out, &mut no_pause).is_err());
+        assert!(out.bytes.is_empty());
     }
 }
 
@@ -122,9 +147,13 @@ fn playback_requires_regular_frame_files() {
             std::fs::create_dir(&first).unwrap();
         }
         let mut bytes = Vec::new();
-        assert!(
-            play(scratch.path(), "default", &mut bytes, |_| panic!("unexpected pause")).is_err()
-        );
+        assert!(play(
+            scratch.path(),
+            "default",
+            &mut bytes,
+            &mut pauses(|_| panic!("unexpected pause"))
+        )
+        .is_err());
         assert!(bytes.is_empty());
     }
 }
@@ -134,17 +163,19 @@ fn playback_requires_regular_frame_files() {
 fn playback_rejects_bad_selectors_and_output_errors() {
     let scratch = tempfile::tempdir().unwrap();
     let frames = fixtures(&crate::scenarios::plan("S10", "default", true).unwrap());
-    frames[0].write_under(&scratch.path().join("workload/fixtures")).unwrap();
-    let no_pause = |_| panic!("failed frame cannot be paced");
+    for frame in &frames {
+        frame.write_under(&scratch.path().join("workload/fixtures")).unwrap();
+    }
+    let mut no_pause = pauses(|_| panic!("failed frame cannot be paced"));
     for variant in ["", "other", "sync"] {
         let mut bytes = Vec::new();
-        assert!(play(scratch.path(), variant, &mut bytes, no_pause).is_err());
+        assert!(play(scratch.path(), variant, &mut bytes, &mut no_pause).is_err());
         assert!(bytes.is_empty());
     }
     let mut full = &mut [][..];
-    assert!(play(scratch.path(), "default", &mut full, no_pause).is_err());
+    assert!(play(scratch.path(), "default", &mut full, &mut no_pause).is_err());
     let mut failing = Capture { fail_flush: true, ..Capture::default() };
-    assert!(play(scratch.path(), "default", &mut failing, no_pause).is_err());
+    assert!(play(scratch.path(), "default", &mut failing, &mut no_pause).is_err());
     assert_eq!(failing.bytes.len(), frames[0].byte_len());
 }
 
@@ -170,4 +201,39 @@ fn playback_requires_the_bound_scratch_link() {
     assert!(install(&short, scratch.path()).is_err(), "never replace an existing link");
     assert_eq!(bound_scratch(&player).unwrap(), scratch.path());
     assert!(bound_scratch(&folder.join("../workload/s10-player")).is_err());
+}
+
+/// The sender's thread is on the frame schedule, so macOS does not end its sleeps together with other timers.
+/// The kernel is asked, because a refused or misread policy would only show as a slow stream.
+#[test]
+fn the_sender_declares_its_schedule() {
+    let declared = std::thread::spawn(|| {
+        wake_on_time().unwrap();
+        let mut found = libc::thread_time_constraint_policy {
+            period: 0,
+            computation: 0,
+            constraint: 0,
+            preemptible: 0,
+        };
+        let mut count = libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+        let mut is_default = 0;
+        let read =
+            // SAFETY: the port is this running thread's, and every pointer names a live local of the asked type.
+            unsafe {
+                libc::thread_policy_get(
+                    libc::pthread_mach_thread_np(libc::pthread_self()),
+                    libc::THREAD_TIME_CONSTRAINT_POLICY as u32,
+                    (&raw mut found).cast(),
+                    &mut count,
+                    &mut is_default,
+                )
+            };
+        assert_eq!((read, is_default), (0, 0));
+        found
+    })
+    .join()
+    .unwrap();
+    assert!(declared.computation > 0);
+    // The rounding of clock ticks can take one off.
+    assert!(declared.period.abs_diff(declared.constraint * 2) <= 1);
 }

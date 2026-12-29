@@ -472,13 +472,14 @@ fn the_stored_mode_is_kept_until_admission() {
         assert_eq!(about_to_wait(&mut app, owner, at_ms(base, 1)), vec![at_ms(base, 10)]);
         assert!(log.borrow().calls.is_empty(), "no link for a Timer admission");
         assert!(admit_at(&mut app, owner, at_ms(base, 12)), "the timer rule admits at 12");
+        complete_at(&mut app, owner, at_ms(base, 12), FrameSettlement::Presented);
         about_to_wait(&mut app, owner, at_ms(base, 12));
         assert!(log.borrow().calls.is_empty());
         assert_eq!(link_counts(&app, owner), (0, 0, 0));
         // The next deferral stores Link, which survives a contention-free due service.
         assert!(!admit_output(&mut app, owner, at_ms(base, 14)));
-        assert_eq!(about_to_wait(&mut app, owner, at_ms(base, 14)), vec![at_ms(base, 20)]);
-        about_to_wait(&mut app, owner, at_ms(base, 20));
+        assert_eq!(about_to_wait(&mut app, owner, at_ms(base, 14)), vec![at_ms(base, 32)]);
+        about_to_wait(&mut app, owner, at_ms(base, 32));
         assert!(!redraw_of(&app, owner).deferred, "due service cleared deferred");
         assert_eq!(redraw_of(&app, owner).pacing, Some(PacingMode::Link), "child: {child_owner}");
         assert!(log.borrow().running);
@@ -623,6 +624,9 @@ fn every_link_mode_admission_is_classified_exactly_once() {
                             1 => FrameSettlement::Settled,
                             _ => FrameSettlement::SurfaceRetry(SurfaceRetryReason::Timeout),
                         };
+                        // An admitted frame is collected first, which ends an earlier contention.
+                        let window = app.registry.windows.get_mut(&owner).unwrap();
+                        window.coherent_frame_collected();
                         let snapshot = app.snapshot_window_redraw_at(owner, now).unwrap();
                         app.complete_window_redraw(owner, &snapshot, outcome);
                     }
@@ -653,7 +657,7 @@ fn every_link_mode_admission_is_classified_exactly_once() {
 
 /// With a link installed, the rules outside hardware streaming are unchanged and run no link: pure
 /// input admits at once, a surface timeout waits exactly one period from the attempt, the contention
-/// floor holds, and the software path keeps 25,000 µs and 83,333 µs while composing.
+/// floor holds, and the software path keeps 25,000 µs and 50,000 µs while composing.
 #[test]
 fn link_installed_windows_keep_every_other_rule() {
     for child_owner in [false, true] {
@@ -685,7 +689,7 @@ fn link_installed_windows_keep_every_other_rule() {
         for composing in [false, true] {
             let (mut app, owner, log, base) = linked_owner(child_owner);
             app.set_software_render_degrade(true);
-            let period = Duration::from_micros(if composing { 83_333 } else { 25_000 });
+            let period = Duration::from_micros(if composing { 50_000 } else { 25_000 });
             if composing {
                 app.registry.windows.get_mut(&owner).unwrap().ime.handle_preedit("中", None);
             }
@@ -967,3 +971,11 @@ fn startup_warm_retry_respects_software_contention_and_repeated_cover() {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "display_link_tests_idle_tests.rs"]
+mod display_link_tests_idle_tests;
+
+#[cfg(test)]
+#[path = "display_link_tests_drain_tests.rs"]
+mod display_link_tests_drain_tests;

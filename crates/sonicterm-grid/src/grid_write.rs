@@ -140,6 +140,15 @@ fn overwrite_kind(line: &Line, cells: &[Cell], start: usize, end: usize) -> Over
     }
 }
 
+/// Whether a column of `[start, end)` of a flat `line` is half of a wide pair. Columns in the row's known
+/// blank end repeat one cell, so only one of them is read.
+fn holds_wide(line: &Line, cells: &[Cell], start: usize, end: usize) -> bool {
+    let wide = CellFlags::WIDE | CellFlags::WIDE_CONT;
+    let read_end = end.min(line.tail_start().max(start));
+    let mut read = cells[start..read_end].iter().chain(&cells[end - 1..end]);
+    !line.plain() && read.any(|cell| cell.flags.intersects(wide))
+}
+
 /// Whether a run has the default colors and no attributes.
 #[inline]
 fn is_default_style(fg: Color, bg: Color, flags: CellFlags) -> bool {
@@ -265,11 +274,8 @@ impl Grid {
             // When: the line is not Flat, let the scalar writer expand it on demand.
             return false;
         };
-        let read_end = end.min(line.tail_start().max(start));
-        let wide = CellFlags::WIDE | CellFlags::WIDE_CONT;
-        let mut written = cells[start..read_end].iter().chain(&cells[end - 1..end]);
-        if !line.plain() && written.any(|cell| cell.flags.intersects(wide)) {
-            // When: any cell the run covers is half of a wide pair, a neighboring column can need a repair.
+        if holds_wide(line, cells, start, end) {
+            // When: holds_wide finds half of a wide pair under the run, a neighboring column can need a repair.
             return false;
         }
         let flags = flags.difference(CellFlags::WIDE | CellFlags::WIDE_CONT);
@@ -675,6 +681,13 @@ impl Grid {
             return (low, high);
         }
         let line = self.visible[row].read();
+        if let crate::line::LineStorage::Flat(cells) = line.storage() {
+            // When: storage is Flat, its cells tell at once whether the span holds a wide pair at all.
+            if !holds_wide(line, cells, low, high) {
+                // When: holds_wide finds no half of a pair, none reaches out of the span.
+                return (low, high);
+            }
+        }
         loop {
             let old = (low, high);
             let scan = low..high;

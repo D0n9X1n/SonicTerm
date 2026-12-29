@@ -16,7 +16,7 @@ fn app_with_sized_windows() -> App {
     app
 }
 
-/// How often each pane was given a size: every resize starts a new layout epoch.
+/// How often each pane was given another size: each starts a new layout epoch.
 fn layout_epochs(app: &App) -> std::collections::BTreeMap<u64, u64> {
     let panes = app.registry.windows.values().flat_map(|window| window.panes.iter());
     panes.map(|(id, pane)| (*id, pane.display_key().layout_epoch)).collect()
@@ -98,6 +98,11 @@ fn a_reload_places_the_status_line_before_it_resizes_panes() {
 
     reloaded.status_line.enabled = false;
     reloaded.font.size += 2.0;
+    for window in app.registry.windows.values_mut() {
+        // The rows that the strip gives back make this a new size.
+        let outer = sonicterm_ui::pane::Rect::new(0.0, 0.0, 640.0, 360.0);
+        window.test_pane_viewport = Some((outer, 10.0, 20.0));
+    }
     app.apply_new_config(reloaded);
     let twice = before.iter().map(|(id, epoch)| (*id, epoch + 2)).collect();
     assert_eq!(layout_epochs(&app), twice, "with a new font it still is one resize");

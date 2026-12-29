@@ -142,7 +142,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -390,7 +390,7 @@ a reproduction.
   was opened without them.
 - **Workflows use GitHub Actions platform limits without job or step
   `timeout-minutes` overrides.** This applies to CI, Performance comparison,
-  Terminal comparison, Upstream benchmarks, Release and Wiki publication.
+  Linux comparison, Terminal comparison, Upstream benchmarks, Release and Wiki publication.
   Local and native process deadlines are independent and remain required. Scripts that capture child-process output must bound and reap the
   child process tree so timeout evidence and checksums survive. Keep the timeout
   policy tests green when adding or renaming workflow jobs and steps.
@@ -411,6 +411,10 @@ a reproduction.
   - **Other projects' benchmarks:** `Upstream benchmarks` (`.github/workflows/upstream-benchmarks.yml`) runs kitty's
     and Alacritty's own benchmarks, unchanged, in SonicTerm and other terminals on macOS, Windows or Linux. Only a
     person starts it, for a published release. It gates nothing and is never pull-request evidence.
+  - **Linux:** `Linux comparison` (`.github/workflows/linux-comparison.yml`) compares two commits in S1, S2, S3,
+    S10, S12 and S13 (short) on X11 with software Vulkan. Only a person starts it. It gates nothing and ranks
+    nothing: Wayland and a GPU are not measured. Do not add a Linux job to
+    `perf.yml`; it must keep its 25-minute budget.
   - **When:** the before/after comparison starts only when the `perf` label is added to a
     pull request; no push starts it, of a branch or of a version tag. For merge
     evidence on a new head, remove and add the label again. It compares the merge

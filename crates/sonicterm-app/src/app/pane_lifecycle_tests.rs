@@ -74,6 +74,7 @@ fn pending_projection_keeps_the_committed_view_without_waiting() {
     let parser = pane.parser.clone();
     let mut busy = parser.lock();
     busy.resize(40, 10);
+    pane.display_resized();
     pane.resize_pty(id, 40, 10, (0, 0));
     assert!(pane.release_viewport());
     assert!(!pane.adopt_display_view(), "a busy local writer cannot advance the commit");

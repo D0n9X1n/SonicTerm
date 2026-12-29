@@ -94,6 +94,7 @@ impl PhaseMeter {
             allocations_per_frame: self.allocations,
             frame_counters,
             updates: self.updates,
+            sent_frames: None,
             s10_attribution: None,
             kitty_receipt: None,
             search_receipt: None,

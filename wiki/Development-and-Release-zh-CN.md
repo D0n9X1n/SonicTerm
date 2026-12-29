@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -131,7 +131,7 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 这张表在 CI 中由 `Performance comparison` 工作流在 GitHub 托管的 runner 上测量（见[CI 能测量什么](#ci-能测量什么)），
 从不在开发者的 Mac 上测量：桌面主机正在被使用，其输入、焦点变化与负载会使运行无效或放大噪声。本地运行只说明
 工具能够构建并正常工作。
-对比只在 macOS 与 Windows 上运行；在其他主机上脚本报告 `BLOCKED`（退出码 3）。
+对比在 macOS 与 Windows 上运行，也可在 GitHub 托管的 Linux runner 上运行（见[Linux 对比](#linux-对比)）；在其他主机上脚本报告 `BLOCKED`（退出码 3）。
 CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
 
 ### 与其他终端对比
@@ -139,7 +139,8 @@ CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本
 `scripts/terminal-compare.py`（需要 Python 3.10 或更高版本）在一台 Mac 上把 SonicTerm 与 Ghostty、kitty、Alacritty 和 WezTerm
 作对比。`fetch` 下载 `scripts/terminal-compare.json` 中固定的版本，SHA-256 不符就拒绝，并解包到一个
 空文件夹，不安装任何东西。`run` 依次打开每个终端，使用相同的网格、字体和请求的历史行数，在其中运行一个小程序。
-每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。`report` 输出包含中位数与范围的 Markdown 表格。加上 `--require-lead TAG` 时，
+每一轮的先后顺序都会改变：轮数等于终端数时，每个终端在每个位置各出现一次，每两个终端相邻两次；之后的轮次把顺序反转。空闲 CPU 测量两次，每次 `--idle-s` 秒：一次紧接在输出之后，一次从输出后
+`--rest-after-s` 秒（默认 16）开始，那时 SonicTerm 的光标不再闪烁。文件记录这两个时长。`report` 输出包含中位数与范围的 Markdown 表格。第二个空闲数字写在表格下方，从不计为一行。加上 `--require-lead TAG` 时，
 它检查 SonicTerm 是否为该版本，还会统计每个终端的最佳行数，列出 SonicTerm 落后的行，并且只有 SonicTerm 的最佳行数多于每个其他终端、且没有一行比上一个发布版本明显退步时才成功（见[发布流程](Release-Process-zh-CN#与其他终端对比)）。五轮怀疑有退步时，`run` 会再运行五轮，只包含两个 SonicTerm 版本。领先需要五轮，
 以及发布时所对比的每个终端，因此更短的对比从不表明领先。
 
@@ -285,6 +286,11 @@ S10 的 `stream` 阶段在 `result.json` 中记录 `updates`：其工作负载�
 次数（`--short` 时 300，完整长度时 1,200）。其他阶段都不写这个键。计时表为 S10/default 与 S10/sync 增加
 `stream presented frames per update (ratio)` 行：每次运行的 `presented_frames` 除以该次运行自己的 `updates`，从不除以常数，
 并像其他按运行统计的行一样汇总。harness 早于该字段的一侧显示 `n/a`，不显示变化；`updates` 不是正整数的结果无效。
+
+这些更新的发送方把自己的行为记录为 `sent_frames`，由此增加四行：`stream sent updates (fps)` 是实际发出的速率；
+`stream late updates (count)` 是晚了整个间隔才开始的更新数；`stream time in writes (ms)` 是写入耗时，终端已满时发送方在此等待；
+`stream sleep overrun (ms)` 是睡眠超时的总和。阅读呈现速率时要与发出的速率对照。macOS 完整长度运行与 Linux
+用 shell 循环播放帧，不记录这些内容。
 
 每个阶段的端点锁定之后（启动、每个测量阶段以及提前结束），harness 提取一次 App 的原始守卫关联记录，
 并把它流式写入 scratch 中的 `guard-correlation/<phase_index>-<phase_name>.json`：先写入 `.tmp`、fsync，再重命名，
@@ -450,6 +456,44 @@ caffeinate -dis python3 scripts/perf-compare.py --base <ref> --head <ref> --scen
   `blocked`。S3 的 READY 行与其 sentinel 行之间不恰好是计划的各行按 pane 宽度占据的行数（换行的行按其
   占据的每一行计数），或 sentinel 上方保留的、跨换行拼接的各行与 `bulk.txt` 的结尾不一致时，为 `blocked`。S9 的网格缺少其 fixture 输出的某个宽字符 token 时，为 `blocked`。窗口打开
   后 10 秒内没有帧呈现时，原因会把锁定或断开的会话列为可能的原因。
+
+### Linux 对比
+
+`Linux comparison` 工作流（`.github/workflows/linux-comparison.yml`）在托管的 Linux runner 上对比两个 commit。只有人能启动它。
+pull request、push 与 tag 都不会启动它，也没有任何流程等待它，它不占用 pull request 对比的 25 分钟预算：
+
+```bash
+gh workflow run linux-comparison.yml --ref <branch> -f base=<sha> -f head=<sha>
+```
+
+`head` 可以省略，此时取该次运行所在的 commit。两侧都使用 head 的 harness。工作流运行下面的命令，
+`perf-compare.py` 在 Linux 上也不接受更多内容：
+
+```bash
+python3 scripts/perf-compare.py --base <sha> --head <sha> --require-base --short --scenario S1 S2 S3 S10 S12 S13
+```
+
+只运行这六个默认变体，且始终带 `--short`。laps、计数器、分配统计、其他变体和更长的运行都是用法错误（退出码 2），
+`--smoke` 报告 `BLOCKED`。
+
+该 runner 没有 GPU，也没有显示器，因此对比表反映的是 X11 上的软件绘制。只能用它比较一个 commit 与另一个 commit。
+它不作任何排名：没有测量 Wayland 和真实 GPU。
+
+与 macOS 的不同之处：
+
+- **显示。** 脚本自行启动缩放为 1 的 `Xvfb` 和 Openbox 窗口管理器，并强制通过 Vulkan 使用 Mesa 的 lavapipe 驱动，从不使用继承来的
+  显示。无论以何种方式退出，它都会停止这两个进程；显示提前结束或无法停止时，对比失败。证据中的 `linux-display.json` 记录服务器、
+  驱动文件与软件包版本。不是 GitHub 托管 runner 的主机，或缺少工具的主机，在构建之前就报告 `BLOCKED`。
+- **焦点。** 不对前台应用采样。harness 在 GO 之前等待原生 X11 焦点，失去该焦点时以无效结束运行。S12 的遮挡窗口从不取得焦点，
+  指针停在屏幕角落，位于所有窗口之外。
+- **遮挡。** X11 在 2 秒内没有报告变化时，由 harness 自行发送 S12 的遮挡事件；`result.json` 的 `synthetic_occlusion` 会说明这一点。
+- **后端的证明。** 有效运行的 `result.json` 在 `linux` 下写明 `display_server` 与 `graphics_backend`，其日志写明适配器。
+  不是在 X11 上以软件 Vulkan 绘制的运行从不计入。
+- **内存。** 在每个检查点，脚本从 `/proc/<pid>/status` 读取 harness 的 `VmRSS`，显示为 `resident set from /proc`。
+- **Linux 无法提供的内容。** 对于 `footprint`、App 自身的 `process_resident_bytes`，以及 S10 已发送和迟到的更新，对比表输出 `n/a` 并
+  写明原因；后者是因为 Linux 的角色脚本用 shell 循环播放 S10 的帧。
+
+主机信息写明显示系统与图形后端。证据以 `linux-comparison-<run id>-<attempt>` 保留。
 
 ### 对比的执行过程
 
@@ -633,7 +677,10 @@ PR 与 Change。
   `2048`、`no_headroom`、`does_not_fit` 或 `evicted`。四个数值事实的变化比较中位数；fit 与最大字形块没有变化。
   早于这些事实构建的 base 显示 `n/a`。
 - S2 只在能把样本无歧义地归属到某一帧时才计入按键到呈现的延迟，并报告归属覆盖率；阅读延迟时
-  要同时看覆盖率。
+  要同时看覆盖率。延迟的终点是绘制回显的事件处理完毕，而不是回显出现在屏幕上。除中位数与 p95 外，表格还给出
+  最大值、按原因列出的没有对应帧的按键次数，以及以范围表示的 p99：这些按键一次按最快计，一次按最慢计。
+  约每 100 次中有超过 1 次没有对应帧时，范围没有上限数值。两侧范围重叠时，p99 保持未定。
+  `### Open checks` 列出所有既未通过也未失败的检查。p99 的结果不会使对比失败。
 - 当测试工具以 `perf-echo-trace` 构建且计数器开启时，S2/default 与 S2/flood 被记功的样本还会在 flush 发布处拆分
   （各部分的定义见[日志](Logging-zh-CN#s2-回显监视)）。测试工具的 `--list` 在每种构建中都声明
   `capabilities.latency_split_schema: 1`，其 `latency` 对象随之带有 `split_schema: 1`、`split_count`、
@@ -868,8 +915,10 @@ emoji 与 CJK 行、TUI 重绘流与 Sixel 图像，来自带哈希的 fixture�
 
 在 macOS 上，`S10` 和 `S10/sync` 的短运行每条流只启动一个写入进程。GO 后，角色脚本通过 scratch 目录内的符号链接
 无参数运行自己的 harness，仅为该命令设置 `SONICTERM_PERF_S10_PLAYER`，值为 `default` 或 `sync`。
-写入进程逐一核对 300 个帧文件与生成的字节，每帧写出并刷新后等待 16 毫秒，最后一帧也不例外。脚本只在成功时
-输出哨兵。启动和背压仍计入耗时。省去逐帧启动进程会改变输入速率，因此两侧必须使用相同的 harness 进行对比。
+写入进程先核对全部 300 个帧文件与生成的字节，然后才发送第一帧。之后按单调时钟每 20 毫秒开始一帧，60 Hz 的显示器和 Windows 控制台都能显示每一帧；逐帧刷新，并等完最后一个间隔。
+开始时间晚了 20 毫秒或更多的帧会顺延其余帧的计划，因此停顿之后不会出现一阵突发。
+写入进程会向 macOS 声明自己的节奏，否则系统会把它的休眠与其他定时器合并，推迟结束。Windows 程序按同样的计划发送帧。脚本只在成功时
+输出哨兵。启动和背压仍计入耗时。两侧必须使用相同的 harness 进行对比。
 macOS 的完整运行仍使用 1,200 帧的 shell 循环。
 
 在 Windows 上没有 shell 脚本运行负载。harness 二进制就是每个 pane 的程序：ConPTY 不带参数启动它，并把

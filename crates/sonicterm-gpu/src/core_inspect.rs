@@ -192,6 +192,12 @@ impl GpuRenderer {
     pub fn device_accepts_gpu_work(&self) -> bool {
         self.device_errors.accepts_gpu_work()
     }
+
+    /// How long the last frame blocked until the system handed it a surface texture to draw into.
+    #[must_use]
+    pub fn drawable_wait(&self) -> std::time::Duration {
+        self.drawable_wait
+    }
 }
 
 impl GpuRenderer {

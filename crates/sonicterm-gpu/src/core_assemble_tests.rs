@@ -12,7 +12,7 @@ fn overlay_ink_gate_controls_the_assembly_lookup() {
     assert!(compact.contains("letprevious=self.last_frame_key.as_ref();"));
     assert!(compact.contains(
         "letpartial_possible=partial_ink_possible(force_full&&!cpu_retained,degraded_whole,\
-         overlay_active,previous"
+         overlay_active&&!(cpu_retained&&preedit.is_some()),previous"
     ));
     assert!(compact.contains(
         "letcpu_retained=self.uses_windows_software_presenter()\
@@ -951,6 +951,7 @@ fn steady_redraw_edit_handoff_reuses_layers_and_receipts() {
             receipts,
             recolor: crate::cursor::RecolorRecord::default(),
             tab_ink: crate::cursor::RecolorBounds::Empty,
+            preedit_ink: crate::cursor::RecolorBounds::Empty,
             #[cfg(windows)]
             software_area: None,
         };

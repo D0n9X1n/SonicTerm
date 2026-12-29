@@ -80,14 +80,14 @@ pub(super) fn spawn_writer_thread(
                         // When: sensitive_ready is reported, its custody travels with the bytes.
                         sensitive.try_recv().map(|reply| {
                             let (bytes, custody) = reply.into_parts();
-                            (bytes, true, Some(custody))
+                            (Bytes::from(bytes), true, Some(custody))
                         })
                     } else {
                         // When: neither input nor a sensitive reply is ready, `reply_wake` is.
                         let _ = reply_wake.try_recv();
                         match next_reply(&replies, &turn) {
                             Ok(reply) => reply
-                                .map(|bytes| (bytes, true, None))
+                                .map(|bytes| (Bytes::from(bytes), true, None))
                                 .ok_or(crossbeam_channel::TryRecvError::Empty),
                             Err(error) => {
                                 // When: next_reply fails, no reply can follow, and only input is served.

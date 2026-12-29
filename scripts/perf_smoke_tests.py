@@ -263,6 +263,7 @@ class SmokeTests(unittest.TestCase):
                     perf.shutil.rmtree(evidence)
 
     def test_a_host_that_cannot_run_the_smoke_is_blocked(self):
+        # Linux runs comparisons, which start their own display; the smoke has none, so it stays blocked there.
         for platform_name in ("linux", "freebsd"):
             with self.subTest(platform=platform_name), mock.patch.object(perf.sys, "platform", platform_name), \
                     contextlib.redirect_stdout(io.StringIO()):
