@@ -97,7 +97,8 @@ pub(crate) struct RowPlacement<'edges> {
 /// built rectangles before records existed: cell origin, raster offset (natural position),
 /// shaping offset, marker fit when eligible, device-pixel snap, then NDC. A block fills the
 /// columns it spans: on the GPU at the fractional cell height, on the software presenter at the
-/// integer target its tile was rasterized for.
+/// integer target its tile was rasterized for. The software presenter draws a glyph from a whole
+/// pixel, so its rectangle starts there too, and a part cut from it later keeps its pixels.
 pub(crate) fn project_row_glyph(
     glyph: &sonicterm_text::row_glyph_cache::RowGlyph,
     at: &RowPlacement<'_>,
@@ -156,6 +157,13 @@ pub(crate) fn project_row_glyph(
             };
             sonicterm_render_model::geometry::snap_to_device_pixels(fitted, 1.0)
         }
+    };
+    let rect = if software_presenter {
+        let pixel = |origin| crate::software_frame::stabilize_half_pixel_origin(origin).round();
+        (pixel(rect.0), pixel(rect.1), rect.2, rect.3)
+    } else {
+        // When: `software_presenter` is false, the GPU samples the glyph at its fractional origin.
+        rect
     };
     GlyphInstance {
         rect: px_to_ndc(rect.0, rect.1, rect.2, rect.3, surface_width_px, surface_height_px),

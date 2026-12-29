@@ -778,8 +778,8 @@ fn texel_floor(coordinate: f32) -> f32 {
     (coordinate + TEXEL_EDGE_SNAP).floor()
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn stabilize_half_pixel_origin(value: f32) -> f32 {
+/// The glyph origin whose rounding is the pixel a glyph starts on.
+pub(crate) fn stabilize_half_pixel_origin(value: f32) -> f32 {
     // NDC reconstruction can place one shared half-pixel edge on opposite sides
     // of `round` for different glyph heights; recover only that numerical noise.
     let nearest_half = (value * 2.0).round() * 0.5;

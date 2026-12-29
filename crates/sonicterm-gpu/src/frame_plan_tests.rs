@@ -220,7 +220,7 @@ pub(super) fn tall_live_pane() -> PaneMetadata {
 
 /// A recolor record over `rect`.
 pub(super) fn recolored(rect: PixelRect, hash: u64) -> RecolorRecord {
-    RecolorRecord { bounds: RecolorBounds::Rect(rect), hash, ..Default::default() }
+    RecolorRecord { bounds: RecolorBounds::Rect(rect), hash }
 }
 
 /// The tall glyph a block cursor at slot 5 recolors, reaching y=72 above the cursor row.

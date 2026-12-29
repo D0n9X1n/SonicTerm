@@ -704,7 +704,7 @@ impl FallbackFixture {
         let slot_zero = crate::cursor::RecolorBounds::Rect(strip_records(6)[0].expect("strip"));
         let (previous_recolor, previous_tab_ink) = match widening {
             Widening::Recolor => (
-                crate::cursor::RecolorRecord { bounds: slot_zero, hash: 1, ..Default::default() },
+                crate::cursor::RecolorRecord { bounds: slot_zero, hash: 1 },
                 crate::cursor::RecolorBounds::Empty,
             ),
             Widening::TabInk => (crate::cursor::RecolorRecord::default(), slot_zero),

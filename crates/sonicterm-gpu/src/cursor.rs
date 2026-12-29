@@ -44,8 +44,6 @@ pub struct RecolorRecord {
     pub bounds: RecolorBounds,
     /// Order-sensitive digest of every recolored instance; 0 when nothing was recolored.
     pub hash: u64,
-    /// Where the glyphs cut to recolor only a part of them draw whole.
-    pub cut: RecolorBounds,
 }
 
 impl RecolorRecord {
@@ -56,21 +54,13 @@ impl RecolorRecord {
             (0, hash) | (hash, 0) => hash,
             (first, second) => mix_hash(first, second),
         };
-        Self { bounds: self.bounds.merge(other.bounds), hash, cut: self.cut.merge(other.cut) }
-    }
-
-    /// Every pixel the CPU presenter can draw differently for these recolors. It moves a glyph that
-    /// starts between two pixels onto one of them, and a cut part starts at the cut instead, so a
-    /// cut can also change the glyph's columns that keep their color.
-    #[cfg(any(windows, test))]
-    pub(crate) fn software_bounds(self) -> RecolorBounds {
-        self.bounds.merge(self.cut)
+        Self { bounds: self.bounds.merge(other.bounds), hash }
     }
 
     /// Record one recolored glyph drawn at `glyph_px` (`x, y, w, h`, finite surface pixels).
     fn note_glyph(&mut self, glyph: &GlyphInstance, glyph_px: (f32, f32, f32, f32)) {
-        let bounds = RecolorBounds::Rect(outward_rect(glyph_px));
-        let instance = Self { bounds, hash: glyph_hash(glyph), cut: RecolorBounds::Empty };
+        let instance =
+            Self { bounds: RecolorBounds::Rect(outward_rect(glyph_px)), hash: glyph_hash(glyph) };
         *self = self.merge(instance);
     }
 
@@ -437,11 +427,6 @@ fn recolor_span(
                 Some((base, parts)) if glyph.flags[0] < 0.5 => {
                     let outside =
                         recolor_glyph_part(glyph, target, (sw, sh), bg_rgba, CutEdges::Columns);
-                    if outside.iter().any(Option::is_some) {
-                        // The glyph now draws in parts, so its whole extent is noted beside them.
-                        record.cut =
-                            record.cut.merge(RecolorBounds::Rect(outward_rect(glyph_rect)));
-                    }
                     parts.extend(outside.into_iter().flatten().map(|part| (*base + offset, part)));
                     // Only the recolored part changed, as its outside parts draw as before; a glyph
                     // with no pixel centre in the snapped target kept its color and is not noted.

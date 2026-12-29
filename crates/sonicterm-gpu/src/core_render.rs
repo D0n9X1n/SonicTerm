@@ -435,12 +435,7 @@ impl GpuRenderer {
         plan.software_area(crate::frame_plan::SoftwareEvidence {
             row_ink: &self.row_ink,
             certified,
-            drawn: [
-                self.last_recolor.software_bounds(),
-                recolor.software_bounds(),
-                self.last_preedit_ink,
-                preedit_ink,
-            ],
+            drawn: [self.last_recolor.bounds, recolor.bounds, self.last_preedit_ink, preedit_ink],
         })
     }
 

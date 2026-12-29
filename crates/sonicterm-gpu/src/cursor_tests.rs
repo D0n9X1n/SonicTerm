@@ -783,7 +783,7 @@ fn a_clipped_cursor_recolors_and_records_only_its_cell_of_a_wide_glyph() {
 /// A block cursor clips a glyph to its cell's columns only: the ink of a glyph under the cursor
 /// that rises above the cursor row is recolored with it, and the repaint record covers that ink, so
 /// the planner's damage reaches it. A two-cell glyph is cut once, at the cell's left edge, into
-/// full-height column parts, and its whole extent is recorded beside them; a one-cell glyph of the same height is recolored whole, uncut.
+/// full-height column parts; a one-cell glyph of the same height is recolored whole, uncut.
 #[test]
 fn a_clipped_cursor_recolors_and_records_a_glyph_rising_above_its_row() {
     // A power-of-two surface, so every pixel edge survives the NDC round trip exactly.
@@ -817,11 +817,8 @@ fn a_clipped_cursor_recolors_and_records_a_glyph_rising_above_its_row() {
     let other = PixelRect { x: 0, y: 16, w: 10, h: 32 };
     assert_eq!((wide[1].color, pixel_rect(&wide[1])), (INK, other), "the other cell's columns");
     assert_eq!(record.bounds, RecolorBounds::Rect(column), "the record reaches the ink above");
-    let whole = PixelRect { x: 0, y: 16, w: 20, h: 32 };
-    assert_eq!(record.cut, RecolorBounds::Rect(whole), "and keeps the extent of the cut glyph");
 
     let (narrow, record) = clip(glyph_px(10.0, 16.0, 10.0, 32.0, surface));
     assert_eq!((narrow.len(), narrow[0].color), (1, MARK), "a one-cell glyph is recolored uncut");
     assert_eq!(record.bounds, RecolorBounds::Rect(column), "and recorded whole");
-    assert_eq!(record.cut, RecolorBounds::Empty, "no glyph was cut");
 }

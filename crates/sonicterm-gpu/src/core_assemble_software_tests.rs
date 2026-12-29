@@ -319,12 +319,7 @@ impl Window {
                 let area = plan.software_area(crate::frame_plan::SoftwareEvidence {
                     row_ink: &self.ink,
                     certified: fits && missing.is_empty() && self.missing.is_empty(),
-                    drawn: [
-                        self.recolor.software_bounds(),
-                        recolor.software_bounds(),
-                        self.composed_ink,
-                        composed_ink,
-                    ],
+                    drawn: [self.recolor.bounds, recolor.bounds, self.composed_ink, composed_ink],
                 });
                 let receipts = match ended {
                     Ok(receipts) if plan.mode != RenderMode::Partial || area.is_some() => receipts,
