@@ -78,16 +78,16 @@ class PercentileTests(unittest.TestCase):
 class ProbeTests(unittest.TestCase):
     """The real probe in a pseudo-terminal whose other end answers as each case needs."""
 
-    def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True, resize_before_memory=()):
+    def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True, resize_before_memory=(),
+              pixels_after_s=0.0):
         """Run one probe. `answer` maps the query count and its cell to the reported cell, or None;
-        `resizes` maps a query count to the widths the window takes before that answer. A pair is a width and
-        that of a cell in pixels, which is unknown otherwise."""
+        `resizes` maps a query count to the widths the window takes before that answer. The terminal knows
+        the size of a cell in pixels `pixels_after_s` seconds after it starts the probe."""
         import fcntl
         import pty
         import termios
 
-        def resize(width):
-            columns, cell_px = width if isinstance(width, tuple) else (width, 0)
+        def resize(columns, cell_px=8):
             fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, columns * cell_px, 32 * cell_px))
 
         with tempfile.TemporaryDirectory() as folder:
@@ -98,7 +98,8 @@ class ProbeTests(unittest.TestCase):
             child, terminal = pty.fork()
             if child == 0:
                 os.execv(sys.executable, argv)
-            resize(120)
+            pixels_at = time.monotonic() + pixels_after_s if pixels_after_s else None
+            resize(120, 0 if pixels_at else 8)
             os.set_blocking(terminal, False)
             pending, count, status, deadline = b"", 0, None, time.monotonic() + 60
             query = re.compile(rb"\x1b\[(\d+);(\d+)H\x1b\[6n")
@@ -106,6 +107,8 @@ class ProbeTests(unittest.TestCase):
                 while status is None and time.monotonic() < deadline:
                     ended, code = os.waitpid(child, os.WNOHANG)
                     status = code if ended else None
+                    if pixels_at and time.monotonic() >= pixels_at:
+                        pixels_at = resize(120)
                     if acknowledge:
                         for marker in Path(folder).glob("probe.json.*-*"):
                             if marker.suffix != ".seen":
@@ -155,12 +158,8 @@ class ProbeTests(unittest.TestCase):
 
     def test_a_pixel_size_that_arrives_late_does_not_spoil_the_run(self):
         """A terminal may start the program before its window knows the size of a cell. The system reports that
-        size as a resize, though no column or row moved."""
-        self.assertNotIn("error", self.drive(resizes={5: [(120, 8)]}))
-        # The window was put back at its pixel size too, so the columns did move.
-        for widths in ([(120, 8), (80, 8), (120, 8)], [(80, 8)]):
-            with self.subTest(widths=widths):
-                self.assertIn("grid changed", self.drive(resizes={5: widths})["error"])
+        size as a resize, so the probe waits for it before it watches."""
+        self.assertNotIn("error", self.drive(pixels_after_s=1))
 
     def test_an_answer_for_another_cell_is_refused(self):
         """A late or invented report would otherwise make an unanswered query look instant."""
@@ -197,6 +196,9 @@ class MeasureTests(unittest.TestCase):
 
             def resized(self):
                 return False
+
+            def settled(self):
+                return True
 
             drop_input = watch_resizes = request_grid = lambda self: None
 

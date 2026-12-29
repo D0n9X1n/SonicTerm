@@ -19,7 +19,7 @@ same grid and the same font. Our own benchmark also sends every terminal the sam
 
 These are the numbers of our own script, `scripts/terminal-compare.py`.
 
-🟢 marks the best median in a row. The range of all runs is in brackets. Compare numbers within one
+🟢 marks the best median in a row. The range of the rounds in which every terminal finished is in brackets. Compare numbers within one
 table only, because the machines differ.
 
 Both tables come from the release's own five rounds, with the packages it published. On the Mac one SonicTerm
@@ -55,10 +55,10 @@ From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52397
 cases, uses the least CPU both while printing and while idle, and has the lowest peak memory.
 
 - **Letters with accents:** Windows Terminal reads `combining` two and a half times as fast.
-- **Wrapped lines:** second. Windows Terminal is ahead by 5%.
+- **Wrapped lines:** second. Windows Terminal is ahead by 4%.
 - **Answers:** SonicTerm is first at p99. WezTerm is ahead by 0.005 ms at p50.
 - **Memory after the run:** second. Windows Terminal holds 2 MiB less.
-- **Close rows:** Unicode output is close to Windows Terminal: the ranges overlap and the medians differ by 4%.
+- **Close rows:** Unicode output is close to Windows Terminal: the ranges overlap and the medians differ by 3%.
   Peak memory is close too, but SonicTerm used less in every round.
 - **WezTerm and Rio:** here the processor stands in for the missing GPU, which is a likely reason for their
   low output speed. These numbers do not show how they do on a computer with a GPU.
@@ -93,7 +93,7 @@ cases, uses the least CPU for them, gives the quickest answers, and has the lowe
 
 - **Ranges:** a hosted Mac is a small, shared virtual machine, so runs differ a lot and most ranges
   overlap. A close row, such as `controls` or `region`, can turn out the other way in a single run.
-- **Long control strings:** second. Ghostty is ahead by 17% in `strings`, and by less than 1% in `controls`.
+- **Long control strings:** second. Ghostty is ahead by 18% in `strings`, and by less than 1% in `controls`.
 - **Idle CPU:** behind Ghostty and Alacritty, and ahead of WezTerm.
 - **Memory after the run:** second. Ghostty holds 2% less.
 

@@ -153,29 +153,24 @@ class Console:
     def size(self):
         return tuple(os.get_terminal_size(1))
 
+    def settled(self):
+        """Whether the window has the common grid and told its size in pixels. A terminal may start the program
+        before it knows that size, and the system reports it as one more resize."""
+        import fcntl
+        import termios
+        rows, columns, width_px, height_px = struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8)))
+        return (columns, rows) == (COLS, ROWS) and width_px > 0 and height_px > 0
+
     def request_grid(self):
         self.write(f"\x1b[8;{ROWS};{COLS}t".encode())
 
     def watch_resizes(self):
-        window = self.window()
-
         def note(_number, _frame):
-            # A terminal may learn the size of a cell in pixels after it started the program, and the system
-            # signals that as a resize too. A window put back before this runs has its old pixels again.
-            nonlocal window
-            before, window = window, self.window()
-            if window[:2] != before[:2] or window == before:
-                self.resizes += 1
+            self.resizes += 1
         signal.signal(signal.SIGWINCH, note)
 
-    def window(self):
-        """The rows, columns, width and height in pixels that the terminal device reports."""
-        import fcntl
-        import termios
-        return struct.unpack("HHHH", fcntl.ioctl(1, termios.TIOCGWINSZ, bytes(8)))
-
     def resized(self):
-        """Whether the grid changed since `watch_resizes`, even if it was put back."""
+        """Whether the window was resized since `watch_resizes`, even if it was put back."""
         return self.resizes > 0
 
 
@@ -218,10 +213,11 @@ def check_grid(console):
 
 
 def wait_for_grid(console):
-    """Ask for the common grid and wait until the window has it."""
+    """Ask for the common grid and wait until the window has it. A terminal that never tells its size in pixels
+    is measured after the wait."""
     console.request_grid()
     deadline = time.monotonic() + 5
-    while console.size() != (COLS, ROWS) and time.monotonic() < deadline:
+    while not console.settled() and time.monotonic() < deadline:
         time.sleep(0.05)
 
 

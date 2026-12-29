@@ -156,6 +156,10 @@ class Console:
         while self.read(0):
             pass
 
+    def settled(self):
+        """Whether the window has the common grid. A console has no size in pixels to wait for."""
+        return self.size() == (core.COLS, core.ROWS)
+
     def watch_resizes(self):
         self.drop_input()
         self.sizes.clear()
