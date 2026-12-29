@@ -172,6 +172,8 @@ pub struct McpShared {
     pub sessions: agents::LiveSessions,
     /// Set to stop the listener and every connection.
     pub(crate) stopped: AtomicBool,
+    /// Wakes the listener, which sleeps without a timeout, when `stop` drops it. `None` without a listener.
+    pub(crate) listener_stop: Mutex<Option<ListenerStop>>,
     /// Whether a wake-up is already queued, so a burst of requests wakes the loop once.
     pub(crate) wake_pending: AtomicBool,
     /// Wakes the event loop; `None` in tests, where the inbox is drained directly. The lock
@@ -232,6 +234,7 @@ impl McpShared {
             program_status_text: AtomicBool::new(false),
             sessions: agents::LiveSessions::default(),
             stopped: AtomicBool::new(false),
+            listener_stop: Mutex::new(None),
             wake_pending: AtomicBool::new(false),
             sink: Mutex::new(sink),
             connections: AtomicU64::new(0),
@@ -350,6 +353,7 @@ impl McpShared {
     // Ordering: stopped Release publishes the stop before the generation AcqRel bump; readers Acquire both.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        drop(self.listener_stop.lock().take());
         self.generation.fetch_add(1, Ordering::AcqRel);
         self.sessions.tokens.reissue();
         self.wake_waiters();
@@ -915,6 +919,13 @@ pub type EndpointGuard = endpoint_unix::SocketGuard;
 /// What keeps a bound endpoint's discovery record in place; dropping it removes the record.
 #[cfg(windows)]
 pub type EndpointGuard = Option<endpoint_windows::DiscoveryGuard>;
+
+/// What wakes this platform's listener once dropped.
+#[cfg(unix)]
+pub(crate) use endpoint_unix::ListenerStop;
+/// What wakes this platform's listener once dropped.
+#[cfg(windows)]
+pub(crate) use endpoint_windows::ListenerStop;
 
 /// Open this platform's endpoint and start its listener thread; returns the endpoint's path or
 /// pipe name, published to panes as `SONICTERM_CONTROL`, and its guard.

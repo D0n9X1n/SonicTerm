@@ -15,7 +15,6 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +22,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_IO_PENDING,
     ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL,
-    INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_TIMEOUT, WIN32_ERROR,
+    INVALID_HANDLE_VALUE, STILL_ACTIVE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
@@ -43,16 +42,16 @@ use windows::Win32::System::Pipes::{
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
-    WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken, SetEvent,
+    WaitForMultipleObjects, WaitForSingleObject, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use super::server::{spawn_connection, Transport, READ_POLL, WRITE_DEADLINE};
 use super::McpShared;
 
-/// How often the listener checks the stop flag while it waits for a client.
-const ACCEPT_POLL: Duration = Duration::from_millis(100);
+/// How long the listener pauses after a failed accept, so a lasting failure cannot spin it.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// The pipe's buffer size in each direction.
 const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 
@@ -574,11 +573,31 @@ pub(crate) fn start(shared: &Arc<McpShared>) -> io::Result<(String, Option<Disco
             None
         }
     };
+    let (stop, stopped) = stop_signal()?;
+    *shared.listener_stop.lock() = Some(stop);
     let shared = Arc::clone(shared);
     std::thread::Builder::new().name("sonicterm-mcp-listen".into()).spawn(move || {
-        accept_loop(&shared, &wide, &security, first);
+        accept_loop(&shared, &wide, &security, &stopped, first);
     })?;
     Ok((name, guard))
+}
+
+/// Sets the event the listener watches once dropped.
+pub(crate) struct ListenerStop(Arc<OwnedHandle>);
+
+// Lifecycle: ListenerStop drop calls SetEvent; the event stays set, so a later wait returns at once.
+impl Drop for ListenerStop {
+    fn drop(&mut self) {
+        let _ =
+            // SAFETY: the event is a live handle that this value shares with the listener.
+            unsafe { SetEvent(self.0 .0) };
+    }
+}
+
+/// A stop signal and the event that [`wait_for_client`] watches.
+pub(crate) fn stop_signal() -> io::Result<(ListenerStop, Arc<OwnedHandle>)> {
+    let event = Arc::new(new_event()?);
+    Ok((ListenerStop(Arc::clone(&event)), event))
 }
 
 /// Wait for a client on `pending`, hand it to a connection, and open the next instance, until the
@@ -587,6 +606,7 @@ fn accept_loop(
     shared: &Arc<McpShared>,
     name: &HSTRING,
     security: &PipeSecurity,
+    stopped: &OwnedHandle,
     first: OwnedHandle,
 ) {
     let mut pending = Some(first);
@@ -596,31 +616,30 @@ fn accept_loop(
             Err(error) => {
                 // When: `create_instance` failed, the `error` is logged and the loop retries.
                 tracing::warn!(target: "mcp", %error, "pipe instance could not be created");
-                std::thread::sleep(ACCEPT_POLL);
+                std::thread::sleep(ACCEPT_RETRY);
                 continue;
             }
         };
-        match wait_for_client(&shared.stopped, &pipe) {
+        match wait_for_client(stopped, &pipe) {
             Ok(true) => match transport(pipe) {
                 Ok(transport) => spawn_connection(shared, transport),
                 Err(error) => tracing::warn!(target: "mcp", %error, "connection setup failed"),
             },
             Ok(false) => {
-                // When: `wait_for_client` saw the stop flag (`false`), the listener ends.
+                // When: `wait_for_client` saw the stop event (`false`), the listener ends.
                 return;
             }
             Err(error) => {
                 // A failed wait is logged and the loop retries after a pause.
                 tracing::warn!(target: "mcp", %error, "accept failed");
-                std::thread::sleep(ACCEPT_POLL);
+                std::thread::sleep(ACCEPT_RETRY);
             }
         }
     }
 }
 
-/// Wait for a client to open `pipe`; `Ok(false)` means `stopped` was set first.
-// Ordering: stopped Acquire pairs with the Release store in `McpShared::stop`; read alone.
-pub(crate) fn wait_for_client(stopped: &AtomicBool, pipe: &OwnedHandle) -> io::Result<bool> {
+/// Sleep until a client opens `pipe`; `Ok(false)` means the event `stopped` was set first.
+pub(crate) fn wait_for_client(stopped: &OwnedHandle, pipe: &OwnedHandle) -> io::Result<bool> {
     let event = new_event()?;
     // Windows writes completion state into `overlapped`, so it is mutable storage, borrowed
     // through a raw pointer for the call and read only through that pointer's place afterwards.
@@ -643,16 +662,18 @@ pub(crate) fn wait_for_client(stopped: &AtomicBool, pipe: &OwnedHandle) -> io::R
             return Err(io_error(&error));
         }
         Err(_) => {
-            // When: the `issued` connect is pending, the wait below polls it.
+            // When: the `issued` connect is pending, the wait below ends with it or the stop event.
         }
     }
-    while !signalled(&overlapped, ACCEPT_POLL) {
-        if stopped.load(Ordering::Acquire) {
-            // When: `stopped` was set before a client came, the connect is cancelled.
-            // A client that won the race with the cancel is dropped with the instance.
-            let _ = cancel(pipe.0, &overlapped);
-            return Ok(false);
-        }
+    let outcome =
+        // SAFETY: both events are live for the whole call: `event` is owned here, `stopped` by the caller.
+        unsafe { WaitForMultipleObjects(&[overlapped.hEvent, stopped.0], false, INFINITE) };
+    if outcome != WAIT_OBJECT_0 {
+        // When: `outcome` is not the connect, the server stopped or the wait failed, and the connect is cancelled.
+        let failure = (outcome == WAIT_FAILED).then(io::Error::last_os_error);
+        // A client that won the race with the cancel is dropped with the instance.
+        let _ = cancel(pipe.0, &overlapped);
+        return failure.map_or(Ok(false), Err);
     }
     reap(pipe.0, &overlapped).map(|_| true).map_err(|error| io_error(&error))
 }

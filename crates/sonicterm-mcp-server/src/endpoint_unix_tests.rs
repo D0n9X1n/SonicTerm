@@ -179,3 +179,41 @@ fn a_started_server_answers_and_cleans_up() {
     drop(endpoint.guard);
     assert!(!path.exists(), "the socket outlived the server");
 }
+
+/// The wait has no timeout: only a client or a stop ends it, and a stop given before the wait counts too.
+#[test]
+fn the_listener_sleeps_until_a_client_or_a_stop() {
+    let scratch = tempfile::tempdir().unwrap();
+    let socket = scratch.path().join("wait.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (stop, stopped) = stop_signal().unwrap();
+    let client = UnixStream::connect(&socket).unwrap();
+    assert!(wait_for_client(&listener, &stopped).unwrap());
+    drop((listener.accept().unwrap(), client));
+
+    let (ended, end) = std::sync::mpsc::channel();
+    let sleeper = std::thread::spawn(move || {
+        ended.send(wait_for_client(&listener, &stopped).unwrap()).unwrap();
+        wait_for_client(&listener, &stopped).unwrap()
+    });
+    assert!(end.recv_timeout(Duration::from_millis(50)).is_err(), "nothing happened yet");
+    drop(stop);
+    assert!(!end.recv_timeout(Duration::from_secs(5)).unwrap());
+    assert!(!sleeper.join().unwrap(), "a wait after the stop returns at once");
+}
+
+/// Stopping a server ends its listener thread, which otherwise sleeps for good and keeps the shared state.
+#[test]
+fn a_stopped_server_ends_its_sleeping_listener() {
+    let scratch = tempfile::tempdir().unwrap();
+    let shared = McpShared::new(McpControl::Off, None);
+    let _endpoint =
+        start_in(&shared, &scratch.path().canonicalize().unwrap().join("control")).unwrap();
+    assert_eq!(Arc::strong_count(&shared), 2, "the listener holds the state");
+    shared.stop();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&shared) > 1 {
+        assert!(std::time::Instant::now() < deadline, "the listener still runs");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
