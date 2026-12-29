@@ -7,6 +7,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 import perf_attribution_schema
 import perf_guard_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_settings
 import perf_timeline_schema
 
@@ -655,6 +656,8 @@ def validate_result(data: object, harness_hash: str, process_exit_code: int | No
         # trusted; a macOS row counts only when that record shows the hardware path.
         host = "Windows" if platform_name == "win32" else "macOS"
         problems.append(f"a valid {host} result has no presenter")
+    if platform_name == "linux" and status == "valid":
+        problems.extend(perf_linux_validation.result_problems(data))
     if data.get("trim_experiment") not in (None, perf_metrics.TRIM_EXPERIMENT):
         problems.append(f"trim_experiment is {data.get('trim_experiment')!r}, not null or {perf_metrics.TRIM_EXPERIMENT!r}")
     after_hook = data.get("trim_seq_after_hook")

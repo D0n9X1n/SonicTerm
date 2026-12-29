@@ -19,7 +19,6 @@ import perf_home
 import perf_latency_schema
 import perf_outcomes
 import perf_processes
-import perf_report
 import perf_scenarios
 import perf_sets
 import perf_settings
@@ -120,6 +119,8 @@ def case_verdict(case: SmokeCase, kind: str, reasons: Sequence[str]) -> tuple[st
     if case.expected == "invalid" and kind == "valid":
         return "fail", ["the role program exited, yet the run ended valid"]
     return perf_outcomes.smoke_verdict(kind), list(reasons)
+# The hosts whose gate runs the smoke; a Linux run needs the display only a comparison starts.
+SMOKE_PLATFORMS = ("darwin", "win32")
 EVIDENCE_PREFIX = "sonicterm-perf-evidence-"
 
 
@@ -207,12 +208,15 @@ def list_scenarios(gate, binary: Path, log_dir: Path, index: int) -> list[perf_s
     return perf_scenarios.parse_scenario_list(text)
 
 
-def production_host(gate) -> perf_outcomes.Host:
-    """The real collaborators: this host's process table, bounded lsappinfo and the user's SonicTerm home."""
+def production_host(gate, environ: Mapping[str, str] = os.environ) -> perf_outcomes.Host:
+    """The real collaborators: this host's process table, bounded lsappinfo and the user's SonicTerm home.
+
+    `environ` is what each run inherits: this process's own, or on Linux the one that names the owned display.
+    """
     runner = gate.SMOKE_RUNNER.run_command
     excluded = (os.getsid(0),) if hasattr(os, "getsid") else ()
     return perf_outcomes.Host(gate, perf_processes.make_process_table(), lambda argv, timeout_s: perf_focus.bounded_command(runner, argv, timeout_s),
-                perf_home.sonicterm_home(os.environ), Path(tempfile.gettempdir()), set(), dict(os.environ),
+                perf_home.sonicterm_home(environ), Path(tempfile.gettempdir()), set(), dict(environ),
                 excluded_sids=excluded, platform=sys.platform,
                 front_sample=perf_focus.sample_foreground if sys.platform == "win32" else None)
 
@@ -264,8 +268,8 @@ def smoke_main(environ: Mapping[str, str] = os.environ, runner: Callable[[Path],
     A pass also keeps it when a delivery replay was retried, and exports REPLAY_RETRIED_ENV so CI uploads every
     attempt's record, text and log; only an unretried pass removes the evidence.
     """
-    if sys.platform not in perf_report.RUN_PLATFORMS:
-        print("[perf-smoke] BLOCKED: the harness runs only on macOS and Windows", flush=True)
+    if sys.platform not in SMOKE_PLATFORMS:
+        print("[perf-smoke] BLOCKED: the smoke runs only on macOS and Windows", flush=True)
         return perf_settings.EXIT_BLOCKED
     evidence = Path(tempfile.mkdtemp(prefix=EVIDENCE_PREFIX))
     github_env = environ.get("GITHUB_ENV")

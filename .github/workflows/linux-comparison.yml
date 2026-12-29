@@ -1,0 +1,94 @@
+name: Linux comparison
+
+# Compares two commits of SonicTerm on a hosted Linux runner, with scripts/perf-compare.py. Only a person starts
+# it: no pull request, push or tag does, no check and no release waits for it, and its time is outside the
+# 25-minute budget of the pull-request comparison.
+#
+# The runner has no GPU and no display. The script starts its own X11 server (Xvfb) and draws through Mesa's
+# software Vulkan driver, so the table shows software drawing on X11. It ranks nothing, and Wayland is not measured.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: The commit or tag to compare against, such as the pull request's merge base
+        required: true
+        type: string
+      head:
+        description: The commit or tag to measure, whose harness both sides use; the ref this run starts from when empty
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-comparison-${{ inputs.base }}-${{ inputs.head || github.sha }}
+  cancel-in-progress: false
+
+# The profile the pull-request comparison builds with, the same for both sides.
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+
+jobs:
+  compare:
+    name: Linux before/after comparison
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The full history, so both commits are in the clone for their worktrees.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+
+      # The build libraries, then what the private display needs, the shell each pane runs, and a monospace font.
+      - name: Install native dependencies and the display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libcairo2-dev libfontconfig1-dev libwayland-dev libx11-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-0 mesa-vulkan-drivers libvulkan1 \
+            xvfb x11-utils openbox xdotool zsh fonts-dejavu-core
+
+      # The script starts and stops the display, bounds every build and run, and fails when either side cannot
+      # build or fill its runs.
+      - name: Compare the base and the head
+        env:
+          BASE_REF: ${{ inputs.base }}
+          HEAD_REF: ${{ inputs.head || github.sha }}
+          PERF_JOB_NAME: Linux before/after comparison
+          PERF_SHARD: linux
+        run: |
+          python3 scripts/perf-compare.py --base "$BASE_REF" --head "$HEAD_REF" --require-base --short \
+            --scenario S1 S2 S3 S10 S12 S13 --out "$RUNNER_TEMP/perf-comparison"
+
+      - name: Publish the table in the job summary
+        if: always()
+        run: |
+          table="$RUNNER_TEMP/perf-comparison/comparison.md"
+          if [ -f "$table" ]; then
+            cat "$table" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "No comparison.md: the comparison stopped before writing it; see the step log." >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The runner is discarded, so this is the only copy of each run's result, App log and display record.
+      - name: Upload the comparison evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/perf-comparison
+          if-no-files-found: warn

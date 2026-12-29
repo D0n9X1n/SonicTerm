@@ -22,13 +22,15 @@ fn request() -> RunArgs {
 #[test]
 fn only_the_managed_short_default_workloads_can_open_a_linux_window() {
     // The shared parser also accepts Mac variants, abbreviated hashes and allocation runs.
-    for scenario in ["S2", "S3", "S7"] {
-        assert!(check_request(&RunArgs { scenario, ..request() }, None).is_ok());
+    for scenario in ["S1", "S2", "S3", "S7", "S10", "S12", "S13"] {
+        assert!(check_request(&RunArgs { scenario, ..request() }, None).is_ok(), "{scenario}");
     }
     assert!(check_request(&request(), Some(|| 0)).is_err());
     for rejected in [
-        RunArgs { scenario: "S1", ..request() },
+        RunArgs { scenario: "S11", ..request() },
         RunArgs { variant: "spawn", ..request() },
+        RunArgs { scenario: "S1", variant: "startup", ..request() },
+        RunArgs { scenario: "S10", variant: "sync", ..request() },
         RunArgs { managed: false, ..request() },
         RunArgs { short: false, ..request() },
         RunArgs { laps: true, ..request() },
@@ -219,10 +221,19 @@ fn markers_bind_the_same_native_identity_and_monotonic_interval_as_the_report() 
         }
         assert_eq!(
             state.document(),
-            json!({"window":window,"go_ns":200,"end_ns":300,
+            json!({"window":window,"display_server":"x11","graphics_backend":null,"go_ns":200,"end_ns":300,
             "native_focused_at_go":true,"has_focus_at_go":true,"focus_lost":false,"phase_start_seq":{}})
         );
     }
+}
+
+/// The report names the backend the window drew with, so a run through another one is visible.
+#[test]
+fn the_document_names_the_backend_the_renderer_opened() {
+    let state = Linux { graphics_backend: Some("Vulkan"), ..Linux::default() };
+    let document = state.document();
+    assert_eq!(document["graphics_backend"], "Vulkan");
+    assert!(document["display_server"].is_null(), "no window was identified");
 }
 
 #[test]
@@ -419,7 +430,15 @@ fn release_rechecks_window_focus_before_marking_go_or_releasing_any_role() {
 #[test]
 fn only_new_main_presents_release_required_phases_and_the_wait_is_bounded() {
     // No redraw, a skipped redraw and another window cannot prove a fresh main presentation.
-    for (scenario, name) in [("S2", "typing"), ("S3", "flood"), ("S7", "print")] {
+    // S12 has no idle hold; its covered hold must not wait for a frame either, since it draws none.
+    for (scenario, name, quiet) in [
+        ("S2", "typing", "idle"),
+        ("S3", "flood", "idle"),
+        ("S7", "print", "idle"),
+        ("S10", "stream", "idle"),
+        ("S12", "print", "covered"),
+        ("S13", "typing", "idle"),
+    ] {
         let (mut probe, _scratch) = measured(scenario);
         let phase = open(&mut probe, name);
         let now = Instant::now();
@@ -433,7 +452,7 @@ fn only_new_main_presents_release_required_phases_and_the_wait_is_bounded() {
         probe.finish_meter();
         let record = probe.phases.last().unwrap();
         assert_eq!((record.first_present_seq, record.last_present_seq), (Some(9), Some(9)));
-        let idle = open(&mut probe, "idle");
+        let idle = open(&mut probe, quiet);
         assert_eq!(probe.linux_wait(&idle, now), Ok(false));
         let document = probe.linux.as_ref().unwrap().document();
         assert_eq!(document["phase_start_seq"], json!({(name):7}));

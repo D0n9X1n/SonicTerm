@@ -320,6 +320,9 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
             # Summed over every renderer, so it is read against live renderers x 512 MiB; never gated.
             metrics[(keys[3], "MiB", "run")] = figure(sample.renderer_row_glyph_cache_bytes / perf_execution.MIB)
     for stem, record in outcome.footprints.items():
+        if perf_latency_schema._is_int(record.get("resident_bytes")):
+            metrics[(f"{stem.partition('-')[2] or stem} {RESIDENT_METRIC}", "MiB", "footprint")] = \
+                record["resident_bytes"] / perf_execution.MIB
         if perf_latency_schema._is_int(record.get("bytes")):
             metrics[(f"{stem.partition('-')[2] or stem} footprint", "MiB", "footprint")] = record["bytes"] / perf_execution.MIB
     return metrics
@@ -442,6 +445,8 @@ def presenter_text(outcome: perf_outcomes.RunOutcome) -> str | None:
             text += ", degraded"
     if outcome.renderer is not None:
         text += f" on {perf_font_diagnostics.describe_renderer(outcome.renderer)}"
+    if isinstance(linux := (outcome.result or {}).get("linux"), Mapping):
+        text += f", display system {linux.get('display_server')}"
     return text
 
 
@@ -504,6 +509,42 @@ def windows_na_rows(label: str, base: SideRuns, head: SideRuns, existing: Sequen
         if metric not in present:
             rows.append([label, metric, "n/a", "n/a", NO_FOOTPRINT_NOTE])
     return rows
+
+
+# The driver's own memory reading at a Linux checkpoint.
+RESIDENT_METRIC = "resident set from /proc"
+LINUX_FOOTPRINT_NOTE = "Linux has no `footprint`"
+LINUX_RESIDENT_NOTE = f"the App reports no resident set on Linux; see `{RESIDENT_METRIC}`"
+LINUX_PROC_NOTE = "`/proc/<pid>/status` gave no `VmRSS`"
+LINUX_PLAYER_NOTE = "the Linux role script plays the frames from a shell loop and records no schedule"
+LINUX_UNCOVER_NOTE = "no frame followed the uncover"
+
+
+def linux_na_rows(label: str, base: SideRuns, head: SideRuns, existing: Sequence[Sequence[str]]) -> list[list[str]]:
+    """Rows a Linux comparison states as `n/a`, each with why: the memory figures only another host has at every
+    checkpoint, S10's frame schedule, and S12's uncover time when no run measured it."""
+    # Resolve this runtime-only dependency after module initialization.
+    import perf_result_schema
+    outcomes = base.outcomes + head.outcomes
+    if not any(outcome.platform == "linux" for outcome in outcomes):
+        return []
+    missing: list[tuple[str, str]] = []
+    if label.split("/")[0] == "S10":
+        missing += [(f"stream {name}", LINUX_PLAYER_NOTE) for name in
+                    ("sent updates (fps)", "late updates (count)", "time in writes (ms)", "sleep overrun (ms)")]
+    if label.split("/")[0] == "S12":
+        missing.append(("uncover (ms)", LINUX_UNCOVER_NOTE))
+    checkpoints: list[str] = []
+    for outcome in outcomes:
+        for point in (outcome.result or {}).get("checkpoints") or []:
+            if perf_result_schema._checkpoint_ok(point) and point["label"] not in checkpoints:
+                checkpoints.append(point["label"])
+    for checkpoint in checkpoints:
+        missing += [(f"{checkpoint} {RESIDENT_METRIC} (MiB)", LINUX_PROC_NOTE),
+                    (f"{checkpoint} process_resident_bytes (MiB)", LINUX_RESIDENT_NOTE),
+                    (f"{checkpoint} footprint (MiB)", LINUX_FOOTPRINT_NOTE)]
+    present = {row[1] for row in existing}
+    return [[label, metric, "n/a", "n/a", note] for metric, note in missing if metric not in present]
 
 
 DELIVERY_FILE = "delivery.json"

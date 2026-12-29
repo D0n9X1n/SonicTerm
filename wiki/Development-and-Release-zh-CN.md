@@ -47,7 +47,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS、Windows、Linux | `local` | `bash` | `tooling`、`windows-checks`、`linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS、Windows、Linux | `local` | `rust`、`bash` | `tooling`、`windows-checks`、`linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS、Windows、Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS、Windows、Linux | `local` | `python`、`network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS、Windows、Linux | `local` | `rust`、`cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS、Windows、Linux | `local` | `rust`、`native`、`bash` | `macos-core`、`windows-tests-workspace`、`linux-core` |
@@ -131,7 +131,7 @@ fixture 只读取注释与 docstring，因为其中的字符串是测试数据�
 这张表在 CI 中由 `Performance comparison` 工作流在 GitHub 托管的 runner 上测量（见[CI 能测量什么](#ci-能测量什么)），
 从不在开发者的 Mac 上测量：桌面主机正在被使用，其输入、焦点变化与负载会使运行无效或放大噪声。本地运行只说明
 工具能够构建并正常工作。
-对比只在 macOS 与 Windows 上运行；在其他主机上脚本报告 `BLOCKED`（退出码 3）。
+对比在 macOS 与 Windows 上运行，也可在 GitHub 托管的 Linux runner 上运行（见[Linux 对比](#linux-对比)）；在其他主机上脚本报告 `BLOCKED`（退出码 3）。
 CI 的 Windows 对比表测量软件渲染路径；硬件 GPU 的数字来自本地对比（见[Windows 对比](#windows-对比)）。
 
 ### 与其他终端对比
@@ -456,6 +456,44 @@ caffeinate -dis python3 scripts/perf-compare.py --base <ref> --head <ref> --scen
   `blocked`。S3 的 READY 行与其 sentinel 行之间不恰好是计划的各行按 pane 宽度占据的行数（换行的行按其
   占据的每一行计数），或 sentinel 上方保留的、跨换行拼接的各行与 `bulk.txt` 的结尾不一致时，为 `blocked`。S9 的网格缺少其 fixture 输出的某个宽字符 token 时，为 `blocked`。窗口打开
   后 10 秒内没有帧呈现时，原因会把锁定或断开的会话列为可能的原因。
+
+### Linux 对比
+
+`Linux comparison` 工作流（`.github/workflows/linux-comparison.yml`）在托管的 Linux runner 上对比两个 commit。只有人能启动它。
+pull request、push 与 tag 都不会启动它，也没有任何流程等待它，它不占用 pull request 对比的 25 分钟预算：
+
+```bash
+gh workflow run linux-comparison.yml --ref <branch> -f base=<sha> -f head=<sha>
+```
+
+`head` 可以省略，此时取该次运行所在的 commit。两侧都使用 head 的 harness。工作流运行下面的命令，
+`perf-compare.py` 在 Linux 上也不接受更多内容：
+
+```bash
+python3 scripts/perf-compare.py --base <sha> --head <sha> --require-base --short --scenario S1 S2 S3 S10 S12 S13
+```
+
+只运行这六个默认变体，且始终带 `--short`。laps、计数器、分配统计、其他变体和更长的运行都是用法错误（退出码 2），
+`--smoke` 报告 `BLOCKED`。
+
+该 runner 没有 GPU，也没有显示器，因此对比表反映的是 X11 上的软件绘制。只能用它比较一个 commit 与另一个 commit。
+它不作任何排名：没有测量 Wayland 和真实 GPU。
+
+与 macOS 的不同之处：
+
+- **显示。** 脚本自行启动缩放为 1 的 `Xvfb` 和 Openbox 窗口管理器，并强制通过 Vulkan 使用 Mesa 的 lavapipe 驱动，从不使用继承来的
+  显示。无论以何种方式退出，它都会停止这两个进程；显示提前结束或无法停止时，对比失败。证据中的 `linux-display.json` 记录服务器、
+  驱动文件与软件包版本。不是 GitHub 托管 runner 的主机，或缺少工具的主机，在构建之前就报告 `BLOCKED`。
+- **焦点。** 不对前台应用采样。harness 在 GO 之前等待原生 X11 焦点，失去该焦点时以无效结束运行。S12 的遮挡窗口从不取得焦点，
+  指针停在屏幕角落，位于所有窗口之外。
+- **遮挡。** X11 在 2 秒内没有报告变化时，由 harness 自行发送 S12 的遮挡事件；`result.json` 的 `synthetic_occlusion` 会说明这一点。
+- **后端的证明。** 有效运行的 `result.json` 在 `linux` 下写明 `display_server` 与 `graphics_backend`，其日志写明适配器。
+  不是在 X11 上以软件 Vulkan 绘制的运行从不计入。
+- **内存。** 在每个检查点，脚本从 `/proc/<pid>/status` 读取 harness 的 `VmRSS`，显示为 `resident set from /proc`。
+- **Linux 无法提供的内容。** 对于 `footprint`、App 自身的 `process_resident_bytes`，以及 S10 已发送和迟到的更新，对比表输出 `n/a` 并
+  写明原因；后者是因为 Linux 的角色脚本用 shell 循环播放 S10 的帧。
+
+主机信息写明显示系统与图形后端。证据以 `linux-comparison-<run id>-<attempt>` 保留。
 
 ### 对比的执行过程
 

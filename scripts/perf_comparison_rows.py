@@ -262,10 +262,11 @@ def comparison_rows(label: str, base: perf_metrics.SideRuns, head: perf_metrics.
                    f"open: needs ≥{perf_execution.LATENCY_MIN_PERCENT}% attributed on each side, within {perf_execution.LATENCY_MAX_GAP_POINTS} points")
         rows.append([label, "latency attribution coverage (%)", cells[0], cells[1], verdict])
     if include is None:
-        # The presenter and grid rows follow the status row; Windows n/a rows close the scenario.
+        # The presenter and grid rows follow the status row; Windows and Linux n/a rows close the scenario.
         rows[1:1] = perf_metrics.presenter_rows(label, base, head) + perf_metrics.grid_rows(label, base, head)
         rows.extend(perf_atlas_rows.glyph_atlas_rows(label, base, head))
         rows.extend(perf_metrics.windows_na_rows(label, base, head, rows))
+        rows.extend(perf_metrics.linux_na_rows(label, base, head, rows))
     return rows
 
 

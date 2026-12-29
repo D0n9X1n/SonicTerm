@@ -11,6 +11,7 @@ from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import perf_attribution_schema
 import perf_latency_schema
+import perf_linux_validation
 import perf_processes
 import perf_sessions
 import perf_settings
@@ -127,7 +128,7 @@ class RunOutcome:
     deadline_exit_code: int = SIGKILL_EXIT_CODE
     # The host's sys.platform; Windows table rows and pair checks key off it.
     platform: str = "darwin"
-    # The wgpu adapter the App logged on Windows, as parse_adapter_line reads it.
+    # The wgpu adapter the App logged on Windows or Linux, as parse_adapter_line reads it.
     renderer: dict | None = None
     # A laps run's font operations; None for other runs or when the run left no logs directory.
     fallback_log: FallbackLog | None = None
@@ -304,6 +305,8 @@ def classify_outcome(outcome: RunOutcome) -> tuple[str, list[str]]:
             # When: only the App's adapter line proves which adapter drew a Windows run, so without it no pair holds.
             return "adapter", ["the App logged no `wgpu adapter selected` or `wgpu adapter reused` line, "
                                "so the run's adapter is unknown"]
+        if outcome.platform == "linux" and (problem := perf_linux_validation.adapter_problem(outcome.renderer)):
+            return "adapter", [problem]
         return "valid", []
     if code == perf_settings.HARNESS_INVALID:
         harness_reasons = _harness_reasons(result)

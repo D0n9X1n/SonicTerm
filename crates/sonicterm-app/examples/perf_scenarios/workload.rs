@@ -685,8 +685,9 @@ pub(crate) mod glyph_oracle;
 #[path = "workload_duplex.rs"]
 pub(crate) mod duplex;
 
-// Linux plays its frames with the role script, so only the record's reader runs there.
-#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+// Linux plays its frames with the role script, so there only the record's reader runs, and its tests bring their
+// own clock.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[path = "workload_pacer.rs"]
 pub(crate) mod pacer;
 

@@ -14,6 +14,7 @@ import perf_font_diagnostics
 import perf_guard_release
 import perf_guard_schema
 import perf_home
+import perf_linux_validation
 import perf_memory
 import perf_outcomes
 import perf_scenarios
@@ -122,9 +123,11 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
     sentinel = evidence / "sentinel"
     sentinel.write_bytes(b"")
     sentinel_ns = sentinel.stat().st_mtime_ns
-    sampler = perf_watcher.FrontSampler(evidence / "front-samples.log", host.front_run, host.printed_forms,
-                                        sample=host.front_sample)
-    sampler.sample()  # The baseline, so the first sample after launch has a predecessor.
+    # On Linux nothing outside the harness samples focus, so its private display runs no extra process.
+    sampler = None if host.platform == "linux" else perf_watcher.FrontSampler(
+        evidence / "front-samples.log", host.front_run, host.printed_forms, sample=host.front_sample)
+    if sampler is not None:
+        sampler.sample()  # The baseline, so the first sample after launch has a predecessor.
     launch_unix_s = host.clock()
     watcher = perf_watcher.RunWatcher(perf_watcher.RunContext(scratch, evidence, launch_unix_s, host.table, host.gate,
                                     host.excluded_sids, plan.kill_at_go, plan.binary.name, platform=host.platform))
@@ -141,8 +144,9 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
     try:
         threads.append(perf_watcher.run_periodically(watcher.poll, perf_watcher.WATCH_INTERVAL_S, stop, thread_problems,
                                                      "run watcher"))
-        threads.append(perf_watcher.run_periodically(sampler.sample, perf_focus.FRONT_SAMPLE_INTERVAL_S, stop,
-                                                     thread_problems, "front sampler"))
+        if sampler is not None:
+            threads.append(perf_watcher.run_periodically(sampler.sample, perf_focus.FRONT_SAMPLE_INTERVAL_S, stop,
+                                                         thread_problems, "front sampler"))
         # The cwd is the tree that built the binary, so the App loads that tree's fonts; logs stay in the evidence.
         environment = perf_scenarios.harness_environment(host.environ)
         release_bounds = (plan.scenario.id == "S13" and plan.side == "head" and plan.counters
@@ -225,10 +229,12 @@ def execute_run(plan: perf_outcomes.RunPlan, host: perf_outcomes.Host, evidence:
             print(perf_guard_schema.format_guard_verdict(verdict), flush=True)
     if host.platform == "win32":
         focus = perf_focus.judge_foreground(sampler.readings, user_session=perf_focus.has_user_session(host.environ))
+    elif sampler is None:
+        focus = perf_linux_validation.focus_verdict(data)
     else:
         focus = perf_focus.judge_focus(sampler.readings, watcher.harness_pid, user_session=perf_focus.has_user_session(host.environ))
-    # A Windows run needs proof of the adapter that drew this attempt.
-    renderer = perf_font_diagnostics.read_renderer(kept / "logs") if host.platform == "win32" else None
+    # A Windows or Linux run needs proof of the adapter that drew this attempt.
+    renderer = perf_font_diagnostics.read_renderer(kept / "logs") if host.platform in ("win32", "linux") else None
     for failed in focus.failed:
         print(perf_focus.describe_sample(failed), flush=True)
     for note in focus.notes:

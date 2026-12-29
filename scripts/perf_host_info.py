@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+from pathlib import Path
 import re
 from typing import Callable, Iterable, Mapping, NamedTuple, Sequence
 
@@ -182,6 +183,44 @@ def host_block_windows(outputs: Mapping[str, str], monitor: Mapping | None,
         f"- Measurement display: {perf_sets.describe_display(monitor)}",
         f"- Power plan: {plan[1] if plan else UNAVAILABLE}",
         f"- Console host: conhost.exe {outputs.get('conhost') or UNAVAILABLE}",
+    ]
+
+
+def linux_host_outputs(environ: Mapping[str, str], root: Path = Path("/")) -> dict[str, str]:
+    """Read the Linux host block's figures from files below `root`; a figure that could not be read is empty."""
+    def field(name: str, pattern: str) -> str:
+        try:
+            match = re.search(pattern, (root / name).read_text(encoding="utf-8", errors="replace"), re.M)
+        except OSError:
+            return ""
+        return match[1].strip().strip('"') if match else ""
+
+    return {"os": field("etc/os-release", r"^PRETTY_NAME=(.+)$"),
+            "cpu": field("proc/cpuinfo", r"^model name[ \t]*:[ \t]*(.+)$"),
+            "memory_kib": field("proc/meminfo", r"^MemTotal:[ \t]+([0-9]+) kB$"),
+            "display": environ.get("DISPLAY", "")}
+
+
+def host_block_linux(outputs: Mapping[str, str], monitor: Mapping | None, renderer: Mapping | None) -> list[str]:
+    """Render the Linux host block: the display system, the graphics backend and what this host cannot measure.
+
+    `monitor` is the display the valid runs shared and `renderer` the adapter they drew through.
+    """
+    # Resolve this runtime-only dependency after module initialization.
+    import perf_linux_display
+    import perf_sets
+    memory = outputs.get("memory_kib") or ""
+    memory_text = f"{int(memory) / 1024 ** 2:.0f} GiB" if memory.isdigit() else UNAVAILABLE
+    return [
+        "- Scope: software drawing on a hosted runner. It is no measurement of a GPU or of Wayland, and no ranking.",
+        f"- Machine: {outputs.get('cpu') or UNAVAILABLE}, {memory_text}",
+        f"- OS: {outputs.get('os') or UNAVAILABLE}",
+        f"- Display system: X11, a private Xvfb with Openbox on {outputs.get('display') or UNAVAILABLE} "
+        f"(`{perf_linux_display.DISPLAY_FILE}`)",
+        f"- Graphics backend: {perf_font_diagnostics.describe_renderer(renderer) if renderer is not None else UNAVAILABLE}",
+        f"- Measurement display: {perf_sets.describe_display(monitor)}",
+        "- Not measured on Linux: frame counters, laps, allocations and the front application. The harness checks its "
+        "window's X11 focus itself.",
     ]
 
 

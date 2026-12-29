@@ -186,4 +186,4 @@ _SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 # The sys.platform values the harness measures on.
-RUN_PLATFORMS = ("darwin", "win32")
+RUN_PLATFORMS = ("darwin", "win32", "linux")

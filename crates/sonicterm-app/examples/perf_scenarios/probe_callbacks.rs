@@ -98,6 +98,8 @@ impl Probe {
         self.first_present_bound.window_opened(Instant::now());
         #[cfg(any(target_os = "linux", all(test, unix)))]
         if let Some(state) = self.linux.as_mut() {
+            state.graphics_backend =
+                self.app.main_renderer().map(|renderer| renderer.adapter_summary().1);
             if let Err(reason) = state.publish_window(&self.scratch, &window) {
                 self.invalidate(event_loop, reason);
             }

@@ -3,6 +3,7 @@
 from __future__ import annotations
 import errno
 import os
+import re
 from pathlib import Path
 import signal
 import struct
@@ -158,6 +159,15 @@ class LinuxProcessTable:
     def read(self, pid: int) -> ProcessInfo | None:
         """Read one process, or None once it is gone or a zombie."""
         return self._stat(pid)
+
+    def resident_bytes(self, pid: int) -> int | None:
+        """One process's resident set, the `VmRSS` of `/proc/<pid>/status`; None when it cannot be read."""
+        try:
+            text = (self._proc / str(pid) / "status").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        match = re.search(r"^VmRSS:\s+([0-9]+) kB$", text, re.M)
+        return int(match[1]) * 1024 if match else None
 
     def kill(self, pid: int) -> str:
         """SIGKILL one validated pid."""

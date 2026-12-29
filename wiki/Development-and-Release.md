@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -144,7 +144,8 @@ substitutes for it. The table is measured in CI, by the `Performance comparison`
 workflow on a GitHub-hosted runner ([What CI measures](#what-ci-measures)), never
 on a developer's Mac: a desk is in use, and its input, focus changes and load
 invalidate runs or widen the noise. A local run only shows that the tooling
-builds and works. Comparisons run on macOS and Windows only; on any other host
+builds and works. Comparisons run on macOS and Windows, and on a GitHub-hosted
+Linux runner ([Linux comparisons](#linux-comparisons)); on any other host
 the script reports `BLOCKED` (exit 3). CI's Windows table measures the
 software-rendering path; numbers for a hardware GPU come from a local
 comparison ([Windows comparisons](#windows-comparisons)).
@@ -658,6 +659,54 @@ What differs from macOS:
   grid lacks a wide token its fixture printed. When no frame presents within
   10 s of the window opening, the reason names a locked or disconnected session
   as the likely cause.
+
+### Linux comparisons
+
+The `Linux comparison` workflow (`.github/workflows/linux-comparison.yml`) compares two commits
+on a hosted Linux runner. Only a person starts it. No pull request, push or tag does, nothing
+waits for it, and it is outside the 25-minute budget of the pull-request comparison:
+
+```bash
+gh workflow run linux-comparison.yml --ref <branch> -f base=<sha> -f head=<sha>
+```
+
+`head` may be left out; it is then the commit the run starts from. Both sides use the head's
+harness. The workflow runs this command, and `perf-compare.py` accepts nothing wider on Linux:
+
+```bash
+python3 scripts/perf-compare.py --base <sha> --head <sha> --require-base --short --scenario S1 S2 S3 S10 S12 S13
+```
+
+Only these six default variants run, always with `--short`. Laps, counters, allocations, any
+other variant and a longer run are usage errors (exit 2), and `--smoke` reports `BLOCKED`.
+
+The runner has no GPU and no display, so the table shows software drawing on X11. Read it only
+as one commit against another. It ranks nothing: Wayland and a real GPU are not measured.
+
+What differs from macOS:
+
+- **Display.** The script starts its own `Xvfb` at scale 1 and an Openbox window manager, and
+  forces Mesa's lavapipe driver through Vulkan. It never uses the display it inherits. It stops
+  both processes on every exit, and a comparison whose display ended early or could not be
+  stopped fails. `linux-display.json` in the evidence records the server, the driver file and
+  the package versions. A host that is not a GitHub-hosted runner, or lacks a tool, is
+  `BLOCKED` before anything is built.
+- **Focus.** No front application is sampled. The harness waits for native X11 focus before
+  GO and ends the run as invalid when it loses that focus. S12's cover window never takes
+  focus, and the pointer rests in the screen's corner, outside every window.
+- **Occlusion.** The harness delivers S12's occlusion itself when X11 reports no change within
+  2 s; `synthetic_occlusion` in `result.json` says so.
+- **Proof of the backend.** A valid run's `result.json` names `display_server` and
+  `graphics_backend` under `linux`, and its log names the adapter. A run that is not on X11
+  with software Vulkan never counts.
+- **Memory.** At each checkpoint the script reads the harness's `VmRSS` from
+  `/proc/<pid>/status`, shown as `resident set from /proc`.
+- **What Linux cannot supply.** The table prints `n/a` with the reason for `footprint`, for the
+  App's own `process_resident_bytes`, and for S10's sent and late updates, because the Linux
+  role script plays S10's frames from a shell loop.
+
+The host block names the display system and the graphics backend. The evidence is kept as
+`linux-comparison-<run id>-<attempt>`.
 
 ### How a comparison runs
 

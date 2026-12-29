@@ -445,8 +445,8 @@ S3 则输出 `head -n 200000` 与一个 5 MB 文件。S13/wide-8 还要求结果
 - 资源无法解析的源码树，在任何用例运行之前发现。
 
 只有遮挡会被重试，每个用例最多重试 3 次；某个用例没有得到有效且实际执行的运行时，smoke
-报告 `BLOCKED`。本地 gate 只接受退出码 0，因此 `BLOCKED` 会使该步骤失败。场景在 macOS 与 Windows 上运行；在
-Linux 上 harness 输出 `NOT_EXERCISED`，因此该步骤在 macOS 上运行，并以 `windows-perf-smoke` 在 Windows
+报告 `BLOCKED`。本地 gate 只接受退出码 0，因此 `BLOCKED` 会使该步骤失败。该 smoke 在 macOS 与 Windows 上运行；在
+Linux 上它报告 `BLOCKED`，因此该步骤在 macOS 上运行，并以 `windows-perf-smoke` 在 Windows
 上运行（[Windows](#windows)）。
 
 smoke 判断焦点的方式与对比相同：另一个应用在前台时 harness 成为前台应用即为抢占，前台应用采样失败会使该
