@@ -298,7 +298,9 @@ only for the running generation and a pending `Link` admission; an accepted tick
 authorizes one frame. Native and backend occlusion, device stop, park, hide and
 software degradation turning on invalidate link pacing at the writer, which bumps
 the generation and drops an unused tick. If no tick comes, the Frame deadline is
-a fallback ceiling two periods after the pacing clock. Input fast paths, the
+a fallback ceiling two periods after the pacing clock. A streaming frame waits
+for a tick only within one period after the pacing clock, or while a `Link`
+admission is already pending: after an unused refresh it is admitted at once. Input fast paths, the
 surface-timeout retry, the contention floor, the 25,000 µs and 83,333 µs periods,
 earlier macOS, Windows and Linux install no link and pace from the timer.
 
@@ -320,7 +322,8 @@ If only output is pending and streaming is already deferred, another ordinary
 flush to the same owner can share its scheduled frame. The armed deadline must
 still match that window's future timer deadline or live display-link fallback.
 The flush advances the pending generation without moving the deadline or asking
-for another native redraw. Input, changed chrome, transfers, synchronized updates
+for another native redraw. A key that asked for no frame of its own changes nothing
+here, because its echo is output too. Other input, changed chrome, transfers, synchronized updates
 and unpresented resets on the sending pane, retries and forced frames keep the
 normal request path.
 When only a tab's command badge or its frame-key command status changed, it

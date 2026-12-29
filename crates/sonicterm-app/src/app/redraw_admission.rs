@@ -204,8 +204,13 @@ impl App {
                 streaming
                     && match mode {
                         super::super::display_link::PacingMode::Link => {
+                            let paced_at = window.pacing_clock(software);
+                            // A tick paces the frames of a stream. When nothing waits for one and the
+                            // last period went unused, waiting would only delay this output.
                             !window.redraw.link_permit_valid()
                                 && now < window.link_ceiling(period, software)
+                                && (window.redraw.pacing.is_some()
+                                    || now.saturating_duration_since(paced_at) < period)
                         }
                         super::super::display_link::PacingMode::Timer => {
                             now.saturating_duration_since(window.pacing_clock(software)) < period
