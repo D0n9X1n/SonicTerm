@@ -287,6 +287,11 @@ S10 的 `stream` 阶段在 `result.json` 中记录 `updates`：其工作负载�
 `stream presented frames per update (ratio)` 行：每次运行的 `presented_frames` 除以该次运行自己的 `updates`，从不除以常数，
 并像其他按运行统计的行一样汇总。harness 早于该字段的一侧显示 `n/a`，不显示变化；`updates` 不是正整数的结果无效。
 
+这些更新的发送方把自己的行为记录为 `sent_frames`，由此增加四行：`stream sent updates (fps)` 是实际发出的速率；
+`stream late updates (count)` 是晚了整个间隔才开始的更新数；`stream time in writes (ms)` 是写入耗时，终端已满时发送方在此等待；
+`stream sleep overrun (ms)` 是睡眠超时的总和。阅读呈现速率时要与发出的速率对照。macOS 完整长度运行与 Linux
+用 shell 循环播放帧，不记录这些内容。
+
 每个阶段的端点锁定之后（启动、每个测量阶段以及提前结束），harness 提取一次 App 的原始守卫关联记录，
 并把它流式写入 scratch 中的 `guard-correlation/<phase_index>-<phase_name>.json`：先写入 `.tmp`、fsync，再重命名，
 写入时经由同一个 64 KiB 缓冲区计算 SHA-256。头部把这次提取绑定到其运行与阶段：每个进程只生成一次的 32 位十六进制
@@ -872,8 +877,10 @@ emoji 与 CJK 行、TUI 重绘流与 Sixel 图像，来自带哈希的 fixture�
 
 在 macOS 上，`S10` 和 `S10/sync` 的短运行每条流只启动一个写入进程。GO 后，角色脚本通过 scratch 目录内的符号链接
 无参数运行自己的 harness，仅为该命令设置 `SONICTERM_PERF_S10_PLAYER`，值为 `default` 或 `sync`。
-写入进程逐一核对 300 个帧文件与生成的字节，每帧写出并刷新后等待 16 毫秒，最后一帧也不例外。脚本只在成功时
-输出哨兵。启动和背压仍计入耗时。省去逐帧启动进程会改变输入速率，因此两侧必须使用相同的 harness 进行对比。
+写入进程先核对全部 300 个帧文件与生成的字节，然后才发送第一帧。之后按单调时钟每 20 毫秒开始一帧，60 Hz 的显示器和 Windows 控制台都能显示每一帧；逐帧刷新，并等完最后一个间隔。
+开始时间晚了 20 毫秒或更多的帧会顺延其余帧的计划，因此停顿之后不会出现一阵突发。
+写入进程会向 macOS 声明自己的节奏，否则系统会把它的休眠与其他定时器合并，推迟结束。Windows 程序按同样的计划发送帧。脚本只在成功时
+输出哨兵。启动和背压仍计入耗时。两侧必须使用相同的 harness 进行对比。
 macOS 的完整运行仍使用 1,200 帧的 shell 循环。
 
 在 Windows 上没有 shell 脚本运行负载。harness 二进制就是每个 pane 的程序：ConPTY 不带参数启动它，并把

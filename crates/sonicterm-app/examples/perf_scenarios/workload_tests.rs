@@ -629,10 +629,11 @@ impl ProgramHost for FakeHost {
         Ok(())
     }
     fn now_unix_s(&self) -> u64 {
-        let slept: Duration = self.sleeps.iter().sum();
-        FAKE_START_S + slept.as_secs()
+        FAKE_START_S + self.elapsed().as_secs()
     }
-
+    fn elapsed(&self) -> Duration {
+        self.sleeps.iter().sum()
+    }
     fn sleep(&mut self, duration: Duration) -> std::io::Result<()> {
         if self.sleeps.len() >= self.sleeps_allowed {
             return Err(std::io::Error::other("the fake host stops here"));
@@ -640,7 +641,6 @@ impl ProgramHost for FakeHost {
         self.sleeps.push(duration);
         Ok(())
     }
-
     fn exists(&self, path: &Path) -> bool {
         path.exists()
     }

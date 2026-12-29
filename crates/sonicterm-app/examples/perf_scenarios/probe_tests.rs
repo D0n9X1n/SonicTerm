@@ -507,6 +507,7 @@ pub(super) fn fixture_result(checkpoints: Vec<CheckpointRecord>) -> RunResult {
             allocations_per_frame: None,
             frame_counters: None,
             updates: None,
+            sent_frames: None,
             s10_attribution: None,
             kitty_receipt: None,
             search_receipt: None,

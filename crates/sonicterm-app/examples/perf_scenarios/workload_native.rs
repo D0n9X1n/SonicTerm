@@ -8,9 +8,6 @@ pub(super) const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// The pause after each `date` line, as the script's `sleep 0.01`.
 #[cfg(any(windows, test))]
 pub(super) const DATE_INTERVAL: Duration = Duration::from_millis(10);
-/// The pause after each frame, as the script's `sleep 0.016`.
-#[cfg(any(windows, test))]
-pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 /// What a pane's program needs from its host: a clock, sleeps, file checks and the idle shell.
 ///
@@ -19,6 +16,8 @@ pub(super) const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 pub(crate) trait ProgramHost {
     /// Seconds since the Unix epoch, for `date` lines.
     fn now_unix_s(&self) -> u64;
+    /// Time on a clock that nothing sets back.
+    fn elapsed(&self) -> Duration;
     /// Sleeps for `duration`; an error ends the program.
     fn sleep(&mut self, duration: Duration) -> std::io::Result<()>;
     /// Whether `path` exists.
@@ -181,6 +180,21 @@ pub(super) fn copy_file(path: &Path, out: &mut impl Write) -> Result<(), String>
         .map_err(|error| format!("copy {}: {error}", path.display()))
 }
 
+/// A program's host as the clock of the frames it sends.
+#[cfg(any(windows, test))]
+struct HostClock<'host, Host>(&'host mut Host);
+
+#[cfg(any(windows, test))]
+impl<Host: ProgramHost> pacer::PaceClock for HostClock<'_, Host> {
+    fn now(&self) -> Duration {
+        self.0.elapsed()
+    }
+
+    fn sleep(&mut self, duration: Duration) -> std::io::Result<()> {
+        self.0.sleep(duration)
+    }
+}
+
 /// Performs one step, writing what the role script's lines for it print.
 #[cfg(any(windows, test))]
 pub(super) fn run_step(
@@ -211,12 +225,16 @@ pub(super) fn run_step(
         },
         ProgramStep::Frames(count) => {
             // The same order and names as the script's `frames/$frame` loop.
-            for frame in 0..count {
-                copy_file(&fixture_root.join(format!("frames/{frame}")), out)?;
-                host.sleep(FRAME_INTERVAL)
-                    .map_err(|error| format!("pause after frame {frame}: {error}"))?;
-            }
-            Ok(())
+            let frames = (0..count)
+                .map(|frame| {
+                    let path = fixture_root.join(format!("frames/{frame}"));
+                    std::fs::read(&path)
+                        .map_err(|error| format!("read {}: {error}", path.display()))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            pacer::send_frames(&frames, out, &mut HostClock(host))
+                .and_then(|sent| pacer::save(run.scratch, &sent))
+                .map_err(|error| format!("send {count} frames: {error}"))
         }
         ProgramStep::Sentinel => writeln!(out, "{}", sentinel_line(run.role, &run.nonce))
             .and_then(|()| out.flush())
@@ -280,6 +298,10 @@ impl ProgramHost for NativeHost {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_secs())
+    }
+
+    fn elapsed(&self) -> Duration {
+        pacer::monotonic()
     }
 
     fn sleep(&mut self, duration: Duration) -> std::io::Result<()> {

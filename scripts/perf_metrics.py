@@ -246,6 +246,11 @@ def run_metrics(outcome: perf_outcomes.RunOutcome) -> dict[tuple[str, str, str],
         if perf_latency_schema._is_int(phase.get("presented_frames")) and perf_latency_schema._is_int(phase.get("updates")) and phase["updates"] > 0:
             metrics[(f"{name} presented frames per update", "ratio", "run")] = \
                 phase["presented_frames"] / phase["updates"]
+        sent = phase.get("sent_frames")
+        if isinstance(sent, dict):
+            for key, label, unit in (("rate_fps", "sent updates", "fps"), ("late_frames", "late updates", "count"),
+                                     ("write_ms", "time in writes", "ms"), ("oversleep_ms", "sleep overrun", "ms")):
+                metrics[(f"{name} {label}", unit, "run")] = sent[key]
         if wall_s and perf_latency_schema._is_int(phase.get("redraw_requested")):
             metrics[(f"{name} redraws requested", "per s", "run")] = phase["redraw_requested"] / wall_s
         if perf_latency_schema._is_number(phase.get("cpu_user_s")) and perf_latency_schema._is_number(phase.get("cpu_system_s")):

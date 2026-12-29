@@ -347,7 +347,7 @@ impl Probe {
             notes.push("Laps run: logging at debug adds a render_timing line per frame, so it is never pooled with timed runs.".to_owned());
         }
         if self.plan.roles.iter().any(|role| matches!(role, Workload::Frames { .. })) {
-            notes.push("Frames are paced by sleep 0.016 between writes, so slightly fewer than 60 arrive each second.".to_owned());
+            notes.push("A frame is planned every 20 ms. sent_frames records the rate really sent; without it a shell loop slept 16 ms after each frame.".to_owned());
         }
         if self.throughput.is_some() {
             notes.push("Throughput counts workload output bytes before the terminal turns LF into CR LF, from GO to the sentinel seen in the grid.".to_owned());
