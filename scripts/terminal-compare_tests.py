@@ -80,13 +80,15 @@ class ProbeTests(unittest.TestCase):
 
     def drive(self, answer=lambda count, cell: cell, resizes=None, acknowledge=True, resize_before_memory=()):
         """Run one probe. `answer` maps the query count and its cell to the reported cell, or None;
-        `resizes` maps a query count to the widths the window takes before that answer."""
+        `resizes` maps a query count to the widths the window takes before that answer. A pair is a width and
+        that of a cell in pixels, which is unknown otherwise."""
         import fcntl
         import pty
         import termios
 
-        def resize(columns):
-            fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, 0, 0))
+        def resize(width):
+            columns, cell_px = width if isinstance(width, tuple) else (width, 0)
+            fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 32, columns, columns * cell_px, 32 * cell_px))
 
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder, "probe.json")
@@ -150,6 +152,15 @@ class ProbeTests(unittest.TestCase):
                 self.assertIn("grid changed", self.drive(resizes=resizes)["error"])
         # Memory is read last, and a resize changes it as well.
         self.assertIn("grid changed", self.drive(resize_before_memory=(80, 120))["error"])
+
+    def test_a_pixel_size_that_arrives_late_does_not_spoil_the_run(self):
+        """A terminal may start the program before its window knows the size of a cell. The system reports that
+        size as a resize, though no column or row moved."""
+        self.assertNotIn("error", self.drive(resizes={5: [(120, 8)]}))
+        # The window was put back at its pixel size too, so the columns did move.
+        for widths in ([(120, 8), (80, 8), (120, 8)], [(80, 8)]):
+            with self.subTest(widths=widths):
+                self.assertIn("grid changed", self.drive(resizes={5: widths})["error"])
 
     def test_an_answer_for_another_cell_is_refused(self):
         """A late or invented report would otherwise make an unanswered query look instant."""
