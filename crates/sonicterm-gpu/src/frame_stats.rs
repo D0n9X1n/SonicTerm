@@ -105,7 +105,7 @@ pub struct FrameStats {
     pub software_clear_pixels: u64,
     /// Destination area replayed in painter order, not the sum of overlapping primitives.
     pub software_compose_pixels: u64,
-    /// Full BGRA bytes submitted to the native bridge, including exposes.
+    /// BGRA bytes of the rows the native bridge sent, including exposes.
     pub software_blit_bytes: u64,
     /// Cached transfers submitted without assembly or composition.
     pub software_reblits: u64,

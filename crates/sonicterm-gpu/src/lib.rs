@@ -58,6 +58,8 @@ pub mod recovery;
 /// Per-row cache for background, underline, and hyperlink-tint
 /// `QuadInstance`s on the GPU side of the renderer-model boundary.
 pub mod row_quad_cache;
+#[cfg(target_os = "windows")]
+pub(crate) mod software_exposure;
 pub(crate) mod software_frame;
 #[cfg(target_os = "windows")]
 pub(crate) mod software_windows;

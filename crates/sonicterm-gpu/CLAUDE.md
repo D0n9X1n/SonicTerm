@@ -23,7 +23,8 @@ GDI presentation.
 - `row_ink.rs` - per-row ink records of the presented frame, valid only for the absolute row and content stamp they were drawn from; a partial plan emits by them.
 - `present.rs` - the presentation seam: the wgpu and Windows GDI presenters and the typed `PresentOutcome`.
 - `software_frame.rs` - co-located CPU pixel loops, sampling, blending and shared color encoding; flat sibling pixel tests.
-- `software_windows.rs` - Windows-only HWND/HDC presentation of a validated borrowed frame.
+- `software_windows.rs` - Windows-only HWND/HDC presentation of the rows a validated borrowed frame changed.
+- `software_exposure.rs` - Windows-only: whether a window was uncovered since its last complete transfer, read by a subclass before winit validates the update region.
 - `recovery.rs`, `recovery_context.rs`, `rebind.rs` - pure recovery coordinator, owned context negotiation, and same-callback renderer rebind driven by the App.
 - `quad.rs` - the quad instance: cursor, selection, underline, pane border, and UI quads.
 - `wezterm_pipeline.rs` - production glyph and geometry presentation via the shared atlas.

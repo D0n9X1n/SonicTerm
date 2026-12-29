@@ -125,6 +125,27 @@ fn software_frame_area_matches_fresh_pixels_after_every_edit_and_erase() {
     }
 }
 
+/// The rows that may have changed are those of the last area, or all of them once everything was painted again.
+/// Their bytes start at the first of them.
+#[test]
+fn the_written_rows_are_those_a_window_lacks() {
+    let mut frame = SoftwareFrame::new(3, 8, [0.0; 4]).unwrap();
+    assert_eq!((frame.width(), frame.height(), frame.written_rows()), (3, 8, 0..8));
+    for (rows, color, byte) in [(0..1, [1.0; 4], 255), (7..8, [1.0; 4], 255), (2..5, [1.0; 4], 255)]
+    {
+        let area = PixelRect { x: 1, y: rows.start as i32, w: 1, h: rows.end - rows.start };
+        frame.prepare_area(3, 8, color, Some(area)).unwrap();
+        assert_eq!(frame.written_rows(), rows);
+        let bytes = frame.row_bytes(rows.clone());
+        assert_eq!(bytes.len(), rows.len() * 12, "whole rows, whatever columns changed");
+        assert!(bytes.chunks(12).all(|row| row[4..8] == [byte; 4]), "{rows:?}");
+        assert_eq!(bytes.as_ptr(), frame.pixels[rows.start as usize * 12..].as_ptr());
+    }
+    frame.prepare_area(3, 6, [0.0; 4], None).unwrap();
+    assert_eq!(frame.written_rows(), 0..6);
+    assert_eq!(frame.row_bytes(0..6), frame.pixels);
+}
+
 /// A resize, restore, empty or out-of-range area must never leave pixels of the previous scene.
 #[test]
 fn software_frame_rejects_unusable_areas_by_repainting_everything() {

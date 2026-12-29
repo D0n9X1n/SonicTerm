@@ -196,6 +196,27 @@ impl SoftwareFrame {
         crate::frame_stats::note_software_composition(cols, rows, clipped);
     }
 
+    /// Width in pixels.
+    pub(crate) fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in pixels.
+    pub(crate) fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// The rows that the last composition may have changed: all of them after a rebuild.
+    pub(crate) fn written_rows(&self) -> std::ops::Range<u32> {
+        self.write_rows.clone()
+    }
+
+    /// The top-down BGRA pixels of whole `rows`, which must lie inside the frame.
+    pub(crate) fn row_bytes(&self, rows: std::ops::Range<u32>) -> &[u8] {
+        let row_len = self.width as usize * 4;
+        &self.pixels[rows.start as usize * row_len..rows.end as usize * row_len]
+    }
+
     /// Borrow the validated extent and initialized top-down BGRA storage as one native-blit view.
     #[cfg(target_os = "windows")]
     pub(crate) fn bgra_frame(&self) -> BgraFrame<'_> {

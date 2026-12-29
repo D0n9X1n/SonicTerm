@@ -487,8 +487,11 @@ When degradation is active on Windows, `software_frame::SoftwareFrame` composes
 the same producer-built quads, text glyphs, color glyphs, and inline-image instances
 into a complete premultiplied BGRA buffer. The Windows-only `software_windows`
 bridge borrows the validated frame and presents it to the HWND with GDI
-`SetDIBitsToDevice`. The native transfer covers the whole frame, even when the
-CPU updates only part of it.
+`SetDIBitsToDevice`. The window still shows the frame before, so the transfer covers
+only the whole rows that the CPU wrote. It covers the whole frame for a first or resized frame,
+for an unchanged frame that is shown again, after a failed transfer, and after Windows uncovered any
+part of the window. A window subclass in `software_exposure` reads that from the update region of each
+`WM_PAINT` before winit validates it, so a paint that is put off is not forgotten.
 
 When only rows, a pane that scrolled beside a still one, or the cursor changed,
 the CPU clears and replays one rectangle of the retained buffer. The plan is

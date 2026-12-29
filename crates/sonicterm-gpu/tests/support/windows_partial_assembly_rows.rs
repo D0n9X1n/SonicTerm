@@ -56,12 +56,15 @@ pub(super) fn degraded_frames_rewrite_what_changed(
     let pixels = u64::from(damage.surface.w) * u64::from(damage.surface.h);
     let cleared = end.software_clear_pixels - start.software_clear_pixels;
     let composed = end.software_compose_pixels - start.software_compose_pixels;
+    // Only whole rows are sent, and no more of them than the edited row and its ink need.
+    let sent = end.software_blit_bytes - start.software_blit_bytes;
     check(
         end.software_clipped_frames == start.software_clipped_frames + 1
             && (1..pixels).contains(&cleared)
             && composed == cleared
-            && end.software_blit_bytes - start.software_blit_bytes == pixels * 4,
-        &format!("one-cell edit: {cleared} cleared, {composed} composed, {pixels} transferred"),
+            && sent.is_multiple_of(u64::from(damage.surface.w) * 4)
+            && (cleared * 4..pixels * 2).contains(&sent),
+        &format!("one-cell edit: {cleared} cleared, {composed} composed, {sent} bytes of {pixels} pixels sent"),
     )?;
     // An expose reuses only accepted pixels. A failed native transfer must retire the key
     // even when the input is identical, or the redraw will keep taking the cached path.

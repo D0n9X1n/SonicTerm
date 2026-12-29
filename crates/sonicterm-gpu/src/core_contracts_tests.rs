@@ -86,7 +86,7 @@ fn production_frame_decisions_use_one_plan_and_preserve_retry_boundaries() {
     }
     assert_eq!(presenters.matches("Ok(PresentOutcome::Presented)").count(), 2);
     let software = presenters
-        .find("crate::software_windows::present_frame(frame, &self.window)?;\n        lap(timing, \"software_present\");")
+        .find("crate::software_windows::present_frame(frame, &self.window, false)?;")
         .unwrap();
     let software_done =
         presenters[software..].find("Ok(PresentOutcome::Presented)").unwrap() + software;

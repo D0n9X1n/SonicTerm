@@ -352,8 +352,8 @@ UI 修改可能要求完整表面。行缓存复用未变化的字形和背景�
 wgpu 路径通过 `AtlasUpload::sync` 把脏矩形送入图集纹理；已缓存的 `A` 无需上传。绘制在损伤裁剪
 内更新保留离屏帧，然后复制到表面、提交命令并调用 `queue.present(frame)`。
 
-Windows 降级路径将同一批准备好的实例合成到完整 CPU BGRA 帧，以 `SetDIBitsToDevice`
-呈现。CPU 图集字节不变，GPU 镜像保持占位符。颜色转换、图层顺序、采样与尺寸限制见
+Windows 降级路径将同一批准备好的实例合成到完整 CPU BGRA 帧，再以 `SetDIBitsToDevice`
+呈现其中改变的行。CPU 图集字节不变，GPU 镜像保持占位符。颜色转换、图层顺序、采样与尺寸限制见
 [渲染与字体](Rendering-and-Fonts-zh-CN)。
 
 ### 14. 成功后清除脏行
