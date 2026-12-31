@@ -45,7 +45,7 @@ jobs:
   tools:
     name: Get the benchmarks for ${{ inputs.system }}
     # On Windows the benchmarks run in WSL, so Linux builds them for both.
-    runs-on: ${{ inputs.system == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.system == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,7 +87,7 @@ jobs:
   round:
     name: Round ${{ matrix.round }} on ${{ inputs.system }}
     needs: [tools]
-    runs-on: ${{ inputs.system == 'macos' && 'macos-15' || inputs.system == 'windows' && 'windows-latest' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.system == 'macos' && 'macos-latest' || inputs.system == 'windows' && 'windows-latest' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:

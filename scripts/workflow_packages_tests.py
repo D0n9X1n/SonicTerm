@@ -20,14 +20,14 @@ class MacPackageGateTests(unittest.TestCase):
             if workflow.suffix in (".yml", ".yaml") and workflow.name != "release.yml":
                 self.assertNotRegex(workflow.read_text(encoding="utf-8"), r"macos-[\w.-]*intel", workflow.name)
         core = workflow_test_fixture.job_block("ci.yml", "macos-core")
-        self.assertIn("    runs-on: macos-15\n", core)
-        self.assertIn("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-unit-macos-15", core)
+        self.assertIn("    runs-on: macos-latest\n", core)
+        self.assertIn("shared-key: ${{ env.CI_CACHE_NAMESPACE }}-unit-macos-latest", core)
         names = re.findall(r"(?m)^          name: (sonicterm-macos-\S+.*)$", core)
         self.assertEqual(len(names), 4)
         for name in names:
             self.assertIn("-aarch64-", name)
         intel = workflow_test_fixture.job_block("release.yml", "build-mac-x86_64")
-        self.assertIn("    runs-on: macos-15-intel\n", intel)
+        self.assertIn("    runs-on: macos-26-intel\n", intel)
 
     def test_intel_native_setup_keeps_installed_formulae(self):
         # Upgrading Cairo can pull in a Python build that conflicts with the release runner's Python.

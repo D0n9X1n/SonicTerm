@@ -270,7 +270,7 @@ def macos_smoke_ci_problems(workflow: str) -> list[str]:
     problems = []
     if re.search(r"(?m)^    (?:if|continue-on-error):", body):
         problems.append(f"{job} must not be conditional or advisory")
-    if ("    runs-on: macos-15\n" not in body or "ci mac-aarch64\n" not in body
+    if ("    runs-on: macos-latest\n" not in body or "ci mac-aarch64\n" not in body
             or re.search(r"macos-[\w.-]*intel", workflow)):
         problems.append("ordinary macOS CI requires Apple Silicon; Intel is release-only")
     harness = tuple(gate_harness.command_text(step) for step in gate_catalog.STEPS

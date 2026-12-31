@@ -98,7 +98,7 @@ jobs:
     name: ${{ matrix.platform }} before/after comparison (${{ matrix.partition }})
     # Implicitly also the plan's success: no partition runs after a skipped, failed or cancelled plan.
     needs: plan
-    runs-on: macos-15
+    runs-on: macos-latest
     defaults:
       run:
         shell: bash

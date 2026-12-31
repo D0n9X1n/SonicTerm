@@ -98,9 +98,12 @@ merged there, and delete only merged local branches not attached to a preserved
 worktree. Never force removal or discard dirty, unmerged, or locked worktrees or
 any stash.
 
-### macOS 15 and Windows latest
+### macOS and Windows runners
 
-The stable required checks are fail-closed aggregate jobs: `macos-15 / unit
+Jobs use the `-latest` runner images. Intel macOS has no standard `-latest` label, so the release
+builds and checks the Intel DMG on `macos-26-intel`; no other workflow uses an Intel Mac.
+
+The stable required checks are fail-closed aggregate jobs: `macos-latest / unit
 tests` requires `macos-core` and `tooling`, while
 `windows-latest / unit tests` requires `windows-native`, `windows-glyph-oracle`, `windows-checks`, the
 five Windows test shards (`windows-tests-workspace`, `windows-tests-harness`,
@@ -154,7 +157,7 @@ catches a loss larger than the tolerance: losing the AppKit boundary's coverage,
 `text_edit.rs`'s 160 lines, moves it by about 4 pp, while one macOS arm of `command_label.rs` is below 1 pp
 of that file and is not caught.
 
-Ordinary macOS CI runs only on Apple Silicon (`macos-15`). `macos-core` saves
+Ordinary macOS CI runs only on Apple Silicon (`macos-latest`). `macos-core` saves
 its dependency cache only on pushes to `main`. Before the release build,
 it builds and runs the native split-selection
 fixture ([Native split selection](Local-Gate#native-split-selection)), then the
@@ -393,7 +396,8 @@ gestures. See [Platform Integration](Platform-Integration).
 - `scripts/macos-logic-coverage.sh` in `macos-core` holds the macOS-only logic in
   the 80% subset, the AppKit word boundary in `sonicterm-ui`'s `text_edit.rs` and
   the macOS arms of `command_label.rs`, to per-file floors in the baseline's
-  `macos` section. CI enforces them only on the macOS 15 arm64 runner, and they
+  `macos` section. CI enforces them only on the arm64 runner image that section
+  names and fails on any other image until they are recorded there; they
   change only from a verified `macos-core` record. The run instruments
   `sonicterm-ui` alone, so macOS-only code in other crates has no floor, and a
   file floor misses a loss smaller than the 1.0 percentage point tolerance, such

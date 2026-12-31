@@ -75,7 +75,7 @@ jobs:
 
   build-mac-x86_64:
     name: Build macOS x86_64 binary
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     needs: [validate-release-tag]
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -189,7 +189,7 @@ jobs:
 
   build-mac-aarch64:
     name: Build macOS aarch64 binary
-    runs-on: macos-15
+    runs-on: macos-latest
     needs: [validate-release-tag]
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"

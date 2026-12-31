@@ -18,7 +18,7 @@ import time
 SCHEMA_VERSION = "resource-baseline-evidence/1"
 SUBJECT = "harness-process"
 CLAIM_SCOPE = "baseline-capture-capability"
-RUNNER_LABELS = ("macos-15", "windows-latest")
+RUNNER_LABELS = ("macos-latest", "windows-latest")
 _CURRENT_WINDOWS_BUILD = 26100
 
 
@@ -49,9 +49,9 @@ def classify_platform(runner_label: str, facts: dict) -> dict:
 
     profile = dict(facts)
     system = facts.get("system")
-    if runner_label == "macos-15":
+    if runner_label == "macos-latest":
         if system != "Darwin":
-            raise EvidenceError("macos-15 requires a Darwin runtime")
+            raise EvidenceError("macos-latest requires a Darwin runtime")
         profile.update({"family": "macos", "lane": "macos", "windows_build": None})
         return profile
 

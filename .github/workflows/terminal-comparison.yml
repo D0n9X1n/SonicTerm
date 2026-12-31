@@ -59,7 +59,7 @@ jobs:
   # One job serves both systems, so none is ever skipped here: jobs that need a skipped one are skipped too.
   compare:
     name: Compare terminals on ${{ inputs.system }}
-    runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-15' }}
+    runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-latest' }}
     env:
       RELEASE: ${{ inputs.release }}
       SYSTEM: ${{ inputs.system }}

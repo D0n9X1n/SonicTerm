@@ -19,7 +19,7 @@ PERF_JOBS = ("plan", "compare-macos", "compare-windows", "perf-result")
 COMPARISON_JOBS = ("compare-macos", "compare-windows")
 # Each comparison job's platform, its fixed runner and the plan output its matrix reads.
 COMPARISON_PLATFORMS = {"compare-macos": "macOS", "compare-windows": "Windows"}
-COMPARISON_RUNNERS = {"compare-macos": "macos-15", "compare-windows": "windows-latest"}
+COMPARISON_RUNNERS = {"compare-macos": "macos-latest", "compare-windows": "windows-latest"}
 COMPARISON_OUTPUTS = {"compare-macos": "macos", "compare-windows": "windows"}
 PLAN_NAME = "Plan the comparison"
 REF_STEP = "Choose the refs"
