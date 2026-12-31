@@ -177,7 +177,7 @@ default; when omitted, it becomes `#d5c4a1`.
 | `colors.ansi` | ANSI colors 0–7 and derived UI accents |
 | `colors.bright` | ANSI colors 8–15 and derived UI accents |
 | `colors.tab.bar_bg` | Background of the tab bar, the status strip, the integrated titlebar band and the search panel, used exactly as the theme sets it. SonicTerm derives no shade from the terminal background and applies no contrast filter, so pick a `bar_bg` on which `foreground` and `colors.tab.active_fg` read. |
-| `colors.tab.active_bg` / `active_fg` | Active tab. `active_fg` also draws the bar and the label of the command palette's selected row; where it would be hard to read there, the label keeps its usual color. A tab's close icon uses `active_fg` under the pointer, on a soft fill of the same color; while held, the icon takes the bar's background on an `active_fg` fill |
+| `colors.tab.active_bg` / `active_fg` | Active tab. `active_fg` also draws the bar, the label and the shortcut's key caps of the command palette's selected row; where it would be hard to read there, the label and the key names keep their usual color. A tab's close icon uses `active_fg` under the pointer, on a soft fill of the same color; while held, the icon takes the bar's background on an `active_fg` fill |
 | `colors.tab.inactive_bg` / `inactive_fg` | Inactive tabs and separators; `inactive_fg` also draws a tab's close icon while the pointer is elsewhere on the tab |
 
 Search uses `colors.ansi.yellow` for every match and

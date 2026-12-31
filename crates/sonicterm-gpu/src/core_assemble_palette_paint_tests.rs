@@ -114,6 +114,24 @@ fn open_palette() -> CommandPalette {
 }
 
 impl Painted {
+    /// Paint the boxes and rows again after a test changed the layout.
+    fn repaint(&mut self, theme: &Theme, fonts: &Fonts) {
+        self.quads.clear();
+        self.glyphs.clear();
+        let mut painter = PalettePainter {
+            layout: &self.layout,
+            colors: PaletteColors::from_theme(theme),
+            scrim: [0.0, 0.0, 0.0, 0.28],
+            scale: fonts.scale,
+            surface: self.surface,
+            atlas: &mut self.atlas,
+            quads: &mut self.quads,
+            glyphs: &mut self.glyphs,
+        };
+        painter.paint_boxes();
+        painter.paint_lines(fonts.palette(), CommandPaletteMode::Commands);
+    }
+
     /// The part of the frame the software presenter shows, over `background`.
     fn software(&self, background: ThemeRgb) -> crate::software_frame::SoftwareFrame {
         let (width, height) = (self.surface.0 as u32, self.surface.1 as u32);
@@ -382,6 +400,78 @@ fn the_selected_row_shows_an_accent_bar_and_label() {
     let disabled = label(&painted, 0);
     assert!(!disabled.is_empty());
     assert!(disabled.iter().all(|(_, color)| *color == ink_of(painted.colors.dim)));
+}
+
+/// Every key of a shortcut has its own cap at the right end of the row, with its name inside: in the
+/// accent on the selected row, in the label color elsewhere. A row the list's edge cuts keeps its
+/// caps inside the list, and a row with no room for them draws none.
+#[test]
+fn a_shortcut_draws_one_cap_for_each_key() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let theme = Theme::default();
+    let ink_of = |color| crate::color::chrome_color_to_linear_rgba(ink(color));
+    for scale in [1.0, 1.25, 2.0] {
+        let fonts = Fonts::tracked(scale);
+        for selected in [true, false] {
+            let mut palette = copy_command(true);
+            palette.set_query("Copy");
+            assert!(palette.len() > 1, "another row can take the selection");
+            let row_index = (0..palette.len())
+                .find(|index| palette.shortcut_hint_for_visible_index(*index).is_some())
+                .expect("the bound command");
+            while (palette.selected() == row_index) != selected {
+                palette.move_selection_down();
+            }
+            let mut painted = paint(&mut palette, &theme, &fonts, (900.0 * scale, 700.0 * scale));
+            let row = *painted.layout.rows.iter().find(|row| row.item_index == row_index).unwrap();
+            let colors = painted.colors;
+            let caps = |painted: &Painted| -> Vec<Rect> {
+                let key = colors.key.to_rgba_f32_linear(1.0);
+                let keys = painted.quads.iter().filter(|quad| quad.color == key);
+                let (sw, sh) = painted.surface;
+                keys.map(|quad| {
+                    let (x, y, w, h) = crate::cursor::ndc_rect_px(quad.rect, sw, sh);
+                    Rect { x, y, w, h }
+                })
+                .collect()
+            };
+            let drawn = caps(&painted);
+            assert_eq!(drawn.len(), 3, "Control, Alt and C at {scale}");
+            let last = drawn.iter().map(|cap| cap.x + cap.w).fold(0.0, f32::max);
+            let inner_right = row.line.x + row.line.w - PALETTE_ROW_PAD_X * scale;
+            assert!((inner_right - last - scale).abs() <= 1.0, "right-aligned, inside its border");
+            let edge = if selected { colors.accent } else { colors.border };
+            let edges_drawn =
+                painted.quads.iter().filter(|quad| quad.color == edge.to_rgba_f32_linear(1.0));
+            assert!(edges_drawn.count() >= 3);
+            let name = ink_of(if selected { colors.selected_label } else { colors.label });
+            for cap in &drawn {
+                assert!(cap.y >= row.line.y && cap.y + cap.h <= row.line.y + row.line.h);
+                let glyphs = painted.glyphs_in(*cap);
+                assert!(glyphs.iter().all(|glyph| glyph.0 >= cap.x && glyph.2 <= cap.x + cap.w));
+            }
+            // The bundled test font has no modifier signs, so only the letter is sure to draw ink.
+            let letter = drawn.iter().max_by(|left, right| left.x.total_cmp(&right.x)).unwrap();
+            assert_eq!(painted.glyphs_in(*letter).len(), 1, "the key's name is in its cap");
+            let mut named = painted.glyphs.iter().filter(|glyph| {
+                let edges = edges(glyph, painted.surface);
+                let inside = |cap: &Rect| edges.0 >= cap.x && edges.2 <= cap.x + cap.w;
+                edges.1 >= letter.y && edges.3 <= letter.y + letter.h && drawn.iter().any(inside)
+            });
+            assert!(named.all(|glyph| glyph.color == name));
+            // Cut the row through its caps and paint the boxes again.
+            let index =
+                painted.layout.rows.iter().position(|row| row.item_index == row_index).unwrap();
+            painted.layout.rows[index].rect.h = 12.0 * scale;
+            painted.repaint(&theme, &fonts);
+            let bottom = row.rect.y + 12.0 * scale;
+            assert!(caps(&painted).iter().all(|cap| cap.y + cap.h <= bottom + 0.01));
+        }
+    }
+    let mut palette = copy_command(true);
+    let narrow = paint(&mut palette, &theme, &Fonts::sized(30.0, 1.0), (280.0, 700.0));
+    let key = narrow.colors.key.to_rgba_f32_linear(1.0);
+    assert!(narrow.quads.iter().all(|quad| quad.color != key), "no room, no caps");
 }
 
 /// A selected row that the list's edge cuts to a sliver draws no bar: a bar without height would

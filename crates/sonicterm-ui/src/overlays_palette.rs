@@ -58,6 +58,18 @@ pub const PALETTE_ROW_PAD_X: f32 = 8.0;
 /// How much further in a row's label starts than its heading, so it stays clear of the accent bar.
 pub const PALETTE_ROW_LABEL_INDENT: f32 = 4.0;
 
+/// Height of a shortcut's key cap, and its least width.
+pub const PALETTE_KEY_SIZE: f32 = 20.0;
+
+/// Corner radius of a key cap.
+pub const PALETTE_KEY_RADIUS: f32 = 4.0;
+
+/// Space on both sides of a key's name inside its cap.
+pub const PALETTE_KEY_PAD_X: f32 = 5.0;
+
+/// Gap between two key caps.
+pub const PALETTE_KEY_GAP: f32 = 4.0;
+
 /// Smallest gap between a row's label, its note and its shortcut.
 pub const PALETTE_ROW_COLUMN_GAP: f32 = 16.0;
 

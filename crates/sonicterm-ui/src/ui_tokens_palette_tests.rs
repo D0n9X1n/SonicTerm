@@ -24,9 +24,12 @@ fn bundled_themes() -> Vec<(String, Theme)> {
 fn palette_text_is_readable_on_every_surface_of_every_bundled_theme() {
     for (name, theme) in bundled_themes() {
         let colors = PaletteColors::from_theme(&theme);
-        for (surface, background) in
-            [("panel", colors.panel), ("field", colors.field), ("selected", colors.selected)]
-        {
+        for (surface, background) in [
+            ("panel", colors.panel),
+            ("field", colors.field),
+            ("selected", colors.selected),
+            ("key", colors.key),
+        ] {
             let label = contrast(colors.label, background);
             let dim = contrast(colors.dim, background);
             assert!(label >= LABEL_CONTRAST, "{name} label on {surface}: {label}");
@@ -58,7 +61,7 @@ fn a_theme_can_set_the_panel_apart_from_the_terminal() {
         let colors = PaletteColors::from_theme(&theme);
         assert_eq!(colors.panel, Color::rgb(level, level, level));
         assert!(contrast(colors.selected, colors.panel) >= SELECTION_CONTRAST, "{hex}");
-        for surface in [colors.panel, colors.field, colors.selected] {
+        for surface in [colors.panel, colors.field, colors.selected, colors.key] {
             assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{hex}: label");
             assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{hex}: hint");
         }
@@ -76,8 +79,10 @@ fn the_selected_label_is_the_accent_only_where_it_reads() {
     assert_eq!(colors.selected_label, colors.label);
     for (name, theme) in bundled_themes() {
         let colors = PaletteColors::from_theme(&theme);
-        let label = contrast(colors.selected_label, colors.selected);
-        assert!(label >= LABEL_CONTRAST, "{name}: {label}");
+        for surface in [colors.selected, colors.key] {
+            let label = contrast(colors.selected_label, surface);
+            assert!(label >= LABEL_CONTRAST, "{name}: {label}");
+        }
     }
 }
 
@@ -137,7 +142,7 @@ fn any_theme_shows_its_selection_and_reads() {
             let fill = contrast(colors.selected, colors.panel);
             let case = format!("{foreground:?} on {background:?}");
             assert!(fill >= SELECTION_CONTRAST, "{case}: the selection is visible: {fill}");
-            for surface in [colors.panel, colors.field, colors.selected] {
+            for surface in [colors.panel, colors.field, colors.selected, colors.key] {
                 assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{case}: label");
                 assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{case}: hint");
             }

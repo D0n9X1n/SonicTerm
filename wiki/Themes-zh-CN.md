@@ -165,7 +165,7 @@ tint 强度等 UI 颜色。窗口透明度和原生材质属于 `sonicterm.toml`
 | `colors.ansi` | ANSI 颜色 0–7 和派生 UI accent |
 | `colors.bright` | ANSI 颜色 8–15 和派生 UI accent |
 | `colors.tab.bar_bg` | 标签栏、状态栏、集成标题栏带和搜索面板的背景，按主题设置的值原样使用。SonicTerm 不会从终端背景色推导更暗的颜色，也不做对比度筛选，因此请选择能让 `foreground` 和 `colors.tab.active_fg` 清晰可读的 `bar_bg`。 |
-| `colors.tab.active_bg` / `active_fg` | 当前标签页。`active_fg` 也用于命令面板选中行的竖条和文字；如果在那里难以看清，文字保持平常的颜色。指针在标签页的关闭图标上时，图标使用 `active_fg`，并带有同色的淡色底；按住时，图标使用标签栏背景色，底色为 `active_fg` |
+| `colors.tab.active_bg` / `active_fg` | 当前标签页。`active_fg` 也用于命令面板选中行的竖条、文字和快捷键键帽；如果在那里难以看清，文字和键名保持平常的颜色。指针在标签页的关闭图标上时，图标使用 `active_fg`，并带有同色的淡色底；按住时，图标使用标签栏背景色，底色为 `active_fg` |
 | `colors.tab.inactive_bg` / `inactive_fg` | 非当前标签页和分隔线；指针在标签页其它位置时，关闭图标也使用 `inactive_fg` |
 
 搜索的所有命中使用 `colors.ansi.yellow`，当前命中使用

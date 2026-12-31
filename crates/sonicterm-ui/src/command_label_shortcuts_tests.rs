@@ -35,6 +35,24 @@ fn platform_shortcut_spellings_are_explicit() {
     assert_eq!(pretty_keys_for_platform("ctrl+pageup", Linux), "Ctrl+PageUp");
 }
 
+/// A hint splits into the keys it names on every platform, a literal plus key included.
+#[test]
+fn a_hint_splits_into_its_keys() {
+    for (hint, keys) in [
+        ("⌘⇧P", vec!["⌘", "⇧", "P"]),
+        ("⌃⌥PageUp", vec!["⌃", "⌥", "PageUp"]),
+        ("⌘+", vec!["⌘", "+"]),
+        ("Ctrl+Shift+P", vec!["Ctrl", "Shift", "P"]),
+        ("Win++", vec!["Win", "+"]),
+        ("F11", vec!["F11"]),
+        ("+", vec!["+"]),
+        ("⌘", vec!["⌘"]),
+        ("", vec![]),
+    ] {
+        assert_eq!(shortcut_keys(hint), keys, "{hint}");
+    }
+}
+
 /// Literal plus keys and unfamiliar tokens remain visible instead of disappearing into separators.
 #[test]
 fn pretty_keys_preserves_plus_and_unknown_tokens() {

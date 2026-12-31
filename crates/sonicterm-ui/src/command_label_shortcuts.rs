@@ -90,6 +90,28 @@ fn pretty_keys_for_platform(raw: &str, platform: ShortcutPlatform) -> String {
         .join(if mac { "" } else { "+" })
 }
 
+/// The keys a hint from [`keybinding_hint`] names, in its order: `⌘⇧P` and `Ctrl+Shift+P` are three.
+#[must_use]
+pub fn shortcut_keys(hint: &str) -> Vec<&str> {
+    let mut keys = Vec::new();
+    let mut rest = hint;
+    // The macOS modifier signs stand without a separator, before the key.
+    while let Some(sign) = rest.chars().next().filter(|sign| "⌘⇧⌃⌥".contains(*sign)) {
+        let (key, after) = rest.split_at(sign.len_utf8());
+        keys.push(key);
+        rest = after;
+    }
+    // Elsewhere every key but the last ends with a `+`; a `+` with nothing after it is a key.
+    while let Some(end) = rest.find('+').filter(|end| *end > 0 && end + 1 < rest.len()) {
+        keys.push(&rest[..end]);
+        rest = &rest[end + 1..];
+    }
+    if !rest.is_empty() {
+        keys.push(rest);
+    }
+    keys
+}
+
 #[cfg(test)]
 #[path = "command_label_shortcuts_tests.rs"]
 mod command_label_shortcuts_tests;

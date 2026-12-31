@@ -42,9 +42,11 @@ pub struct PaletteColors {
     pub accent: Color,
     /// Fill of the selected row.
     pub selected: Color,
+    /// Fill of a shortcut's key caps, between the panel and the selected row's fill.
+    pub key: Color,
     /// Row labels and the query.
     pub label: Color,
-    /// Label of the selected row: the accent where it reads on the fill, else `label`.
+    /// Label and keys of the selected row: the accent where it reads there, else `label`.
     pub selected_label: Color,
     /// Shortcuts, notes, headings, placeholders and labels that cannot be chosen.
     pub dim: Color,
@@ -110,13 +112,17 @@ impl PaletteColors {
             .find(readable)
             .unwrap_or(label);
         let accent = drawn(&colors.tab.active_fg);
-        let accent_reads = contrast(accent, selected) >= LABEL_CONTRAST;
+        // A shade between two surfaces that text reads on is itself one.
+        let key = panel.shift_toward(selected, 0.6);
+        let accent_reads =
+            [selected, key].iter().all(|surface| contrast(accent, *surface) >= LABEL_CONTRAST);
         Self {
             panel,
             border: panel.shift_toward(foreground, 0.18),
             field,
             accent,
             selected,
+            key,
             label,
             selected_label: if accent_reads { accent } else { label },
             dim,
