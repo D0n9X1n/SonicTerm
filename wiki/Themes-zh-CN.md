@@ -108,6 +108,7 @@ cursor = "#fabd2f"
 cursor_text = "#141617"
 selection_bg = "#3c3836"
 selection_fg = "#d5c4a1"
+palette_bg = "#141617"  # 可选
 
 [colors.ansi]
 black = "#1d2021"
@@ -154,28 +155,31 @@ tint 强度等 UI 颜色。窗口透明度和原生材质属于 `sonicterm.toml`
 
 | 字段 | 当前用途 |
 | --- | --- |
-| `background` | 终端背景和应用 UI 的基础背景 |
+| `background` | 终端背景和应用 UI 的基础背景；主题未设置 `palette_bg` 时，也用作命令面板的底色 |
 | `foreground` | 默认终端文字和应用文字 |
 | `cursor` | 光标、link 下划线和 link tint 来源 |
 | `cursor_text` | 块状光标下的字符，除非窗格中的程序设置了自己的颜色 |
 | `selection_bg` | 选区 overlay，以 50% alpha 绘制；窗格中的程序可以设置自己的颜色，仍保持 50% alpha；也是命令面板和搜索框中选中文字的背景 |
 | `selection_fg` | 命令面板和搜索框中选中的文字；终端选区保持字形自身颜色，除非窗格中的程序设置了选区前景色 |
+| `palette_bg` | 可选。命令面板的底色，按主题设置的值原样使用；其中的查询框略深一些。省略时命令面板使用 `background` |
 | `colors.ansi` | ANSI 颜色 0–7 和派生 UI accent |
 | `colors.bright` | ANSI 颜色 8–15 和派生 UI accent |
 | `colors.tab.bar_bg` | 标签栏、状态栏、集成标题栏带和搜索面板的背景，按主题设置的值原样使用。SonicTerm 不会从终端背景色推导更暗的颜色，也不做对比度筛选，因此请选择能让 `foreground` 和 `colors.tab.active_fg` 清晰可读的 `bar_bg`。 |
-| `colors.tab.active_bg` / `active_fg` | 当前标签页 |
-| `colors.tab.inactive_bg` / `inactive_fg` | 非当前标签页和分隔线 |
+| `colors.tab.active_bg` / `active_fg` | 当前标签页。`active_fg` 也用于命令面板选中行的竖条、文字和快捷键键帽；如果在那里难以看清，文字和键名保持平常的颜色。指针在标签页的关闭图标上时，图标使用 `active_fg`，并带有同色的淡色底；按住时，图标使用标签栏背景色，底色为 `active_fg` |
+| `colors.tab.inactive_bg` / `inactive_fg` | 非当前标签页和分隔线；指针在标签页其它位置时，关闭图标也使用 `inactive_fg` |
 
 搜索的所有命中使用 `colors.ansi.yellow`，当前命中使用
 `colors.bright.green`。两者上方的文字都使用 `background`。
 
 自定义主题应保留 `colors.tab.hover_bg`、`colors.tab.hover_fg` 和
-`colors.tab.close_button_fg`：除 `hover_fg` 外都为 schema 必需字段，尽管目前均不影响渲染。
+`colors.tab.close_button_fg`：除 `hover_fg` 外都为 schema 必需字段，尽管它们均不影响渲染。
+关闭图标的颜色取自 `active_fg`、`inactive_fg` 和标签栏背景，而不是 `close_button_fg`。
 
 主题加载后还会应用 `accessibility.high_contrast = true`。该设置把
 `foreground` 改为 `#ffffff`、把 `background` 改为 `#000000`，并把 `colors.tab`
 各字段改为黑底白字：`bar_bg`、`active_bg`、`inactive_bg` 为 `#000000`，`hover_bg`
 为 `#333333`，`active_fg`、`hover_fg` 为 `#ffffff`，`inactive_fg` 为 `#c0c0c0`。
+它忽略 `palette_bg`，因此命令面板也是黑色。
 ANSI、光标和选区颜色仍来自主题。
 
 ### 重载与失败行为

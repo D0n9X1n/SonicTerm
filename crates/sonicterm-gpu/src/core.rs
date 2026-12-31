@@ -130,7 +130,7 @@ use sonicterm_render_model::boundary::ui::{
         tab_bar_height, Rect as TabTitleRect, TabBarLayout, ACTIVE_TOP_ACCENT_H,
         ACTIVE_TOP_ACCENT_INSET, TAB_BAR_HEIGHT, TAB_GAP, TAB_VERT_INSET,
     },
-    tabs::{ContentWidthRefresh, TabBar, TabContent},
+    tabs::{ContentWidthRefresh, TabBar, TabContent, TabId},
 };
 use sonicterm_render_model::geometry::PixelRect;
 use sonicterm_render_model::{FramePane, GridRead, SnapshotSource};
@@ -366,10 +366,12 @@ pub struct GpuRenderer {
     tab_active_bg: [f32; 4],
     tab_active_fg: ChromeColor,
     tab_inactive_fg: ChromeColor,
-    /// Deprecated user override for the removed tab close button. Kept
-    /// only so older configs round-trip without changing the renderer
+    /// The `tab_close_button_color` setting. The close icon ignores it; it is
+    /// kept only so older configs round-trip without changing the renderer
     /// settings surface.
     tab_close_override: Option<[f32; 4]>,
+    /// The tab whose close icon is held down, set before each frame.
+    held_tab_close: Option<TabId>,
     /// Last reported cursor position in LOGICAL pixels, or `None` when
     /// the cursor is outside the window. Drives tab hover state.
     hover_cursor: Option<(f32, f32)>,
@@ -743,6 +745,7 @@ use row_geometry::terminal_vertical_ink_pad;
 
 #[path = "core_tab_geometry.rs"]
 mod tab_geometry;
+use tab_geometry::close_icon_for;
 use tab_geometry::emit_privilege_badge_quads;
 pub use tab_geometry::emit_tab_bar_quads;
 pub(crate) use tab_geometry::hovered_tab_at;
@@ -752,6 +755,8 @@ use tab_geometry::tab_content_width_px;
 use tab_geometry::tab_font_key;
 use tab_geometry::tab_title_block_placement;
 use tab_geometry::tab_title_color;
+pub(crate) use tab_geometry::CloseIcon;
+pub(crate) use tab_geometry::HoveredTab;
 pub(crate) use tab_geometry::TabBarHoverGeometry;
 pub use tab_geometry::TabBarQuadParams;
 use tab_geometry::TabMarkers;

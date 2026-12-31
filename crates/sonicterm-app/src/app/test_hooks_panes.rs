@@ -365,8 +365,8 @@ impl App {
     }
 
     /// Test-only invoker for [`Self::close_tab_at_in_child`] — the
-    /// per-index helper the close-button (×) hit-test path uses in a
-    /// torn-out child window's tab bar.
+    /// per-index helper a tab's close icon uses in a torn-out child
+    /// window's tab bar.
     #[doc(hidden)]
     #[cfg(any(test, feature = "test-support"))]
     pub fn __test_invoke_close_tab_at_in_child(&mut self, id: WindowId, idx: usize) -> bool {

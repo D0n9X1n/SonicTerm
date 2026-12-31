@@ -325,6 +325,7 @@ impl App {
             hold_tab_widths,
             Instant::now(),
         );
+        renderer.set_held_tab_close(window.pressed_close);
         renderer.set_render_timing_label(if main { "main" } else { "child" });
         if let Some(marker) = &marker {
             marker.enter();

@@ -11,9 +11,9 @@
 //! crates that never meet. These tests are in `sonicterm-app` because it
 //! depends on both.
 //!
-//! `PtyInput` is the case that matters: its queue accepts
-//! `PTY_INPUT_QUEUE_CAPACITY` messages of up to `MAX_PTY_INPUT_MESSAGE_BYTES`
-//! each, reachable from a single paste because a paste is admitted at the full
+//! `PtyInput` is the case that matters: its queue accepts messages of up to
+//! `MAX_PTY_INPUT_MESSAGE_BYTES` each until they hold
+//! `max_pty_queued_input_bytes()` together, and a paste is admitted at the full
 //! message size and broadcast to every pane. A small `MeasuredNegligible`
 //! figure for it would understate that bound by orders of magnitude.
 
@@ -21,9 +21,7 @@
 
 use enum_map::Enum;
 use sonicterm_app::app::retention::{seam_classes, PaneRetention};
-use sonicterm_io::pty::{
-    max_pty_queued_input_bytes, MAX_PTY_INPUT_MESSAGE_BYTES, PTY_INPUT_QUEUE_CAPACITY,
-};
+use sonicterm_io::pty::{max_pty_queued_input_bytes, MAX_PTY_INPUT_MESSAGE_BYTES};
 use sonicterm_types::resource::{ClassCoverage, PaneSeamTerm, ResourceClass};
 
 /// A class whose worst case is large must be charged, not called negligible.
@@ -31,19 +29,16 @@ use sonicterm_types::resource::{ClassCoverage, PaneSeamTerm, ResourceClass};
 /// The per-class check in `sonicterm-types` compares the declared figure to a
 /// threshold, which catches a figure someone typed too large but cannot catch
 /// one that is simply wrong — the declaration is both the claim and the
-/// evidence. Here the threshold is applied to the bound read from the
-/// constants that actually bound the queue.
+/// evidence. Here the threshold is applied to the bound that admission to the
+/// queue enforces.
 #[test]
 fn a_class_that_can_hold_megabytes_is_not_recorded_negligible() {
     const NEGLIGIBLE_CEILING: usize = 1024 * 1024;
 
-    // Not a restatement: recomputed from the two constants the queue is built
-    // from, then checked against what `sonicterm-io` enforces.
-    let real_bound = PTY_INPUT_QUEUE_CAPACITY * MAX_PTY_INPUT_MESSAGE_BYTES;
-    assert_eq!(
-        real_bound,
-        max_pty_queued_input_bytes(),
-        "the bound recomputed here must match what sonicterm-io enforces"
+    let real_bound = max_pty_queued_input_bytes();
+    assert!(
+        real_bound >= MAX_PTY_INPUT_MESSAGE_BYTES,
+        "one accepted message must fit the bound, or the bound is not what the queue holds"
     );
 
     if let ClassCoverage::MeasuredNegligible { per_pane_bytes } = ResourceClass::PtyInput.coverage()
@@ -51,9 +46,8 @@ fn a_class_that_can_hold_megabytes_is_not_recorded_negligible() {
         assert!(
             real_bound <= NEGLIGIBLE_CEILING,
             "PtyInput is recorded negligible at {per_pane_bytes} bytes per pane, but its \
-             queue accepts {PTY_INPUT_QUEUE_CAPACITY} messages of up to \
-             {MAX_PTY_INPUT_MESSAGE_BYTES} bytes — {real_bound} bytes, {}x the declared \
-             figure. Twenty panes make it {} MiB.",
+             queue accepts {real_bound} bytes, {}x the declared figure. Twenty panes make \
+             it {} MiB.",
             real_bound / per_pane_bytes.max(1),
             real_bound * 20 / (1024 * 1024)
         );

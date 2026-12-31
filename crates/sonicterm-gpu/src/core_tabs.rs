@@ -33,18 +33,19 @@ impl GpuRenderer {
     /// (origin top-left), or `None` when it leaves the window. `tabs` is this
     /// window's tab bar, the one the next frame draws.
     ///
-    /// Returns `true` only when the hovered tab changes, because the hovered
-    /// tab is the only hover fact a frame draws and it is part of the frame
-    /// key. A move within one tab, across empty bar space or over the terminal
-    /// area returns `false` and leaves the frame key alone.
+    /// Returns `true` only when the hovered tab changes or the pointer enters or
+    /// leaves its close icon, because those are the only hover facts a frame
+    /// draws and they are part of the frame key. A move within the icon, within
+    /// the rest of one tab, across empty bar space or over the terminal area
+    /// returns `false` and leaves the frame key alone.
     pub fn set_hover_cursor(&mut self, pos: Option<(f32, f32)>, tabs: &TabBar) -> bool {
         if self.hover_cursor == pos {
-            // When: `hover_cursor == pos`, the pointer did not move, so the hovered tab cannot change.
+            // When: `hover_cursor == pos`, the pointer did not move, so nothing hovered can change.
             return false;
         }
         let previous = self.hover_cursor;
         self.hover_cursor = pos;
-        self.hovered_tab_index(tabs, previous) != self.hovered_tab_index(tabs, pos)
+        self.hovered_tab(tabs, previous) != self.hovered_tab(tabs, pos)
     }
 }
 
@@ -61,12 +62,21 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// The index of the tab under `cursor` in this window's bar, or
-    /// `u32::MAX` for none. `render` and `set_hover_cursor` both resolve the
-    /// hovered tab here, so the tab drawn hovered and the tab that decided a
-    /// redraw are always the same.
-    pub(super) fn hovered_tab_index(&self, tabs: &TabBar, cursor: Option<(f32, f32)>) -> u32 {
+    /// The tab under `cursor` in this window's bar, and whether the pointer is
+    /// on its close icon. `render` and `set_hover_cursor` both resolve the
+    /// hover here, so what is drawn hovered and what decided a redraw are
+    /// always the same.
+    pub(super) fn hovered_tab(&self, tabs: &TabBar, cursor: Option<(f32, f32)>) -> HoveredTab {
         hovered_tab_at(tabs, self.tab_bar_hover_geometry(), cursor)
+    }
+}
+
+impl GpuRenderer {
+    /// Set the tab whose close icon is held down, or `None`, for the next
+    /// frame. The state it draws is part of the frame key, so this alone asks
+    /// for no frame.
+    pub fn set_held_tab_close(&mut self, tab: Option<TabId>) {
+        self.held_tab_close = tab;
     }
 }
 
@@ -108,8 +118,9 @@ impl GpuRenderer {
 }
 
 impl GpuRenderer {
-    /// Deprecated close-button color override. The button is no longer
-    /// drawn, but accepting the setting keeps older configs harmless.
+    /// Accept the `tab_close_button_color` setting. The close icon takes its
+    /// colors from the theme's tab text and ignores this one; accepting it
+    /// keeps older configs harmless.
     pub fn set_tab_close_override(&mut self, color: Option<&str>) -> bool {
         let parsed = color.map(|c| hex_to_premultiplied_rgba(c, 1.0));
         if self.tab_close_override != parsed {

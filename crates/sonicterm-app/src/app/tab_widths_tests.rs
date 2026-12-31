@@ -139,7 +139,7 @@ fn release_button(app: &mut App, window: WindowId) -> TabRelease {
     let state = app.registry.windows.get_mut(&window).expect("window");
     let release = state.route_tab_release(Some(&layout));
     assert!(!state.mouse_down && state.pressed_tab.is_none() && state.drag_session.is_none());
-    app.apply_tab_release(release, |_, _, _| panic!("a drop on the bar tore out"));
+    app.apply_tab_release(window, release, |_, _, _| panic!("a drop on the bar tore out"));
     release
 }
 

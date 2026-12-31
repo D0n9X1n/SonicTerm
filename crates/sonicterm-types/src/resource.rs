@@ -287,7 +287,7 @@ impl ResourceClass {
             // enough to exhaust a ring apiece and no real shell reaches it.
             Self::PtyOutput => ClassCoverage::Charged,
 
-            // PTY input queue: four slots, each a `Vec<u8>` accepted up to the
+            // PTY input queue: 64 slots, each a `Vec<u8>` accepted up to the
             // per-message cap. The slot count says nothing about the bytes
             // held — a paste is admitted at the full message size and
             // broadcast to every pane — so this is charged from an exact

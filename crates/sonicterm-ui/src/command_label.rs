@@ -947,7 +947,7 @@ fn scroll_human(scroll: ScrollAction) -> &'static str {
 
 #[path = "command_label_shortcuts.rs"]
 mod shortcuts;
-pub use shortcuts::{keybinding_hint, pretty_keys};
+pub use shortcuts::{keybinding_hint, pretty_keys, shortcut_keys};
 
 #[cfg(test)]
 #[path = "command_label_tests.rs"]

@@ -543,3 +543,105 @@ fn a_bar_lays_out_with_the_limits_of_its_last_measurement() {
         assert_eq!(tab_width_limits_of(&TabBar::new()), (120.0, 400.0));
     });
 }
+
+/// The close icon is a 24 px square, 4 px from the tab's right edge and centered in the bar, all
+/// scaled with the bar. It stays inside its tab at every width a readable tab can take, and moving
+/// the bar moves it.
+#[test]
+fn the_close_icon_stays_inside_its_tab_at_every_size() {
+    let titles = [("zsh", 30.0), ("vim", 30.0), ("cargo build --release", 900.0)];
+    let bar = measured_bar(&titles);
+    let lone = measured_bar(&titles[..1]);
+    for scale in [1.0, 2.0] {
+        let layout = |tabs: &TabBar, width: f32| {
+            TabBarLayout::compute_at_y_with_limits(
+                tabs,
+                width * scale,
+                40.0 * scale,
+                0.0,
+                DEFAULT_LIMITS.0,
+                DEFAULT_LIMITS.1,
+            )
+        };
+        // Narrowest readable, minimum and maximum, one tab, a lone tab in a narrow bar, overflow.
+        let cases = [
+            layout(&bar, 404.0),
+            layout(&bar, 1200.0),
+            layout(&lone, 1200.0),
+            layout(&lone, 90.0),
+            layout(&bar, 300.0),
+        ];
+        assert!(cases[4].overflow.is_some());
+        for layout in cases.into_iter().map(|layout| layout.with_top_offset(500.0)) {
+            for tab in &layout.tabs {
+                let (tab_rect, icon) = (tab.bg_rect, tab.close_x_rect);
+                assert_close(icon.w, 24.0 * scale);
+                assert_close(icon.h, 24.0 * scale);
+                assert_close(tab_rect.x + tab_rect.w - icon.x - icon.w, 4.0 * scale);
+                assert_close(icon.y + icon.h * 0.5, layout.bar.y + layout.bar.h * 0.5);
+                assert!(icon.x > tab_rect.x && icon.y > tab_rect.y);
+                assert!(icon.y + icon.h < tab_rect.y + tab_rect.h);
+                assert_eq!(tab.close, icon);
+            }
+        }
+    }
+}
+
+/// A press on the icon's rectangle means close, and one pixel outside it still selects the tab. A
+/// hidden bar closes nothing.
+#[test]
+fn the_close_icon_hit_is_exactly_its_rectangle() {
+    let layout = TabBarLayout::compute(&tab_bar(&["one", "two"]), 800.0).with_top_offset(20.0);
+    for tab in &layout.tabs {
+        let icon = tab.close_x_rect;
+        let (center_x, center_y) = (icon.x + icon.w * 0.5, icon.y + icon.h * 0.5);
+        for (point_x, point_y, on_icon) in [
+            (center_x, center_y, true),
+            (icon.x, icon.y, true),
+            (icon.x - 1.0, center_y, false),
+            (icon.x + icon.w, center_y, false),
+            (center_x, icon.y - 1.0, false),
+            (center_x, icon.y + icon.h, false),
+        ] {
+            let (hit, action, hover) = if on_icon {
+                (TabHit::Close(tab.idx), TabAction::Close(tab.idx), TabHover::Close)
+            } else {
+                (TabHit::Activate(tab.idx), TabAction::Activate(tab.idx), TabHover::Body)
+            };
+            let point = Point { x: point_x, y: point_y };
+            assert_eq!(layout.hit(point_x, point_y), Some(hit), "{point:?}");
+            assert_eq!(tab.hit(point), Some(action), "{point:?}");
+            assert_eq!(tab.hover_at(Some(point)), hover, "{point:?}");
+        }
+        assert_eq!(layout.clone().with_visible(false).hit(center_x, center_y), None);
+    }
+}
+
+/// A tab too narrow to hold both the icon and as much room to select it has no icon, so it can
+/// still be selected everywhere.
+#[test]
+fn a_tab_with_no_room_beside_the_icon_has_none() {
+    let layout = TabBarLayout::compute(&tab_bar(&["one"]), 50.0);
+    let tab = &layout.tabs[0];
+    assert_eq!((tab.close_x_rect.w, tab.close_x_rect.h), (0.0, 0.0));
+    for point_x in 0..50 {
+        assert_eq!(layout.hit(point_x as f32, 20.0), Some(TabHit::Activate(0)));
+    }
+}
+
+/// The insertion gap moves each icon with its tab, and a tab cut at the overflow control keeps its
+/// icon inside what is left of it.
+#[test]
+fn the_close_icon_moves_with_its_tab_in_the_insertion_preview() {
+    let bar = tab_bar(&["one", "two", "three", "four"]);
+    for width in [360.0, 1400.0] {
+        let layout = TabBarLayout::compute_with_insertion_slot(&bar, width, 40.0, Some(1));
+        assert_eq!(layout.overflow.is_some(), width < 400.0);
+        for tab in layout.tabs.iter().filter(|tab| tab.bg_rect.w >= 56.0) {
+            let icon = tab.close_x_rect;
+            assert_close(tab.bg_rect.x + tab.bg_rect.w - icon.x - icon.w, 4.0);
+            assert_close(icon.w, 24.0);
+            assert_eq!(tab.close, icon);
+        }
+    }
+}

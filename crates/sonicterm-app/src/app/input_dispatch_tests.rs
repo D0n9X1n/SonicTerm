@@ -459,7 +459,7 @@ fn native_focus_cleanup_is_idempotent_for_main_and_child_without_parser_locks() 
 #[cfg(windows)]
 #[test]
 fn native_focus_cleanup_groups_all_held_keys_into_one_pane_admission() {
-    // Focus loss must not self-overflow the four-message queue when more than four keys are held.
+    // Focus loss must take one queue slot for all held keys, however many there are.
     use winit::keyboard::KeyCode;
     let mut app = App::new(Default::default(), Default::default(), Default::default());
     let pane_id = app.__test_seed_tab("focus-group");

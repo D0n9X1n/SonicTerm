@@ -677,6 +677,7 @@ impl GpuRenderer {
             tab_active_fg,
             tab_inactive_fg,
             tab_close_override: None,
+            held_tab_close: None,
             hover_cursor: None,
             splitter_color,
             search_fg,

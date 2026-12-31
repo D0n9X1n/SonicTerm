@@ -8,11 +8,13 @@ use super::*;
 use crate::field_geometry::FieldGeometry;
 use sonicterm_render_model::boundary::cfg::theme::Color as ThemeRgb;
 use sonicterm_render_model::boundary::ui::{
+    command_label::shortcut_keys,
     command_palette::CommandPaletteMode,
     overlays::{
-        split_line, PALETTE_BORDER, PALETTE_ESCAPE_LABEL, PALETTE_PANEL_RADIUS, PALETTE_QUERY_MARK,
-        PALETTE_QUERY_PAD_X, PALETTE_QUERY_RADIUS, PALETTE_ROW_COLUMN_GAP, PALETTE_ROW_PAD_X,
-        PALETTE_ROW_RADIUS,
+        split_line, PALETTE_BORDER, PALETTE_ESCAPE_LABEL, PALETTE_KEY_GAP, PALETTE_KEY_PAD_X,
+        PALETTE_KEY_RADIUS, PALETTE_KEY_SIZE, PALETTE_PANEL_RADIUS, PALETTE_QUERY_MARK,
+        PALETTE_QUERY_PAD_X, PALETTE_QUERY_RADIUS, PALETTE_ROW_BAR_INSET, PALETTE_ROW_BAR_W,
+        PALETTE_ROW_COLUMN_GAP, PALETTE_ROW_LABEL_INDENT, PALETTE_ROW_PAD_X, PALETTE_ROW_RADIUS,
     },
     tabbar_view::Rect,
     tabs::fit_title_to_width,
@@ -163,6 +165,10 @@ impl PalettePainter<'_> {
     }
 
     fn rounded(&mut self, rect: Rect, color: ThemeRgb, radius_px: f32) {
+        if rect.w <= 0.0 || rect.h <= 0.0 {
+            // When: rect is empty, as in a row cut to a sliver, a quad would still paint a line.
+            return;
+        }
         let (sw, sh) = self.surface;
         self.quads.push(QuadInstance::rounded(
             px_to_ndc(rect.x, rect.y, rect.w, rect.h, sw, sh),
@@ -203,6 +209,14 @@ impl PalettePainter<'_> {
         if let Some(row) = layout.selected_row.and_then(|index| layout.rows.get(index)) {
             // Only the part inside the list is filled, so a cut row keeps rounded corners.
             self.rounded(row.rect, colors.selected, self.px(PALETTE_ROW_RADIUS));
+            let inset = self.px(PALETTE_ROW_BAR_INSET);
+            let bar = Rect {
+                y: row.rect.y + inset,
+                w: self.px(PALETTE_ROW_BAR_W).round().max(1.0),
+                h: (row.rect.h - inset * 2.0).max(0.0),
+                ..row.rect
+            };
+            self.rounded(bar, colors.accent, bar.w * 0.5);
         }
         if let Some(footer) = &layout.footer {
             let hairline_px = self.px(PALETTE_BORDER).round().max(1.0);
@@ -256,8 +270,9 @@ impl PalettePainter<'_> {
         }
         if let Some(footer) = &layout.footer {
             // The footer lines up with the row labels above it.
-            let left = layout.list.x + pad;
-            let width = (layout.list.w - pad * 2.0).max(0.0);
+            let indent = self.px(PALETTE_ROW_LABEL_INDENT);
+            let left = layout.list.x + pad + indent;
+            let width = (layout.list.w - pad * 2.0 - indent).max(0.0);
             let at = (left, baseline_in(footer.rect, fonts.small_px));
             let clip = field_rect(footer.rect);
             let regular = ChromeAttrs::default();
@@ -277,12 +292,18 @@ impl PalettePainter<'_> {
         let clip = field_rect(row.rect);
         let dim = ink(self.colors.dim);
         let disabled = layout.row_disabled[index];
-        let label_ink = self.text_ink(disabled);
+        // The selected row's label takes the accent; one that cannot run stays dim.
+        let label_ink = if layout.selected_row == Some(index) && !disabled {
+            ink(self.colors.selected_label)
+        } else {
+            // When: the row is not `selected_row` or is `disabled`, it keeps the list's own colors.
+            self.text_ink(disabled)
+        };
         let pad = self.px(PALETTE_ROW_PAD_X);
         let gap = self.px(PALETTE_ROW_COLUMN_GAP);
         let regular = ChromeAttrs::default();
         let baseline = baseline_in(row.line, fonts.body_px);
-        let mut left = row.line.x + pad;
+        let mut left = row.line.x + pad + self.px(PALETTE_ROW_LABEL_INDENT);
         let mut right = (row.line.x + row.line.w - pad).max(left);
         if let Some(hex) = &layout.row_swatches[index] {
             left += self.paint_swatch(hex, row.line, clip, left);
@@ -301,12 +322,14 @@ impl PalettePainter<'_> {
         }
         let label_w = self.palette_text_width(fonts, TextRole::Body, regular, label);
         if let Some(shortcut) = &layout.row_shortcuts[index] {
-            let shortcut_w = self.palette_text_width(fonts, TextRole::Small, regular, shortcut);
+            let keys = self.key_widths(fonts, shortcut);
+            let gaps = self.px(PALETTE_KEY_GAP).round() * keys.len().saturating_sub(1) as f32;
+            let shortcut_w = keys.iter().map(|(_, width)| width).sum::<f32>() + gaps;
             let label_right = right - shortcut_w - gap;
             if label_right - left >= label_w.min(fonts.body_px * MIN_PART_EMS) {
                 // The shortcut fits beside at least the start of the label.
-                let at = (right - shortcut_w, baseline);
-                self.fitted(fonts, TextRole::Small, regular, shortcut, dim, at, shortcut_w, clip);
+                let selected = layout.selected_row == Some(index);
+                self.paint_keys(fonts, &keys, selected, (right - shortcut_w, row.line), clip);
                 right = label_right;
             }
         }
@@ -331,6 +354,58 @@ impl PalettePainter<'_> {
         }
         let at = (left, baseline);
         self.fitted(fonts, TextRole::Body, regular, label, label_ink, at, right - left, clip);
+    }
+
+    /// The keys of `shortcut` with the widths of their caps.
+    fn key_widths<'text>(
+        &self,
+        fonts: PaletteFonts<'_>,
+        shortcut: &'text str,
+    ) -> Vec<(&'text str, f32)> {
+        let least = self.px(PALETTE_KEY_SIZE).round();
+        let pads = self.px(PALETTE_KEY_PAD_X).round() * 2.0;
+        shortcut_keys(shortcut)
+            .into_iter()
+            .map(|key| {
+                let name_w =
+                    self.palette_text_width(fonts, TextRole::Small, ChromeAttrs::default(), key);
+                (key, (name_w + pads).max(least))
+            })
+            .collect()
+    }
+
+    /// Paint a shortcut's key caps from `left` on, centered in `line` and cut to `clip`.
+    fn paint_keys(
+        &mut self,
+        fonts: PaletteFonts<'_>,
+        keys: &[(&str, f32)],
+        selected: bool,
+        (mut left, line): (f32, Rect),
+        clip: FieldRect,
+    ) {
+        let colors = self.colors;
+        let (edge, name) = if selected {
+            (colors.accent, ink(colors.selected_label))
+        } else {
+            // When: not `selected`, the caps stay quiet and only their names read as labels.
+            (colors.border, ink(colors.label))
+        };
+        let size = self.px(PALETTE_KEY_SIZE).round();
+        let top = (line.y + (line.h - size) * 0.5).round();
+        // The list's edge cuts a cap as it cuts the row's text.
+        let shown_top = top.max(clip.y);
+        let shown_h = (top + size).min(clip.bottom()) - shown_top;
+        let gap = self.px(PALETTE_KEY_GAP).round();
+        let regular = ChromeAttrs::default();
+        let baseline = baseline_in(line, fonts.small_px);
+        for (key, width) in keys {
+            let cap = Rect { x: left, y: shown_top, w: *width, h: shown_h };
+            self.bordered(cap, colors.key, edge, self.px(PALETTE_KEY_RADIUS));
+            let name_w = self.palette_text_width(fonts, TextRole::Small, regular, key);
+            let at = (left + (width - name_w) * 0.5, baseline);
+            self.fitted(fonts, TextRole::Small, regular, key, name, at, name_w, clip);
+            left += width + gap;
+        }
     }
 
     /// Paint a color row's swatch at `left` and return how far it moves the label.

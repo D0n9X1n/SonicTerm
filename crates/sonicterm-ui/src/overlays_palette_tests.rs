@@ -52,15 +52,18 @@ fn palette_uses_its_design_sizes_at_scale_one() {
     assert_eq!(layout.border.w, 620.0);
     assert_eq!(layout.border.h, PALETTE_MAX_HEIGHT);
     assert_eq!(layout.border.x, 390.0, "centered");
-    assert_eq!(layout.query_row.x - layout.bg.x, 18.0);
-    assert_eq!(layout.query_row.y - layout.bg.y, 18.0);
+    assert_eq!(layout.query_row.x - layout.bg.x, 15.0);
+    assert_eq!(layout.query_row.y - layout.bg.y, 15.0);
     assert_eq!(layout.query_row.h, 36.0);
     assert_eq!(layout.headings[0].line.h, 26.0);
     assert_eq!(layout.rows[0].line.h, 32.0);
     assert_eq!(layout.selected_row, Some(0));
     assert_eq!(layout.headings[0].label, "Recent");
     assert_eq!(bottom(layout.headings[0].line), layout.rows[0].line.y);
-    assert_eq!(bottom(layout.bg) - bottom(layout.list), 18.0);
+    assert_eq!(bottom(layout.bg) - bottom(layout.list), 15.0);
+    let (list, query) = (layout.list, layout.query_row);
+    assert_eq!((list.x, list.w), (query.x, query.w), "the rows are as wide as the field");
+    assert_eq!(list.y - bottom(query), 8.0);
 }
 
 /// On a window with room, every size doubles from scale 1 to scale 2.
@@ -368,14 +371,14 @@ fn a_narrow_window_gives_up_side_margin_then_side_padding() {
         let layout = PaletteLayout::compute(&mut palette, width, 700.0, padding, 1.0).unwrap();
         (layout.border.x, layout.query_row.x - layout.bg.x)
     };
-    assert_eq!(sides(264.0, DEFAULT_PADDING), (24.0, 18.0), "both fit");
+    assert_eq!(sides(264.0, DEFAULT_PADDING), (24.0, 15.0), "both fit");
     let (margin, side_pad) = sides(264.0, 14.0);
     assert!(margin < 24.0, "the margin gives way: {margin}");
-    assert_eq!(side_pad, 30.0, "the padding does not yet");
+    assert_eq!(side_pad, 27.0, "the padding does not yet");
     let (margin, side_pad) = sides(264.0, 40.0);
     assert_eq!(margin, 0.0);
-    assert!(side_pad > 18.0 && side_pad < 56.0, "then the padding does: {side_pad}");
-    assert_eq!(sides(1400.0, 40.0).1, 56.0, "a wide window keeps the configured padding");
+    assert!(side_pad > 15.0 && side_pad < 53.0, "then the padding does: {side_pad}");
+    assert_eq!(sides(1400.0, 40.0).1, 53.0, "a wide window keeps the configured padding");
 }
 
 /// A short window takes room from the outer margin first, then from the padding, then from the
@@ -391,16 +394,16 @@ fn a_short_window_gives_up_margin_then_padding_then_the_footer() {
 
     let roomy = layout_at(330.0);
     assert!(roomy.border.h <= 330.0 - 96.0, "the margin is kept");
-    assert_eq!(padding(&roomy), 18.0);
+    assert_eq!(padding(&roomy), 15.0);
 
-    // The panel needs 142: two borders, the padding, the field, a gap, a row, a gap, the footer.
-    let no_margin = layout_at(142.0);
-    assert_eq!((no_margin.border.y, no_margin.border.h), (0.0, 142.0));
-    assert_eq!(padding(&no_margin), 18.0);
+    // The panel needs 135: two borders, the padding, the field, a gap, a row, a gap, the footer.
+    let no_margin = layout_at(135.0);
+    assert_eq!((no_margin.border.y, no_margin.border.h), (0.0, 135.0));
+    assert_eq!(padding(&no_margin), 15.0);
     assert!(no_margin.footer.is_some());
 
     let tight = layout_at(110.0);
-    assert!(padding(&tight) < 18.0 && tight.footer.is_some());
+    assert!(padding(&tight) < 15.0 && tight.footer.is_some());
     assert_eq!(tight.list.h, 32.0);
 
     let no_footer = layout_at(100.0);

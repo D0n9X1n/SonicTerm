@@ -403,7 +403,7 @@ fn native_close_stops_sampling_and_repairs_focus() {
     assert_eq!(app.reports.memory_report.in_flight, None, "the late answer freed the worker slot");
 }
 
-/// Contract: closing the report's tab (the tab close button, then the empty-window reap) runs the
+/// Contract: closing the report's tab (the tab close icon, then the empty-window reap) runs the
 /// same report teardown as the native close.
 #[test]
 fn tab_close_stops_sampling_and_repairs_focus() {

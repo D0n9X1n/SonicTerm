@@ -42,6 +42,7 @@ impl WindowIdentity {
             window_focused,
             pane_focus_flash_bucket,
             hover_tab,
+            close_icon,
             close_override,
             broadcast_participants_hash,
             inline_media_hash,
@@ -78,6 +79,7 @@ impl WindowIdentity {
             window_focused: previous_window_focused,
             pane_focus_flash_bucket: previous_pane_focus_flash_bucket,
             hover_tab: previous_hover_tab,
+            close_icon: previous_close_icon,
             close_override: previous_close_override,
             broadcast_participants_hash: previous_broadcast_participants_hash,
             inline_media_hash: previous_inline_media_hash,
@@ -122,6 +124,7 @@ impl WindowIdentity {
                 || renderer_hash != previous_renderer_hash,
             tab_band: tab_hash != previous_tab_hash
                 || hover_tab != previous_hover_tab
+                || close_icon != previous_close_icon
                 || close_override != previous_close_override
                 || process_privileged != previous_process_privileged,
             status_band: status_hash != previous_status_hash,

@@ -177,7 +177,7 @@ Sources are never guessed from payload bytes.
 | `window_id` | The pane's current window when the event loop handles the rejection; absent after pane closure or when the event loop is unavailable |
 | `source`, `rejected_bytes`, `reason` | Input category, refused byte length, and payload-free reason |
 | `observation="concurrent"` | Queue and writer fields are independent observations, not one rejection-time transaction |
-| `queued_messages`, `queued_bytes`, `queue_capacity` | Waiting message count, payload byte count, and four-slot limit; excludes the active native write |
+| `queued_messages`, `queued_bytes`, `queue_capacity` | Waiting message count, payload byte count, and the 64-slot limit; the queue is also full at 64 MiB; excludes the active native write |
 | `writer_phase` | `Idle`, `Writing`, `Flushing`, or `Stopped`; a boundary observation, not a child-health verdict |
 | `in_flight_bytes`, `in_flight_millis` | Active message size and time spent in the observed write or flush; time is absent when idle/stopped |
 | `completed_messages` | Native writes whose `write_all` and `flush` both succeeded |
@@ -210,15 +210,16 @@ still delivered once the program reads. Native writer/spool read errors are inde
 teardown releases spill storage without a rejection notice. See
 [Terminal IO and VT](Terminal-IO-and-VT) for storage and delivery limits.
 
-Four small messages can fill the channel before a healthy writer is scheduled.
+The channel has 64 slots, so a burst of small messages fits before a healthy writer is
+scheduled; only more than 64 waiting messages, or 64 MiB, are refused.
 Controlled tests use the production admission and writer loop to demonstrate
 that burst draining preserves order. Separate blocked-write and blocked-flush
 fixtures demonstrate zero queued bytes with one in-flight message, followed by
-four additional queued messages and explicit refusal of the next message.
+a full queue and explicit refusal of the next message.
 These fixtures distinguish mechanisms; they do not retrospectively identify
 which producer or native condition caused an older un-attributed warning.
 
-Queue capacity and per-message limits are unchanged. Each pane coalesces native
+Each pane coalesces native
 pointer motion into one fixed 64-byte slot before queue admission. A full queue
 keeps the latest position pending and retries after 10 ms without requesting a
 frame; a later position replaces it. Discrete input bundles preceding pending

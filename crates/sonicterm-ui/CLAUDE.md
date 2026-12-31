@@ -68,7 +68,8 @@ cargo test -p sonicterm-ui
   threshold use only the readable width. Tests pass explicit limits to `compute_at_y_with_limits`, or set them
   inside `with_scoped_tab_width_limits`, which keeps them on the calling thread.
   `laid_out_widths` and `restore_laid_out_widths` let a redraw whose frame does
-  not present put back the widths and limits still on screen. `fit_title_to_width` cuts a
+  not present put back the widths and limits still on screen. `TabWidget::close_x_rect` is the close
+  icon's one rectangle, for hit tests and drawing; it lies over the title and changes no width. `fit_title_to_width` cuts a
   title at a grapheme boundary by measured width.
 
 ## Cross-references

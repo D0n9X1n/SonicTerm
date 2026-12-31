@@ -488,6 +488,28 @@ fn mcp_input_mouse_preserves_an_existing_user_gesture() {
     assert!(window.secondary_press.is_none());
 }
 
+// A close icon the user holds stays armed through an agent's own click on a pane, which closes
+// nothing and still reaches that pane.
+#[test]
+fn mcp_input_mouse_leaves_a_held_close_icon_armed() {
+    for child in [false, true] {
+        let mut fixture = Fixture::new(child);
+        fixture.feed(b"\x1b[?1000h\x1b[?1006h");
+        let window = fixture.app.registry.windows.get_mut(&fixture.owner).unwrap();
+        let tab = window.tabs.tabs()[0].id;
+        window.mouse_down = true;
+        window.pressed_close = Some(tab);
+        let writes = send(
+            &mut fixture,
+            json!([button("press", "left", 1, 2), button("release", "left", 1, 2)]),
+        );
+        assert_eq!(writes.len(), 2, "the pane saw the agent's click, child {child}");
+        let window = &fixture.app.registry.windows[&fixture.owner];
+        assert_eq!((window.mouse_down, window.pressed_close), (true, Some(tab)));
+        assert_eq!(window.tabs.tabs()[0].id, tab);
+    }
+}
+
 // The real user-event arm must deliver through the shared window handlers. Coordinate
 // zero and a far edge both belong to the right split, not the active left pane.
 #[test]

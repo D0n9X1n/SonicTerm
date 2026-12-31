@@ -71,13 +71,11 @@ pub(super) fn settle_tab_widths(tabs: &mut TabBar, drawn: LaidOutWidths, outcome
 }
 
 impl App {
-    /// Whether any window has a pressed or dragged tab. A drag can end on any
-    /// window's bar, so every bar holds its tab widths until it is released.
+    /// Whether any window has a pressed or dragged tab, or a held close icon. A
+    /// drag can end on any window's bar, so every bar holds its tab widths until
+    /// the button is released.
     pub(super) fn tab_gesture_active(&self) -> bool {
-        self.registry
-            .windows
-            .values()
-            .any(|window| window.pressed_tab.is_some() || window.drag_session.is_some())
+        self.registry.windows.values().any(|window| window.holds_tab_bar())
     }
 
     /// Whether `window`'s bar, drawn in the vertical `band`, keeps its laid-out

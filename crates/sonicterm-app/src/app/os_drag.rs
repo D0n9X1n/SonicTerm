@@ -713,8 +713,8 @@ impl App {
 
     /// Cancel an in-flight drag session, leaving the source tab in place.
     ///
-    /// Clears every window's drag session, drop target, pressed tab, mouse-down
-    /// state, and pointer, scrollbar, and splitter gestures, removes its drag chip
+    /// Clears every window's drag session, drop target, pressed tab, held close
+    /// icon, mouse-down state, and pointer, scrollbar, and splitter gestures, removes its drag chip
     /// and requests a redraw, then clears the OS drag-handoff flag.
     /// [`Self::handle_os_drag_ended`] calls it when a platform backend reports
     /// `Cancelled`, or when a bar drop has no recorded source or `transfer_tab`
@@ -740,6 +740,7 @@ impl App {
             }
             window.drag_target = None;
             window.pressed_tab = None;
+            window.pressed_close = None;
             window.mouse_down = false;
             window_event::cancel_pointer_gesture(&mut window.pointer_gesture);
             // also abandon any scrollbar/splitter drag residue —

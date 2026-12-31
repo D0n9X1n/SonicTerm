@@ -24,9 +24,12 @@ fn bundled_themes() -> Vec<(String, Theme)> {
 fn palette_text_is_readable_on_every_surface_of_every_bundled_theme() {
     for (name, theme) in bundled_themes() {
         let colors = PaletteColors::from_theme(&theme);
-        for (surface, background) in
-            [("panel", colors.panel), ("field", colors.field), ("selected", colors.selected)]
-        {
+        for (surface, background) in [
+            ("panel", colors.panel),
+            ("field", colors.field),
+            ("selected", colors.selected),
+            ("key", colors.key),
+        ] {
             let label = contrast(colors.label, background);
             let dim = contrast(colors.dim, background);
             assert!(label >= LABEL_CONTRAST, "{name} label on {surface}: {label}");
@@ -39,8 +42,52 @@ fn palette_text_is_readable_on_every_surface_of_every_bundled_theme() {
     }
 }
 
+/// The panel takes the theme's background unchanged, so the palette matches the terminal.
+#[test]
+fn the_panel_is_the_theme_background_in_every_bundled_theme() {
+    for (name, theme) in bundled_themes() {
+        let (red, green, blue) = sonicterm_types::theme_hex_rgb(theme.colors.background.0.as_str());
+        assert_eq!(PaletteColors::from_theme(&theme).panel, Color::rgb(red, green, blue), "{name}");
+    }
+}
+
+/// `palette_bg` alone sets the panel; text stays readable and the row visible on it, also when it is
+/// as light as the terminal is dark.
+#[test]
+fn a_theme_can_set_the_panel_apart_from_the_terminal() {
+    for (level, hex) in [(0x10, "#101010"), (0x80, "#808080"), (0xf5, "#f5f5f5")] {
+        let mut theme = Theme::default();
+        theme.colors.palette_bg = Some(sonicterm_cfg::theme::Hex(hex.into()));
+        let colors = PaletteColors::from_theme(&theme);
+        assert_eq!(colors.panel, Color::rgb(level, level, level));
+        assert!(contrast(colors.selected, colors.panel) >= SELECTION_CONTRAST, "{hex}");
+        for surface in [colors.panel, colors.field, colors.selected, colors.key] {
+            assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{hex}: label");
+            assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{hex}: hint");
+        }
+    }
+}
+
+/// The selected row's label takes the accent where that reads on the fill, else the label color.
+#[test]
+fn the_selected_label_is_the_accent_only_where_it_reads() {
+    let mut theme = Theme::default();
+    let colors = PaletteColors::from_theme(&theme);
+    assert_eq!(colors.selected_label, colors.accent);
+    theme.colors.tab.active_fg = theme.colors.background.clone();
+    let colors = PaletteColors::from_theme(&theme);
+    assert_eq!(colors.selected_label, colors.label);
+    for (name, theme) in bundled_themes() {
+        let colors = PaletteColors::from_theme(&theme);
+        for surface in [colors.selected, colors.key] {
+            let label = contrast(colors.selected_label, surface);
+            assert!(label >= LABEL_CONTRAST, "{name}: {label}");
+        }
+    }
+}
+
 /// The selected row is a soft fill: it differs from the panel, but stays far closer to it than the
-/// label does. The query field is never lighter than the panel.
+/// label does. The query field is darker than the panel unless the panel is already black.
 #[test]
 fn palette_surfaces_are_soft_steps_of_the_theme_background() {
     for (name, theme) in bundled_themes() {
@@ -48,7 +95,11 @@ fn palette_surfaces_are_soft_steps_of_the_theme_background() {
         let fill = contrast(colors.selected, colors.panel);
         assert!(fill >= SELECTION_CONTRAST, "{name}: the selection is visible: {fill}");
         assert!(fill < 1.8, "{name}: the selection is no solid block: {fill}");
-        assert!(luminance(colors.field) <= luminance(colors.panel), "{name}: the field is sunk");
+        let black = colors.panel == Color::rgb(0, 0, 0);
+        assert!(
+            black || luminance(colors.field) < luminance(colors.panel),
+            "{name}: the field is sunk"
+        );
     }
 }
 
@@ -91,7 +142,7 @@ fn any_theme_shows_its_selection_and_reads() {
             let fill = contrast(colors.selected, colors.panel);
             let case = format!("{foreground:?} on {background:?}");
             assert!(fill >= SELECTION_CONTRAST, "{case}: the selection is visible: {fill}");
-            for surface in [colors.panel, colors.field, colors.selected] {
+            for surface in [colors.panel, colors.field, colors.selected, colors.key] {
                 assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{case}: label");
                 assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{case}: hint");
             }

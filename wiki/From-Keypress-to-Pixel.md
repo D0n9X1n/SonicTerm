@@ -200,7 +200,7 @@ terminal.
 
 `PtyHandle::send_input_nonblocking` uses `try_send`:
 
-- queue capacity: 4 messages per pane;
+- queue capacity: 64 messages and 64 MiB per pane, whichever is reached first;
 - message limit: 16 MiB;
 - rejection cases: `MessageTooLarge`, `QueueFull`, `WriterDisconnected`.
 

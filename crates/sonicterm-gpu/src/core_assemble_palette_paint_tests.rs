@@ -114,6 +114,24 @@ fn open_palette() -> CommandPalette {
 }
 
 impl Painted {
+    /// Paint the boxes and rows again after a test changed the layout.
+    fn repaint(&mut self, theme: &Theme, fonts: &Fonts) {
+        self.quads.clear();
+        self.glyphs.clear();
+        let mut painter = PalettePainter {
+            layout: &self.layout,
+            colors: PaletteColors::from_theme(theme),
+            scrim: [0.0, 0.0, 0.0, 0.28],
+            scale: fonts.scale,
+            surface: self.surface,
+            atlas: &mut self.atlas,
+            quads: &mut self.quads,
+            glyphs: &mut self.glyphs,
+        };
+        painter.paint_boxes();
+        painter.paint_lines(fonts.palette(), CommandPaletteMode::Commands);
+    }
+
     /// The part of the frame the software presenter shows, over `background`.
     fn software(&self, background: ThemeRgb) -> crate::software_frame::SoftwareFrame {
         let (width, height) = (self.surface.0 as u32, self.surface.1 as u32);
@@ -223,7 +241,7 @@ fn query_sides_never_overlap_and_give_way_to_the_query() {
     assert!(no_escape.mark_x.is_some() && no_escape.escape_x.is_none());
     let narrow = query_sides(field(70.0), Some(9.0), 22.0, 52.0, 1.0);
     assert_eq!((narrow.mark_x, narrow.escape_x), (None, None));
-    assert_eq!((narrow.text.x, narrow.text.w), (22.0, 46.0));
+    assert_eq!((narrow.text.x, narrow.text.w), (20.0, 50.0));
     assert_eq!(query_sides(field(4.0), Some(9.0), 22.0, 52.0, 1.0).text.w, 0.0);
 }
 
@@ -339,6 +357,151 @@ fn row_parts(painted: &Painted) -> (usize, usize) {
     assert!(right_start - label_end >= PALETTE_ROW_COLUMN_GAP - 3.0, "the parts are apart");
     let label = glyphs.iter().filter(|glyph| glyph.0 < right_start).count();
     (label, glyphs.len() - label)
+}
+
+/// The selected row shows an accent bar inside its left end and an accent label right of the bar;
+/// other rows keep the label color, and a selected command that cannot run stays dim.
+#[test]
+fn the_selected_row_shows_an_accent_bar_and_label() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let theme = Theme::default();
+    let ink_of = |color| crate::color::chrome_color_to_linear_rgba(ink(color));
+    // The glyphs of the row at `index` in its left third, where only the label is.
+    let label = |painted: &Painted, index: usize| -> Vec<((f32, f32, f32, f32), [f32; 4])> {
+        let line = painted.layout.rows[index].line;
+        let placed =
+            painted.glyphs.iter().map(|glyph| (edges(glyph, painted.surface), glyph.color));
+        placed
+            .filter(|(edges, _)| {
+                edges.0 < line.x + line.w / 3.0 && edges.1 >= line.y && edges.3 <= line.y + line.h
+            })
+            .collect()
+    };
+    for scale in [1.0, 2.0] {
+        let surface = (900.0 * scale, 700.0 * scale);
+        let painted = paint(&mut open_palette(), &theme, &Fonts::tracked(scale), surface);
+        let accent = painted.colors.accent.to_rgba_f32_linear(1.0);
+        let selected = painted.layout.selected_row.expect("a selected row");
+        let row = painted.layout.rows[selected].rect;
+        let (bar_w, inset) = (PALETTE_ROW_BAR_W * scale, PALETTE_ROW_BAR_INSET * scale);
+        let bar = px_to_ndc(row.x, row.y + inset, bar_w, row.h - inset * 2.0, surface.0, surface.1);
+        assert!(painted.quads.iter().any(|quad| quad.rect == bar && quad.color == accent));
+        let chosen = label(&painted, selected);
+        assert!(!chosen.is_empty());
+        for (edges, color) in chosen {
+            assert_eq!(color, ink_of(painted.colors.selected_label));
+            assert!(edges.0 >= row.x + bar_w, "the label clears the bar");
+        }
+        let other = label(&painted, selected + 1);
+        assert!(!other.is_empty());
+        assert!(other.iter().all(|(_, color)| *color == ink_of(painted.colors.label)));
+    }
+    let painted = paint(&mut copy_command(false), &theme, &Fonts::tracked(1.0), (900.0, 700.0));
+    let disabled = label(&painted, 0);
+    assert!(!disabled.is_empty());
+    assert!(disabled.iter().all(|(_, color)| *color == ink_of(painted.colors.dim)));
+}
+
+/// Every key of a shortcut has its own cap at the right end of the row, with its name inside: in the
+/// accent on the selected row, in the label color elsewhere. A row the list's edge cuts keeps its
+/// caps inside the list, and a row with no room for them draws none.
+#[test]
+fn a_shortcut_draws_one_cap_for_each_key() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let theme = Theme::default();
+    let ink_of = |color| crate::color::chrome_color_to_linear_rgba(ink(color));
+    for scale in [1.0, 1.25, 2.0] {
+        let fonts = Fonts::tracked(scale);
+        for selected in [true, false] {
+            let mut palette = copy_command(true);
+            palette.set_query("Copy");
+            assert!(palette.len() > 1, "another row can take the selection");
+            let row_index = (0..palette.len())
+                .find(|index| palette.shortcut_hint_for_visible_index(*index).is_some())
+                .expect("the bound command");
+            while (palette.selected() == row_index) != selected {
+                palette.move_selection_down();
+            }
+            let mut painted = paint(&mut palette, &theme, &fonts, (900.0 * scale, 700.0 * scale));
+            let row = *painted.layout.rows.iter().find(|row| row.item_index == row_index).unwrap();
+            let colors = painted.colors;
+            let caps = |painted: &Painted| -> Vec<Rect> {
+                let key = colors.key.to_rgba_f32_linear(1.0);
+                let keys = painted.quads.iter().filter(|quad| quad.color == key);
+                let (sw, sh) = painted.surface;
+                keys.map(|quad| {
+                    let (x, y, w, h) = crate::cursor::ndc_rect_px(quad.rect, sw, sh);
+                    Rect { x, y, w, h }
+                })
+                .collect()
+            };
+            let drawn = caps(&painted);
+            assert_eq!(drawn.len(), 3, "Control, Alt and C at {scale}");
+            let last = drawn.iter().map(|cap| cap.x + cap.w).fold(0.0, f32::max);
+            let inner_right = row.line.x + row.line.w - PALETTE_ROW_PAD_X * scale;
+            assert!((inner_right - last - scale).abs() <= 1.0, "right-aligned, inside its border");
+            let edge = if selected { colors.accent } else { colors.border };
+            let edges_drawn =
+                painted.quads.iter().filter(|quad| quad.color == edge.to_rgba_f32_linear(1.0));
+            assert!(edges_drawn.count() >= 3);
+            let name = ink_of(if selected { colors.selected_label } else { colors.label });
+            for cap in &drawn {
+                assert!(cap.y >= row.line.y && cap.y + cap.h <= row.line.y + row.line.h);
+                let glyphs = painted.glyphs_in(*cap);
+                assert!(glyphs.iter().all(|glyph| glyph.0 >= cap.x && glyph.2 <= cap.x + cap.w));
+            }
+            // The bundled test font has no modifier signs, so only the letter is sure to draw ink.
+            let letter = drawn.iter().max_by(|left, right| left.x.total_cmp(&right.x)).unwrap();
+            assert_eq!(painted.glyphs_in(*letter).len(), 1, "the key's name is in its cap");
+            let mut named = painted.glyphs.iter().filter(|glyph| {
+                let edges = edges(glyph, painted.surface);
+                let inside = |cap: &Rect| edges.0 >= cap.x && edges.2 <= cap.x + cap.w;
+                edges.1 >= letter.y && edges.3 <= letter.y + letter.h && drawn.iter().any(inside)
+            });
+            assert!(named.all(|glyph| glyph.color == name));
+            // Cut the row through its caps and paint the boxes again.
+            let index =
+                painted.layout.rows.iter().position(|row| row.item_index == row_index).unwrap();
+            painted.layout.rows[index].rect.h = 12.0 * scale;
+            painted.repaint(&theme, &fonts);
+            let bottom = row.rect.y + 12.0 * scale;
+            assert!(caps(&painted).iter().all(|cap| cap.y + cap.h <= bottom + 0.01));
+        }
+    }
+    let mut palette = copy_command(true);
+    let narrow = paint(&mut palette, &theme, &Fonts::sized(30.0, 1.0), (280.0, 700.0));
+    let key = narrow.colors.key.to_rgba_f32_linear(1.0);
+    assert!(narrow.quads.iter().all(|quad| quad.color != key), "no room, no caps");
+}
+
+/// A selected row that the list's edge cuts to a sliver draws no bar: a bar without height would
+/// still paint a line, below the list.
+#[test]
+fn a_selected_row_cut_to_a_sliver_draws_no_bar() {
+    let theme = Theme::default();
+    let mut layout = PaletteLayout::compute(&mut open_palette(), 900.0, 700.0, 2.0, 1.0).unwrap();
+    let selected = layout.selected_row.unwrap();
+    let mut accents_at = |height: f32| {
+        layout.rows[selected].rect.h = height;
+        let (mut quads, mut glyphs) = (Vec::new(), Vec::new());
+        let mut painter = PalettePainter {
+            layout: &layout,
+            colors: PaletteColors::from_theme(&theme),
+            scrim: [0.0; 4],
+            scale: 1.0,
+            surface: (900.0, 700.0),
+            atlas: &mut GlyphAtlas::new(16, 16),
+            quads: &mut quads,
+            glyphs: &mut glyphs,
+        };
+        painter.paint_boxes();
+        let accent = painter.colors.accent.to_rgba_f32_linear(1.0);
+        quads.iter().filter(|quad| quad.color == accent).count()
+    };
+    // The query field's border is the one other accent quad.
+    assert_eq!(accents_at(32.0), 2);
+    assert_eq!(accents_at(PALETTE_ROW_BAR_INSET * 2.0), 1);
+    assert_eq!(accents_at(1.0), 1);
 }
 
 /// A disabled command says why at the right of its row at every panel width: whole where it fits,

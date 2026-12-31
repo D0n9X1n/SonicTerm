@@ -149,25 +149,28 @@ fn a_split_asks_only_about_what_ends() {
     assert!(app.registry.pane(left).is_none() && app.registry.pane(right).is_some());
 }
 
-/// The close button on a tab asks about that tab, whichever is active, and an idle one just closes.
+/// The close icon on a tab asks about that tab, whichever is active, and an idle one just closes.
 #[test]
-fn a_tabs_close_button_asks_for_that_tab() {
-    use crate::app::tab_gesture::TabPress;
+fn a_tabs_close_icon_asks_for_that_tab() {
+    let close = |app: &mut App, window: WindowId| {
+        let tab = app.registry.windows[&window].tabs.tabs()[0].id;
+        app.request_tab_close(window, tab);
+    };
     for in_child in [false, true] {
         let (mut app, window, pane) = app_window(in_child);
         run(&mut app, pane, "vim");
-        app.apply_tab_press(window, TabPress::Close(0));
+        close(&mut app, window);
         assert_eq!(page(&app).unwrap().0, "Close this tab?");
         press(&mut app, NamedKey::Escape);
         assert!(app.registry.pane(pane).is_some(), "child {in_child}");
-        app.apply_tab_press(window, TabPress::Close(0));
+        close(&mut app, window);
         apply(&mut app);
         assert!(app.registry.pane(pane).is_none(), "child {in_child}");
     }
     let (mut app, window, idle) = app_window(false);
     let busy = app.__test_seed_tab("busy");
     run(&mut app, busy, "vim");
-    app.apply_tab_press(window, TabPress::Close(0));
+    close(&mut app, window);
     assert!(page(&app).is_none() && app.registry.pane(idle).is_none());
     assert!(app.registry.pane(busy).is_some());
 }

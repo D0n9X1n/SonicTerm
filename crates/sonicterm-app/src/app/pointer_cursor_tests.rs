@@ -464,3 +464,17 @@ fn only_the_cursor_decision_writes_the_native_cursor() {
     }
     assert_eq!(native_writes, 1, "pointer_cursor.rs holds the one native write");
 }
+
+/// A held close icon shows the arrow over a pane whose program asked for another shape, as a held
+/// tab does.
+#[test]
+fn a_held_close_icon_keeps_the_arrow_over_a_pane() {
+    let (mut app, left, _) = split_main();
+    let window_id = app.registry.main_window_id.unwrap();
+    publish(&app, window_id, left, b"\x1b]22;crosshair\x1b\\");
+    app.main_mut().unwrap().cursor_pos = (25.0, 15.0);
+    assert_eq!(app.window_cursor(window_id), Some(CursorIcon::Crosshair));
+    let window = app.main_mut().unwrap();
+    window.pressed_close = Some(window.tabs.tabs()[0].id);
+    assert_eq!(app.window_cursor(window_id), Some(CursorIcon::Default));
+}

@@ -25,7 +25,7 @@ pub(in crate::app) struct CursorOwners {
     pub(in crate::app) splitter: Option<SplitAxis>,
     /// The scrollbar is dragged or owns the pointer in its gutter.
     pub(in crate::app) scrollbar: bool,
-    /// A tab is pressed or dragged.
+    /// A tab is pressed or dragged, or its close icon is held.
     pub(in crate::app) tab_bar: bool,
     /// The pointer is on a titlebar-band resize edge, which shows this icon.
     pub(in crate::app) band_edge: Option<CursorIcon>,
@@ -295,7 +295,7 @@ impl App {
             overlay: self.palette_window() == Some(window_id),
             splitter: window.splitter_drag.as_ref().map(|drag| drag.axis).or(window.splitter_hover),
             scrollbar: window.scrollbar_drag.is_some() || window.native_cursor.on_scrollbar,
-            tab_bar: window.drag_session.is_some() || window.pressed_tab.is_some(),
+            tab_bar: window.holds_tab_bar(),
             band_edge: window.native_cursor.band_edge,
             link: window.hover_link,
             selection: window.mouse_down

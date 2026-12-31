@@ -211,6 +211,7 @@ pub(in crate::app) fn dispatch_pointer(
         }
         let drag = (
             window.pressed_tab.take(),
+            window.pressed_close.take(),
             window.drag_session.take(),
             window.drag_target.take(),
             window.splitter_drag.take(),
@@ -253,6 +254,7 @@ pub(in crate::app) fn dispatch_pointer(
             (window.last_click_time, window.last_click_cell, window.click_count) = clicks;
             (
                 window.pressed_tab,
+                window.pressed_close,
                 window.drag_session,
                 window.drag_target,
                 window.splitter_drag,

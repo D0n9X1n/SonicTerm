@@ -317,14 +317,13 @@ fn keystroke_echo_queue_is_not_reported_as_half_a_megabyte() {
 
 /// The reported input figure must be the bytes queued, not a slot estimate.
 ///
-/// The input queue is four slots holding `Vec<u8>` messages of any size up to
+/// The input queue is 64 slots holding `Vec<u8>` messages of any size up to
 /// the per-message cap, so a slot count carries no information about the bytes
 /// held. Measured with a real child so the figure is checked against what was
 /// actually sent.
 ///
-/// The class was recorded `MeasuredNegligible { per_pane_bytes: 4096 }` while
-/// the queue accepted four messages of up to 16 MiB — 67,108,864 bytes, and a
-/// paste is admitted at the full message size and broadcast to every pane.
+/// The queue may hold 64 MiB, and a paste is admitted at the full message size
+/// and broadcast to every pane.
 #[cfg(unix)]
 #[test]
 fn queued_input_bytes_reports_the_bytes_actually_queued() {

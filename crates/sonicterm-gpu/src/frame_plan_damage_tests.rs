@@ -343,9 +343,10 @@ fn focus_change_damages_cursor_rows_and_the_tab_band() {
 /// Each tab-bar field damages only the tab band.
 #[test]
 fn tab_band_fields_damage_only_the_tab_band() {
-    let changes: [fn(&mut WindowIdentity); 4] = [
+    let changes: [fn(&mut WindowIdentity); 5] = [
         |window| window.tab_hash = 1,
         |window| window.hover_tab = 1,
+        |window| window.close_icon = Some(crate::core::CloseIcon::Held),
         |window| window.close_override = 1,
         |window| window.process_privileged = true,
     ];
@@ -648,6 +649,10 @@ fn each_window_field_has_exactly_its_class() {
         (|window| window.window_focused = true, narrow(|class| class.focus = true)),
         (|window| window.tab_hash = 1, narrow(|class| class.tab_band = true)),
         (|window| window.hover_tab = 1, narrow(|class| class.tab_band = true)),
+        (
+            |window| window.close_icon = Some(crate::core::CloseIcon::Rest),
+            narrow(|class| class.tab_band = true),
+        ),
         (|window| window.close_override = 1, narrow(|class| class.tab_band = true)),
         (|window| window.process_privileged = true, narrow(|class| class.tab_band = true)),
         (|window| window.status_hash = 1, narrow(|class| class.status_band = true)),
@@ -749,6 +754,7 @@ fn identity_destructures_name_every_field() {
         window_focused: _,
         pane_focus_flash_bucket: _,
         hover_tab: _,
+        close_icon: _,
         close_override: _,
         broadcast_participants_hash: _,
         inline_media_hash: _,

@@ -26,7 +26,7 @@ pub const PALETTE_TOP_MIN: f32 = 72.0;
 pub const PALETTE_BORDER: f32 = 1.0;
 
 /// Inset between the panel's edge and its content; `appearance.panel_padding` adds to it.
-pub const PALETTE_BASE_PAD: f32 = 16.0;
+pub const PALETTE_BASE_PAD: f32 = 13.0;
 
 /// Corner radius of the panel.
 pub const PALETTE_PANEL_RADIUS: f32 = 10.0;
@@ -38,19 +38,37 @@ pub const PALETTE_QUERY_HEIGHT: f32 = 36.0;
 pub const PALETTE_QUERY_RADIUS: f32 = 9.0;
 
 /// Inset of the leading mark and of `Esc` inside the query field.
-pub const PALETTE_QUERY_PAD_X: f32 = 12.0;
+pub const PALETTE_QUERY_PAD_X: f32 = 10.0;
 
 /// Gap between the query field and the list, and between the list and the footer.
-pub const PALETTE_SECTION_GAP: f32 = 10.0;
-
-/// How far the rows are inset from the query field on each side.
-pub const PALETTE_LIST_INSET: f32 = 6.0;
+pub const PALETTE_SECTION_GAP: f32 = 8.0;
 
 /// Corner radius of the selected row's fill.
-pub const PALETTE_ROW_RADIUS: f32 = 7.0;
+pub const PALETTE_ROW_RADIUS: f32 = 4.0;
+
+/// Width of the accent bar at the left end of the selected row.
+pub const PALETTE_ROW_BAR_W: f32 = 3.0;
+
+/// How far the accent bar stays from the selected row's top and bottom edge.
+pub const PALETTE_ROW_BAR_INSET: f32 = 4.0;
 
 /// Text inset inside a row, on both sides.
-pub const PALETTE_ROW_PAD_X: f32 = 10.0;
+pub const PALETTE_ROW_PAD_X: f32 = 8.0;
+
+/// How much further in a row's label starts than its heading, so it stays clear of the accent bar.
+pub const PALETTE_ROW_LABEL_INDENT: f32 = 4.0;
+
+/// Height of a shortcut's key cap, and its least width.
+pub const PALETTE_KEY_SIZE: f32 = 20.0;
+
+/// Corner radius of a key cap.
+pub const PALETTE_KEY_RADIUS: f32 = 4.0;
+
+/// Space on both sides of a key's name inside its cap.
+pub const PALETTE_KEY_PAD_X: f32 = 5.0;
+
+/// Gap between two key caps.
+pub const PALETTE_KEY_GAP: f32 = 4.0;
 
 /// Smallest gap between a row's label, its note and its shortcut.
 pub const PALETTE_ROW_COLUMN_GAP: f32 = 16.0;
@@ -312,12 +330,11 @@ impl PaletteLayout {
             w: (bg.w - side_pad * 2.0).max(0.0),
             h: query_h,
         };
-        let inset = (PALETTE_LIST_INSET * scale).round();
         let list_top = bg.y + above_list;
         let list = Rect {
-            x: query_row.x + inset,
+            x: query_row.x,
             y: list_top,
-            w: (query_row.w - inset * 2.0).max(0.0),
+            w: query_row.w,
             h: (bg.y + bg.h - below_list - list_top).max(0.0),
         };
         // A panel that holds everything reports the whole height, so rounding never scrolls it.

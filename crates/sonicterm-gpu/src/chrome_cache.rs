@@ -766,6 +766,7 @@ fn palette_hex_bytes(palette: &Palette, string_bytes: fn(&String) -> usize) -> u
     .iter()
     .map(|hex| string_bytes(&hex.0))
     .sum::<usize>()
+        + palette.palette_bg.as_ref().map_or(0, |hex| string_bytes(&hex.0))
         + ansi(&palette.ansi)
         + ansi(&palette.bright)
 }
@@ -786,7 +787,7 @@ pub(crate) const CHROME_CACHE_ENVELOPE_BYTES: usize =
 pub(crate) struct ChromeCaches {
     /// Tab titles by position.
     pub(crate) titles: TitleCache,
-    /// Search-overlay and status line strip runs.
+    /// Search-overlay, status line strip and tab close icon runs.
     pub(crate) runs: ChromeRunCache,
     /// The UI palette.
     pub(crate) palette: PaletteCache,

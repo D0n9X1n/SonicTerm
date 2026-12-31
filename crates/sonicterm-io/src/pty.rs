@@ -53,7 +53,13 @@ type Incoming = PtyOutputChunk;
 /// growing process memory without limit.
 pub const PTY_OUTPUT_QUEUE_CAPACITY: usize = 64;
 /// Maximum pending terminal-input messages retained per pane.
-pub const PTY_INPUT_QUEUE_CAPACITY: usize = 4;
+///
+/// Each key, click or wheel report is one message, so this leaves room for a burst that arrives
+/// before a healthy writer thread wakes, and limits the old input a program that stopped reading
+/// gets later. [`max_pty_queued_input_bytes`] bounds the memory.
+pub const PTY_INPUT_QUEUE_CAPACITY: usize = 64;
+/// Most bytes the messages waiting in one pane's input queue may hold together.
+const MAX_PTY_QUEUED_INPUT_BYTES: usize = 64 * 1024 * 1024;
 /// Largest single terminal-input message accepted by first-party callers.
 pub const MAX_PTY_INPUT_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 const PTY_IO_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
@@ -130,10 +136,10 @@ pub enum PtyWriterPhase {
 
 /// User-input ordinals and their comparisons are taken modulo this (2^20).
 const INPUT_ORDINAL_MASK: u32 = (1 << 20) - 1;
-/// Admission slots, one per ordinal modulo this. At most five writes are outstanding (four queued,
-/// one taken), so five would suffice, but five does not divide 2^20: ordinal 2^20 - 1 and its wrapped
-/// successor 0 would share a slot. Eight is the next power of two, so a wrapped ordinal keeps its own.
-const INPUT_SLOTS: usize = 8;
+/// Admission slots, one per ordinal modulo this: a full queue, the write the writer took, and a
+/// send that stamps its slot before the full queue refuses it. A power of two divides 2^20, so a
+/// wrapped ordinal keeps its own slot too.
+const INPUT_SLOTS: usize = (PTY_INPUT_QUEUE_CAPACITY + 2).next_power_of_two();
 /// `writer_on`: the writer is between messages.
 const WRITER_ON_IDLE: u8 = 0;
 /// `writer_on`: the writer is writing user input.
@@ -705,7 +711,7 @@ impl PtyHandle {
     ///
     /// The exact figure, not a slot count times an assumed message size. A
     /// single paste is accepted up to the per-message cap and broadcast to
-    /// every pane, so the difference between "four slots" and the bytes in
+    /// every pane, so the difference between a slot count and the bytes in
     /// them is the difference between kilobytes and tens of megabytes.
     ///
     /// Observes without consuming, so any thread may sample it.

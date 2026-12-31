@@ -59,48 +59,33 @@ impl App {
             // When: the main window holds no `drag_session`, so no drag chip needs the bar's layout.
             return None;
         }
+        Some(self.main_tab_bar_layout())
+    }
+
+    /// The main bar as drawn, which a press, a held tab and a release resolve against. A hidden
+    /// bar takes no hit. A headless test's bar sits right under its pane viewport.
+    fn main_tab_bar_layout(&self) -> TabBarLayout {
         let window_width = self
             .main_window()
             .map(|main_window| main_window.inner_size().width as f32)
             .unwrap_or(0.0);
-        let (bar_h, top_off, visible) = self
+        let (bar_h, top_off) = self
             .main_renderer()
-            .map(|renderer| {
-                (
-                    renderer.tab_bar_logical_height(),
-                    renderer.tab_bar_y_offset(),
-                    renderer.tab_bar_visible(),
-                )
-            })
-            .unwrap_or((sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT, 0.0, true));
+            .map(|renderer| (renderer.tab_bar_logical_height(), renderer.tab_bar_y_offset()))
+            .unwrap_or((sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT, 0.0));
+        #[cfg(test)]
+        let (window_width, top_off) = match self.testing.test_viewport_override {
+            Some((outer, _, _)) if self.main_renderer().is_none() => (outer.w, outer.y + outer.h),
+            _ => (window_width, top_off),
+        };
         let empty_tabs = sonicterm_ui::tabs::TabBar::new();
-        let layout = TabBarLayout::compute_with_height(
+        TabBarLayout::compute_with_height(
             self.main_tabs().unwrap_or(&empty_tabs),
             window_width,
             bar_h,
         )
         .with_top_offset(top_off)
-        .with_visible(visible);
-        Some(layout)
-    }
-
-    /// The main bar as laid out for resolving a tab drop on release.
-    fn main_release_tab_layout(&self) -> TabBarLayout {
-        let window_width = self
-            .main_window()
-            .map(|main_window| main_window.inner_size().width as f32)
-            .unwrap_or(0.0);
-        let empty_tabs = sonicterm_ui::tabs::TabBar::new();
-        TabBarLayout::compute_with_height(
-            self.main_tabs().unwrap_or(&empty_tabs),
-            window_width,
-            self.main_renderer()
-                .map(|renderer| renderer.tab_bar_logical_height())
-                .unwrap_or(sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT),
-        )
-        .with_top_offset(
-            self.main_renderer().map(|renderer| renderer.tab_bar_y_offset()).unwrap_or(0.0),
-        )
+        .with_visible(self.tab_bar_visible)
     }
 
     /// Update main-window pointer interaction from a `CursorMoved` position.
@@ -118,8 +103,8 @@ impl App {
             }
         }
         if hover_redraw {
-            // The hovered tab changed, so the bar must repaint now; a move
-            // that keeps the hovered tab draws nothing new and asks for no frame.
+            // The hovered tab or its close icon changed, so the bar must repaint now;
+            // any other move draws nothing new and asks for no frame.
             if let Some(main_window) = self.main_window() {
                 crate::app::frame_counters::request_native_redraw(main_window);
             }
@@ -404,51 +389,26 @@ impl App {
                 self.interaction.os_drag_handoff_started = false;
                 let cursor_pos = self.main().map(|window| window.cursor_pos).unwrap_or((0.0, 0.0));
                 let (pixel_x, pixel_y) = (cursor_pos.0 as f32, cursor_pos.1 as f32);
-                let window_width = self
-                    .main_window()
-                    .map(|main_window| main_window.inner_size().width as f32)
-                    .unwrap_or(0.0);
-                let empty_tabs2 = sonicterm_ui::tabs::TabBar::new();
-                let layout = TabBarLayout::compute_with_height(
-                    self.main_tabs().unwrap_or(&empty_tabs2),
-                    window_width,
-                    self.main_renderer()
-                        .map(|renderer| renderer.tab_bar_logical_height())
-                        .unwrap_or(sonicterm_ui::tabbar_view::TAB_BAR_HEIGHT),
-                )
-                .with_top_offset(
-                    self.main_renderer().map(|renderer| renderer.tab_bar_y_offset()).unwrap_or(0.0),
-                )
-                .with_visible(self.tab_bar_visible);
+                let layout = self.main_tab_bar_layout();
                 let tab_press = self
                     .main_mut()
                     .map(|window| window.route_tab_press(win_id, &layout, (pixel_x, pixel_y)))
                     .unwrap_or(TabPress::Miss);
                 if tab_press != TabPress::Miss {
-                    // When: `tab_press` hit the bar, select, close or open the selector before pane input.
+                    // When: `tab_press` hit the bar, select, hold a close icon or open the selector before pane input.
                     self.apply_tab_press(win_id, tab_press);
                     if tab_press == TabPress::OpenSelector {
                         // When: `tab_press` opened the selector, so no tab press is recorded and no pane input follows.
                         return;
                     }
-                    if self.main_tabs().map(|tab_bar| tab_bar.is_empty()).unwrap_or(true) {
-                        // Empty main_tabs hides main and exits only if no child terminal survives.
-                        if self.child_window_count() == 0 {
-                            self.hide_main_window();
-                            event_loop.expect("native tab close").exit();
-                        } else {
-                            // When: child_window_count is nonzero, keep the app alive after hiding main.
-                            self.hide_main_window();
-                        }
-                    }
                     if let Some(main_window) = self.main_window() {
                         crate::app::frame_counters::request_native_redraw(main_window);
                     }
-                    // Keep mouse_down=true when we recorded a tab
-                    // press so cursor-move can promote it to a
-                    // tear-out. Close hits consume the click fully.
+                    // Keep mouse_down=true while the press holds the
+                    // bar: cursor-move can promote a pressed tab to a
+                    // tear-out, and a held close icon owns its release.
                     if let Some(window) = self.main_mut() {
-                        if window.pressed_tab.is_none() {
+                        if !window.holds_tab_bar() {
                             window.mouse_down = false;
                         }
                     }
@@ -649,7 +609,7 @@ impl App {
                 }
                 // Commit-on-release: route the release against the bar as laid out, which ends
                 // the gesture and decides the drop, then carry it out.
-                let release_layout = self.main_release_tab_layout();
+                let release_layout = self.main_tab_bar_layout();
                 let release = self
                     .main_mut()
                     .map(|window| window.route_tab_release(Some(&release_layout)))
@@ -666,8 +626,16 @@ impl App {
                         self.cancel_drag_session();
                         return;
                     }
+                    TabRelease::Close(_) => {
+                        // When: `release` is Close, it was a click on the bar, so no selection or prompt sees it.
+                        self.apply_tab_release(win_id, release, |_, _, _| {});
+                        if let Some(main_window) = self.main_window() {
+                            crate::app::frame_counters::request_native_redraw(main_window);
+                        }
+                        return;
+                    }
                     TabRelease::Finish(..) => {
-                        self.apply_tab_release(release, |app, _, index| {
+                        self.apply_tab_release(win_id, release, |app, _, index| {
                             app.tear_out_tab(event_loop.expect("native tab tear-out"), index);
                         });
                         if let Some(main_window) = self.main_window() {

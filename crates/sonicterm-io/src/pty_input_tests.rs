@@ -62,6 +62,74 @@ fn multi_megabyte_paste_fits_bounded_input_budget() {
     );
 }
 
+/// Keys, clicks and wheel reports that arrive before the writer first runs all wait in order: the
+/// slot count is far above such a burst, and only a queue that is really full refuses the next one.
+#[test]
+fn a_burst_of_small_input_waits_for_a_writer_that_has_not_run() {
+    let (sender, rx) = crate::pty::pty_test_support::diagnostic_input_channel();
+    let burst: Vec<Vec<u8>> = (0..64)
+        .map(|index| match index % 3 {
+            0 => format!("\x1b[<64;{index};8M").into_bytes(),
+            1 => format!("k{index}").into_bytes(),
+            _ => format!("\x1b[<0;{index};8M").into_bytes(),
+        })
+        .collect();
+    for bytes in &burst {
+        sender.send(bytes.clone()).expect("a burst fits before the writer wakes");
+    }
+    assert!(matches!(sender.send(b"next".to_vec()), Err(PtyInputError::QueueFull(_))));
+    let waiting: usize = burst.iter().map(Vec::len).sum();
+    assert_eq!(sender.diagnostics().queued_bytes, waiting, "the refused message is not counted");
+    let queued: Vec<Vec<u8>> = rx.try_iter().map(|bytes| bytes.to_vec()).collect();
+    assert_eq!(queued, burst);
+}
+
+/// The queue's memory is bounded in bytes, whatever its slot count: largest messages fill the bound
+/// exactly, one more byte is refused with its bytes back, and room returns once the writer takes one.
+#[test]
+fn queued_input_is_bounded_in_bytes_not_only_in_messages() {
+    let (sender, rx) = crate::pty::pty_test_support::diagnostic_input_channel();
+    // One shared buffer, so the test counts the whole bound without allocating it.
+    let largest = Bytes::from(vec![b'p'; MAX_PTY_INPUT_MESSAGE_BYTES]);
+    let fitting = max_pty_queued_input_bytes() / MAX_PTY_INPUT_MESSAGE_BYTES;
+    assert!(fitting < PTY_INPUT_QUEUE_CAPACITY, "slots stay free, so only the bytes can refuse");
+    for _ in 0..fitting {
+        sender.send(largest.clone()).expect("the bound admits its own size");
+    }
+    let admitted = sender.writer_progress.input_admitted.load(Ordering::Acquire);
+    assert!(
+        matches!(sender.send(b"k".to_vec()), Err(PtyInputError::QueueFull(bytes)) if *bytes == *b"k")
+    );
+    assert_eq!(sender.diagnostics().queued_bytes, max_pty_queued_input_bytes());
+    assert_eq!(rx.len(), fitting);
+    assert_eq!(sender.writer_progress.input_admitted.load(Ordering::Acquire), admitted);
+
+    // The writer's own accounting: a message it takes leaves the count.
+    let taken = rx.try_recv().expect("a queued message");
+    sender.queued_bytes.fetch_sub(taken.len(), Ordering::Relaxed);
+    sender.send(b"k".to_vec()).expect("room again");
+}
+
+/// Every outstanding write keeps its own admission time: a full queue plus the write the writer
+/// took never share a slot of the ring, so the oldest one is always named.
+#[test]
+fn a_full_queue_and_the_write_in_progress_each_keep_their_admission_time() {
+    let (sender, rx) = crate::pty::pty_test_support::diagnostic_input_channel();
+    sender.send(b"taken".to_vec()).unwrap();
+    rx.try_recv().expect("the writer takes the first");
+    for _ in 0..PTY_INPUT_QUEUE_CAPACITY {
+        sender.send(b"k".to_vec()).unwrap();
+    }
+    for oldest in 1..=PTY_INPUT_QUEUE_CAPACITY as u32 + 1 {
+        assert!(
+            matches!(sender.input_progress(), PtyInputProgress::Oldest { ordinal, .. } if ordinal == oldest),
+            "{oldest}"
+        );
+        sender.writer_progress.input_completed.fetch_add(1, Ordering::Release);
+    }
+    assert_eq!(sender.input_progress(), PtyInputProgress::Idle);
+}
+
 /// The typed send refuses a full queue; the raw one blocks.
 ///
 /// Blocking is the consequence that matters. The reply forwarder holds this

@@ -188,6 +188,10 @@ fn held_window_gestures_keep_their_events() {
     window.mouse_down = false;
     window.pressed_tab = Some(0);
     assert!(!dispatch(&mut app, window_id, &left(ElementState::Pressed)));
+    let window = app.registry.windows.get_mut(&window_id).unwrap();
+    window.pressed_tab = None;
+    window.pressed_close = Some(window.tabs.tabs()[0].id);
+    assert!(!dispatch(&mut app, window_id, &left(ElementState::Pressed)));
     assert_eq!(app.interaction.field_pointer_capture, None);
 }
 

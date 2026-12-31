@@ -246,8 +246,8 @@ const STRIP_STYLES: [(bool, bool); 2] = [(false, false), (true, false)];
 ///   fast-path keys;
 /// - tab titles (`TabTitle`, body + 1): printable ASCII, `…`, the chrome symbols, every program
 ///   icon a title can carry (`tab_title::PROGRAM_ICONS`), the program-status glyphs and the titles;
-/// - palette footer (`PaletteFooter`, max(body − 1, 1)): printable ASCII, `…` and the chrome
-///   symbols.
+/// - palette footer (`PaletteFooter`, max(body − 1, 1)): printable ASCII, `…`, the chrome
+///   symbols and the tab close icon.
 pub fn measure_glyph_working_set(
     texts: &[&str],
     chrome_texts: &[&str],
@@ -304,6 +304,8 @@ fn measure_with_stacks(
     let mut footer_text = printable_ascii();
     footer_text.push('…');
     footer_text.push_str(CHROME_SYMBOLS);
+    // A tab's close icon draws in the footer's size.
+    footer_text.push(sonicterm_render_model::boundary::ui::tabbar_view::CLOSE_GLYPH);
 
     // A fixed maximum atlas never grows, so the replay sees every tile the sources produce.
     let mut atlas = GlyphAtlas::new(ATLAS_DIM, ATLAS_DIM);

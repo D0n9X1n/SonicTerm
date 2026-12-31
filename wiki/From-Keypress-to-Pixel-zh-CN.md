@@ -164,7 +164,7 @@ flowchart LR
 
 `PtyHandle::send_input_nonblocking` 使用 `try_send`：
 
-- 每窗格队列容量为 4 条消息；
+- 每窗格队列容量为 64 条消息和 64 MiB，先达到者为准；
 - 每条消息最多 16 MiB；
 - 拒绝类型为 `MessageTooLarge`、`QueueFull`、`WriterDisconnected`。
 

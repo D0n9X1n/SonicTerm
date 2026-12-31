@@ -51,7 +51,7 @@ drag/tear-out, and the platform shell abstractions.
 - `src/app/tab_transfer.rs` - `App::transfer_tab`, which moves a tab between windows and rolls back on failure.
 - `src/app/tab_state.rs` - `TabState`, main-tab navigation, and production `App` tab-state attach/detach helpers for main and child windows.
 - `src/app/tab_widths.rs` - the hold rule for measured tab widths: the window pointer it reads, the frame outcome that keeps or restores them, and the redraw that applies held widths after a release.
-- `src/app/tab_gesture.rs` - tab-bar press, motion and release routing (`WindowState::route_tab_*`) and the `App::apply_tab_*` steps both pointer handlers share.
+- `src/app/tab_gesture.rs` - tab-bar press, motion and release routing (`WindowState::route_tab_*`) and the `App::apply_tab_*` steps both pointer handlers share. A press on a close icon only sets `pressed_close` (a `TabId`); the release closes that tab through `request_tab_close`.
 - `src/app/tear_out.rs` - native tear-out drag and child-window lifecycle; drop targets and OS
   drag handoff live in `tear_out/drag_target.rs` and `tear_out/os_handoff.rs`.
 - `src/app/shared_gpu.rs` - the committed GPU context every later renderer shares, and the GPU device-state waker.
@@ -337,8 +337,8 @@ cargo build -p sonicterm-app
   investigating.
 - Both roles measure tab widths in the shared adapter right before
   `render_snapshot_releasing`; pointer, drag, tear-out and snapshot paths read stored
-  widths. A title, badge, privilege or program-status marker change is held while any window has a pressed
-  or dragged tab, or while that window's own pointer rests on the bar; the dispatcher
+  widths. A title, badge, privilege or program-status marker change is held while any window's
+  `holds_tab_bar` is true (a pressed or dragged tab, or a held close icon), or while that window's own pointer rests on the bar; the dispatcher
   records the pointer (`record_window_pointer`) on every move and leave before any
   overlay or handler. A redraw whose frame does not present restores the widths and
   limits still on screen (`settle_tab_widths`). Startup (`session.rs`) and live reload

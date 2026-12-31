@@ -2,7 +2,7 @@
 //!
 //! `WindowState::route_tab_press`, `route_tab_motion` and `route_tab_release`
 //! take the drawn bar layout, the pointer position and the window's gesture
-//! state (`mouse_down`, `pressed_tab`, `drag_session`, `drag_target`), update
+//! state (`mouse_down`, `pressed_tab`, `pressed_close`, `drag_session`, `drag_target`), update
 //! that state and return the action. `App::apply_tab_press`,
 //! `apply_tab_motion` and `apply_tab_release` carry the action out. The
 //! handlers supply only the native inputs: the bar layout, built from the
@@ -11,6 +11,7 @@
 
 use sonicterm_ui::drag_chip::DragChipOverlay;
 use sonicterm_ui::tabbar_view::{TabBarLayout, TabHit};
+use sonicterm_ui::tabs::TabId;
 use winit::window::WindowId;
 
 use super::child_window::resize_visible_panes_in_child;
@@ -24,8 +25,8 @@ pub(super) enum TabPress {
     Miss,
     /// Select the tab at this index; the press is recorded for a drag.
     Activate(usize),
-    /// Close the tab at this index.
-    Close(usize),
+    /// The press holds a tab's close icon. Nothing else happens until the release.
+    ArmClose,
     /// Open the overflow selector; no drag starts.
     OpenSelector,
 }
@@ -45,6 +46,8 @@ pub(super) enum TabMotion {
     },
     /// The button is down on a pressed tab without a drag session; only the drop target moves.
     Seek,
+    /// A close icon is held; the move changes nothing and reaches no pane.
+    HoldClose,
 }
 
 /// What a left release does to a window's tab gesture.
@@ -54,19 +57,23 @@ pub(super) enum TabRelease {
     Idle,
     /// The pressed tab closed during the gesture; cancel it rather than move a neighbour.
     Cancel,
+    /// The held close icon was released on; close its tab.
+    Close(TabId),
     /// Finish the drag: return, reorder, merge or tear out the tab.
     Finish(DragSession<WindowId>, DragAction<WindowId>),
 }
 
 impl WindowState {
     /// Route a left press at `pointer` against the drawn bar `layout`. A press on a tab
-    /// records it for a drag, and a press on the overflow control starts none.
+    /// records it for a drag, one on its close icon only arms the icon, and a press on the
+    /// overflow control starts nothing.
     pub(super) fn route_tab_press(
         &mut self,
         window_id: WindowId,
         layout: &TabBarLayout,
         pointer: (f32, f32),
     ) -> TabPress {
+        self.pressed_close = None;
         match layout.hit(pointer.0, pointer.1) {
             None => TabPress::Miss,
             Some(TabHit::Activate(tab_index)) => {
@@ -78,7 +85,13 @@ impl WindowState {
                 self.begin_tab_press(window_id, tab_index, pointer);
                 TabPress::Activate(tab_index)
             }
-            Some(TabHit::Close(tab_index)) => TabPress::Close(tab_index),
+            Some(TabHit::Close(tab_index)) => {
+                // The held button owns the pointer, so no pane, selection or hover reads the moves.
+                self.mouse_down = true;
+                self.pointer_gesture = None;
+                self.pressed_close = self.tabs.tabs().get(tab_index).map(|tab| tab.id);
+                TabPress::ArmClose
+            }
             Some(TabHit::Overflow) => {
                 self.mouse_down = false;
                 self.pressed_tab = None;
@@ -90,12 +103,17 @@ impl WindowState {
 
     /// Route a pointer move to `pointer`. A held tab's drag session follows the pointer and
     /// its chip is built against `layout`, the drawn bar, which the caller computes only
-    /// while a session is held. A held tab that closed cancels the gesture.
+    /// while a session is held. A held tab that closed cancels the gesture. A held close icon
+    /// keeps the move, whether or not the pointer is still on it.
     pub(super) fn route_tab_motion(
         &mut self,
         layout: Option<&TabBarLayout>,
         pointer: (f32, f32),
     ) -> TabMotion {
+        if self.pressed_close.is_some() {
+            // When: `pressed_close` holds an icon, the move belongs to it.
+            return TabMotion::HoldClose;
+        }
         let seek_target = self.mouse_down && self.pressed_tab.is_some();
         let Some(session) = self.drag_session.as_mut() else {
             // When: `drag_session` is None, only a pressed tab still follows a drop target.
@@ -122,9 +140,25 @@ impl WindowState {
 
     /// Route a left release against the drawn bar `layout`, or `None` when no bar is drawn.
     /// The gesture ends, and a dragged tab's drop is decided at the pointer position its
-    /// last move recorded, which is where the release lands.
+    /// last move recorded, which is where the release lands. A held close icon closes its tab
+    /// only when the release is on that same tab's icon in a visible bar.
     pub(super) fn route_tab_release(&mut self, layout: Option<&TabBarLayout>) -> TabRelease {
+        let armed = self.pressed_close.take();
         let (session, foreign, pressed) = self.end_tab_press();
+        if let Some(armed) = armed {
+            // When: `pressed_close` was `armed`, the release belongs to that icon and to no drag.
+            let pointer = (self.cursor_pos.0 as f32, self.cursor_pos.1 as f32);
+            let under = match layout.and_then(|drawn| drawn.hit(pointer.0, pointer.1)) {
+                Some(TabHit::Close(tab_index)) => self.tabs.tabs().get(tab_index),
+                _ => None,
+            };
+            return if under.is_some_and(|tab| tab.id == armed) {
+                TabRelease::Close(armed)
+            } else {
+                // When: `under` is not the `armed` tab, the user let go elsewhere to keep the tab.
+                TabRelease::Idle
+            };
+        }
         let (Some(session), Some(_)) = (session, pressed) else {
             // When: `session` or `pressed` is None, no tab was pressed and dragged, so nothing moves.
             return TabRelease::Idle;
@@ -145,8 +179,8 @@ impl WindowState {
 }
 
 impl App {
-    /// Carry out a routed press on `window`'s bar: select the tab, close it or open the
-    /// overflow selector. The main window and a child select and close through their own paths.
+    /// Carry out a routed press on `window`'s bar: select the tab or open the overflow
+    /// selector. The main window and a child select through their own paths.
     pub(super) fn apply_tab_press(&mut self, window: WindowId, press: TabPress) {
         let is_main = Some(window) == self.registry.main_window_id;
         match press {
@@ -162,27 +196,8 @@ impl App {
                     resize_visible_panes_in_child(state);
                 }
             }
-            TabPress::Close(tab_index) => {
-                // When: `press` is `Close`, a tab that runs a program asks before it goes.
-                let tab = self
-                    .registry
-                    .windows
-                    .get(&window)
-                    .and_then(|state| state.tabs.tabs().get(tab_index).map(|tab| tab.id));
-                let asked = tab.is_some_and(|tab| {
-                    let target = super::close_confirm::CloseTarget::Tab { window, tab };
-                    self.ask_before_close(target, Some(window))
-                });
-                if asked {
-                    // When: `asked` opened the question, the tab stays until its answer.
-                    return;
-                }
-                if is_main {
-                    self.close_tab_at(tab_index);
-                } else {
-                    // When: `is_main` is false, so the child `window` closes its own tab.
-                    self.close_tab_at_in_child(window, tab_index);
-                }
+            TabPress::ArmClose => {
+                // When: `press` is ArmClose, the icon is only held; its release decides.
             }
             TabPress::OpenSelector => self.open_tab_selector(window),
         }
@@ -217,6 +232,10 @@ impl App {
                 seek_target
             }
             TabMotion::Seek => true,
+            TabMotion::HoldClose => {
+                // When: `motion` is HoldClose, a held close icon owns the move, so pane input must not see it.
+                return true;
+            }
         };
         if !seek_target {
             // When: `seek_target` is false, the button is up, so pane input runs.
@@ -255,11 +274,12 @@ impl App {
         true
     }
 
-    /// Carry out a routed release: cancel the gesture, or finish the drag by returning,
-    /// reordering, merging or tearing out the tab. `tear_out` opens the new window and needs
-    /// the handler's event loop.
+    /// Carry out a routed release on `window`: cancel the gesture, close the tab whose icon was
+    /// clicked, or finish the drag by returning, reordering, merging or tearing out the tab.
+    /// `tear_out` opens the new window and needs the handler's event loop.
     pub(super) fn apply_tab_release(
         &mut self,
+        window: WindowId,
         release: TabRelease,
         tear_out: impl FnOnce(&mut Self, WindowId, usize),
     ) {
@@ -270,9 +290,14 @@ impl App {
             TabRelease::Cancel => {
                 self.cancel_drag_session();
             }
+            TabRelease::Close(tab) => self.request_tab_close(window, tab),
             TabRelease::Finish(session, action) => {
                 self.finish_tab_drag(session, action, tear_out);
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tab_gesture_tests.rs"]
+mod tab_gesture_tests;

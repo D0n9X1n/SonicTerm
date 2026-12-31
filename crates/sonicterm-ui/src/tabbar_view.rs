@@ -177,6 +177,15 @@ pub const TAB_INNER_PAD: f32 = 10.0;
 /// pill so the active tab's elevated BG visibly floats on the bar.
 pub const TAB_VERT_INSET: f32 = 2.0;
 
+/// The Nerd Font close cross (`nf-cod-close`) drawn in a tab's close icon.
+pub const CLOSE_GLYPH: char = '\u{EA76}';
+
+/// Side of the square close icon at the right end of a tab, in logical pixels.
+pub const CLOSE_ICON_SIZE: f32 = 24.0;
+
+/// Space between the close icon and its tab's right edge, in logical pixels.
+pub const CLOSE_ICON_MARGIN: f32 = 4.0;
+
 /// Height of the 2px top accent bar drawn on the active tab.
 pub const ACTIVE_TOP_ACCENT_H: f32 = 2.0;
 
@@ -227,17 +236,18 @@ pub enum TabHover {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TabAction {
     Activate(usize),
-    /// Legacy variant kept for API compatibility; tab close buttons are no
-    /// longer emitted or hit-tested.
+    /// The point is on the close icon of this tab.
     Close(usize),
 }
 
-/// Layout and interaction model for a single tab. The tab owns one
-/// background rect for all interaction.
+/// Layout and interaction model for a single tab: its background rect selects
+/// it, except over the close icon.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabWidget {
     pub idx: usize,
     pub bg_rect: Rect,
+    /// The close icon, inside `bg_rect` over the end of the title; empty in a tab
+    /// too narrow to hold it. Hit-testing and drawing share this rect.
     pub close_x_rect: Rect,
     /// Title rect (inside the tab, centered horizontally by the renderer).
     pub title_rect: Rect,
@@ -249,20 +259,31 @@ pub struct TabWidget {
     pub index: usize,
     /// Back-compat public field alias for the tab background rect. Prefer `bg_rect`.
     pub bg: Rect,
-    /// Back-compat public field alias for the retired close sub-rect.
+    /// Back-compat public field alias for the close icon. Prefer `close_x_rect`.
     pub close: Rect,
 }
 
 impl TabWidget {
-    /// Hit-test this tab as one whole widget. Any point inside `bg_rect`
-    /// activates the tab; close buttons are no longer part of the tab chrome.
+    /// Hit-test this tab as one whole widget. A point on the close icon closes
+    /// the tab; any other point inside `bg_rect` activates it.
     pub fn hit(&self, point: Point) -> Option<TabAction> {
         if !self.bg_rect.contains(point.x, point.y) {
             // When: the point misses bg_rect, so this tab claims no action and
             // the caller keeps testing the remaining tabs.
             return None;
         }
-        Some(TabAction::Activate(self.idx))
+        Some(self.action_at(point.x, point.y))
+    }
+
+    /// What a point already known to be on this tab does: close it over the
+    /// close icon, select it anywhere else.
+    fn action_at(&self, point_x: f32, point_y: f32) -> TabAction {
+        if self.close_x_rect.contains(point_x, point_y) {
+            TabAction::Close(self.idx)
+        } else {
+            // When: `close_x_rect` does not contain the point, the rest of the tab selects it.
+            TabAction::Activate(self.idx)
+        }
     }
 
     /// Hover state for this tab under the given cursor position, reporting
@@ -288,8 +309,7 @@ pub enum TabHit {
     Activate(usize),
     /// Open the attached window's complete live-tab selector.
     Overflow,
-    /// Legacy variant kept for API compatibility; tab close buttons are no
-    /// longer emitted or hit-tested.
+    /// The point is on the close icon of this tab.
     Close(usize),
 }
 
@@ -362,8 +382,8 @@ impl TabBarLayout {
     /// semantics); `None` falls through to the regular layout.
     ///
     /// The gap is applied by shifting every tab at index ≥ slot right
-    /// by [`Self::INSERTION_GAP_PX`] logical pixels — the close-box
-    /// and title sub-rects shift with their parent so hit-testing
+    /// by [`Self::INSERTION_GAP_PX`] logical pixels — the close
+    /// icon and title sub-rects shift with their parent so hit-testing
     /// stays internally consistent.
     pub fn compute_with_insertion_slot(
         bar: &TabBar,
@@ -378,13 +398,11 @@ impl TabBarLayout {
             return layout;
         };
         let gap = Self::INSERTION_GAP_PX;
+        let scale = layout.bar.h / 40.0;
         for tab in layout.tabs.iter_mut() {
             if tab.idx >= slot {
                 tab.bg_rect.x += gap;
-                tab.close_x_rect.x += gap;
                 tab.title_rect.x += gap;
-                tab.bg.x += gap;
-                tab.close.x += gap;
             }
             if let Some(overflow) = layout.overflow {
                 tab.bg_rect.x = tab.bg_rect.x.min(overflow.x);
@@ -394,10 +412,11 @@ impl TabBarLayout {
                     .title_rect
                     .w
                     .min((tab.bg_rect.x + tab.bg_rect.w - tab.title_rect.x).max(0.0));
-                tab.close_x_rect.x = tab.bg_rect.x + tab.bg_rect.w;
-                tab.bg = tab.bg_rect;
-                tab.close = tab.close_x_rect;
             }
+            // The icon follows its tab's final rect, shifted or cut at the overflow control.
+            tab.close_x_rect = close_icon_rect(tab.bg_rect, scale);
+            tab.bg = tab.bg_rect;
+            tab.close = tab.close_x_rect;
         }
         layout
     }
@@ -524,7 +543,7 @@ impl TabBarLayout {
         let mut tab_x = bar_left_pad;
         for (index, width) in (first..).zip(widths) {
             let bg = Rect { x: tab_x, y: bg_y, w: width, h: bg_h };
-            let close = Rect { x: bg.x + bg.w, y: bg.y + bg.h * 0.5, w: 0.0, h: 0.0 };
+            let close = close_icon_rect(bg, scale);
             let title_pad = inner_pad.min(bg.w * 0.5);
             let title_x = bg.x + title_pad;
             let title_right = bg.x + bg.w - title_pad;
@@ -615,12 +634,9 @@ impl TabBarLayout {
     /// terminal-area click in that case).
     ///
     /// The activation hit-zone is the FULL bar height for each tab's
-    /// horizontal range `[bg.x, bg.x + bg.w)` — not just the inset
-    /// background rect. This matches user expectation that the entire
-    /// chrome strip belonging to a tab is clickable; previously the
-    /// 2px sliver above/below the visible `bg` rect would fall through
-    /// to the "click between tabs → activate currently-active tab"
-    /// default, making the user feel they had to aim at the title text.
+    /// horizontal range `[bg.x, bg.x + bg.w)`, less its close icon — not
+    /// just the inset background rect, so the thin strips above and below
+    /// that rect select the tab too.
     pub fn hit(&self, point_x: f32, point_y: f32) -> Option<TabHit> {
         if !self.visible {
             // When: visible is false, the bar is toggled off and must not
@@ -639,7 +655,7 @@ impl TabBarLayout {
         self.tabwidgets()
             .iter()
             .find(|tab| point_x >= tab.bg_rect.x && point_x < tab.bg_rect.x + tab.bg_rect.w)
-            .map(|tab| TabHit::Activate(tab.idx))
+            .map(|tab| tab.action_at(point_x, point_y).into())
     }
 
     /// Whole-tab widgets for one-pass interaction/rendering decisions.
@@ -706,6 +722,21 @@ impl TabBarLayout {
     /// bar chrome.
     pub fn bar_y_range(&self) -> (f32, f32) {
         (self.bar.y, self.bar.y + self.bar.h)
+    }
+}
+
+/// The close icon of a tab drawn at `tab_rect`: a square at its right end, vertically centered.
+/// `scale` is the bar's geometric scale. A tab that could not keep as much room beside the icon
+/// gets an empty rect, so a very narrow tab can still be selected.
+fn close_icon_rect(tab_rect: Rect, scale: f32) -> Rect {
+    let margin = CLOSE_ICON_MARGIN * scale;
+    let size = CLOSE_ICON_SIZE * scale;
+    let side = if tab_rect.w >= (size + margin) * 2.0 { size } else { 0.0 };
+    Rect {
+        x: tab_rect.x + tab_rect.w - margin - side,
+        y: tab_rect.y + (tab_rect.h - side) * 0.5,
+        w: side,
+        h: side,
     }
 }
 

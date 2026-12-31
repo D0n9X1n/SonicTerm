@@ -403,8 +403,8 @@ impl App {
                 // now empty, either hide it (Chrome-style) or set the
                 // deferred-exit flag (traditional terminal-style).
                 // `do_about_to_wait` drains `pending_exit` against the
-                // live `ActiveEventLoop`. Mirrors the mouse close-button
-                // path in `window_event.rs` (~line 637).
+                // live `ActiveEventLoop`. A tab's close icon ends an
+                // emptied window through the same call.
                 self.reap_empty_main_window_after_close();
             }
             Action::TogglePaneZoom => {

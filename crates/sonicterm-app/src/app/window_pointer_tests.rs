@@ -205,11 +205,13 @@ fn native_main_and_child_handlers_preserve_wheel_and_modifier_selection_contract
 }
 
 #[test]
-fn hover_moves_request_a_native_redraw_only_when_the_hovered_tab_changes() {
+fn hover_moves_request_a_native_redraw_only_when_the_tab_hover_changes() {
     // The renderer cannot be built off a native window, so the source pins the
     // callers: every hover update passes its own window's tab bar, and the main
     // and child move handlers ask for a native redraw only on its result, so a
-    // sweep inside one tab issues none and a tab crossing issues one.
+    // sweep inside one tab issues none and a tab crossing issues one. Both update
+    // it before a pane can take the move, so a pointer that goes straight from a
+    // close icon onto a pane that tracks the mouse still clears the icon.
     let sources = [
         ("window_pointer.rs", include_str!("window_pointer.rs").replace("\r\n", "\n")),
         ("child_window_pointer.rs", include_str!("child_window_pointer.rs").replace("\r\n", "\n")),
@@ -217,7 +219,6 @@ fn hover_moves_request_a_native_redraw_only_when_the_hovered_tab_changes() {
     ];
     let mut call_count = 0;
     for (name, source) in &sources {
-        assert!(!source.contains("muted ×"), "{name} keeps a stale close-button comment");
         for (offset, _) in source.match_indices("set_hover_cursor(") {
             let call = &source[offset..offset + source[offset..].find(')').unwrap() + 40];
             assert!(
@@ -236,8 +237,18 @@ fn hover_moves_request_a_native_redraw_only_when_the_hovered_tab_changes() {
     let request = moved.find("request_native_redraw(main_window)").expect("redraw request");
     assert!(update < guard && guard < request, "the main redraw follows the hover result");
     let child = &sources[1].1;
+    let child_moved = child.find("fn handle_child_cursor_moved(").expect("child move handler");
+    for (name, body, first_owner) in [
+        ("main", moved, "self.apply_splitter_drag("),
+        ("child", &child[child_moved..], "secondary_motion("),
+    ] {
+        let update = body.find("renderer.set_hover_cursor(").expect("hover update");
+        for owner in [first_owner, "queue_pointer_motion("] {
+            assert!(update < body.find(owner).expect(owner), "{name}: hover before {owner}");
+        }
+    }
     assert!(child.contains(
-        "if renderer.set_hover_cursor(Some((cursor_x, cursor_y)), &child.tabs) {\n            if let Some(window) = child.window.as_ref() {\n                crate::app::frame_counters::request_native_redraw(window);"
+        "if renderer.set_hover_cursor(Some((cursor_x, cursor_y)), &child.tabs) {\n                if let Some(window) = child.window.as_ref() {\n                    crate::app::frame_counters::request_native_redraw(window);"
     ));
 }
 

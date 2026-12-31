@@ -363,9 +363,8 @@ impl App {
             tracing::info!("live-reload: tab_max_width -> {max_after}");
         }
 
-        // Deprecated tab-close compatibility key. Propagate changes so every
-        // renderer drops its cached frame consistently; the close button is no
-        // longer drawn and the renderer setter intentionally has no visual effect.
+        // Compatibility key. Every renderer takes a change and drops its cached
+        // frame; the close icon draws with theme colors, so nothing looks different.
         if new_cfg.tab_close_button_color != self.config.tab_close_button_color {
             self.each_renderer(|renderer| {
                 renderer.set_tab_close_override(new_cfg.tab_close_button_color.as_deref());

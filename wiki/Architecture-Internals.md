@@ -33,7 +33,7 @@ limits include:
 | Hyperlink registry | `MAX_HYPERLINKS = 16,384`, `MAX_HYPERLINK_URI_BYTES = 8 KiB`, `MAX_HYPERLINK_CLIENT_ID_BYTES = 1 KiB`, `MAX_HYPERLINK_METADATA_BYTES = 8 MiB` |
 | VT media payload | `MAX_MEDIA_PAYLOAD_BYTES = 16 MiB` |
 | Process VT capture staging | `MAX_PROCESS_CAPTURE_STAGING_BYTES = 64 MiB`, with a `MIN_CAPTURE_STAGING_BYTES = 4 MiB` floor and `GUARANTEED_CONCURRENT_CAPTURES = 13` |
-| PTY input | 4 queued messages; each message is at most 16 MiB |
+| PTY input | At most 64 queued messages holding 64 MiB together; each message is at most 16 MiB |
 | PTY output | 64 queued chunks plus one blocked sender chunk; each retained reader ring is 64 KiB; structural worst case is 65 rings, or 4.0625 MiB |
 | Retained inline media | 128 images and 64 MiB per pane; 256 MiB process target plus at most one 4 MiB newest-image residual per live pane before reclamation converges; each rendered side is at most 1,024 pixels |
 
@@ -911,7 +911,7 @@ any nonzero target at one. A live config reload clears the pool; later
 ### PTY and native-thread invariants
 
 Terminal input enqueue is non-blocking. `PtyHandle::send_input_nonblocking`
-uses `try_send` on a four-message channel. A message over 16 MiB, a full queue,
+uses `try_send` on a 64-message channel that holds at most 64 MiB. A message over 16 MiB, a full queue,
 or a disconnected writer returns `PtyInputError` with the original bytes. The
 app drops the payload and posts metadata-only `UserEvent::PtyInputRejected`,
 logs the pane, current window, typed source, and concurrent queue/writer
