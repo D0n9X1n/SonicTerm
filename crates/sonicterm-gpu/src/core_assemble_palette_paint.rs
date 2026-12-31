@@ -210,7 +210,9 @@ impl PalettePainter<'_> {
                 h: (row.rect.h - inset * 2.0).max(0.0),
                 ..row.rect
             };
-            self.rounded(bar, colors.accent, bar.w * 0.5);
+            if bar.h > 0.0 {
+                self.rounded(bar, colors.accent, bar.w * 0.5);
+            }
         }
         if let Some(footer) = &layout.footer {
             let hairline_px = self.px(PALETTE_BORDER).round().max(1.0);

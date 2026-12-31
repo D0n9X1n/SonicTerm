@@ -384,6 +384,36 @@ fn the_selected_row_shows_an_accent_bar_and_label() {
     assert!(disabled.iter().all(|(_, color)| *color == ink_of(painted.colors.dim)));
 }
 
+/// A selected row that the list's edge cuts to a sliver draws no bar: a bar without height would
+/// still paint a line, below the list.
+#[test]
+fn a_selected_row_cut_to_a_sliver_draws_no_bar() {
+    let theme = Theme::default();
+    let mut layout = PaletteLayout::compute(&mut open_palette(), 900.0, 700.0, 2.0, 1.0).unwrap();
+    let selected = layout.selected_row.unwrap();
+    let mut accents_at = |height: f32| {
+        layout.rows[selected].rect.h = height;
+        let (mut quads, mut glyphs) = (Vec::new(), Vec::new());
+        let mut painter = PalettePainter {
+            layout: &layout,
+            colors: PaletteColors::from_theme(&theme),
+            scrim: [0.0; 4],
+            scale: 1.0,
+            surface: (900.0, 700.0),
+            atlas: &mut GlyphAtlas::new(16, 16),
+            quads: &mut quads,
+            glyphs: &mut glyphs,
+        };
+        painter.paint_boxes();
+        let accent = painter.colors.accent.to_rgba_f32_linear(1.0);
+        quads.iter().filter(|quad| quad.color == accent).count()
+    };
+    // The query field's border is the one other accent quad.
+    assert_eq!(accents_at(32.0), 2);
+    assert_eq!(accents_at(PALETTE_ROW_BAR_INSET * 2.0), 1);
+    assert_eq!(accents_at(1.0), 1);
+}
+
 /// A disabled command says why at the right of its row at every panel width: whole where it fits,
 /// else cut, and in the narrowest panels the label is cut too rather than losing the reason. Its
 /// shortcut is not drawn.
