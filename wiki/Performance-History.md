@@ -7,7 +7,7 @@ benchmark and in the ones that kitty and Alacritty wrote. You can run all three 
 
 | Benchmark | Script | Who wrote it | SonicTerm on a Mac | SonicTerm on Windows |
 | --- | --- | --- | --- | --- |
-| [Ours](#results) | [`scripts/terminal-compare.py`](https://github.com/D0n9X1n/SonicTerm/blob/main/scripts/terminal-compare.py) | SonicTerm | best in 15 of 18 | best in 13 of 18 |
+| [Ours](#results) | [`scripts/terminal-compare.py`](https://github.com/D0n9X1n/SonicTerm/blob/main/scripts/terminal-compare.py) | SonicTerm | best in 15 of 18 | best in 14 of 18 |
 | [kitty's](#in-kittys-and-alacrittys-own-benchmarks) | [`kitten __benchmark__`](https://sw.kovidgoyal.net/kitty/performance/) | kitty | best in 5 of 6 | best in 5 of 6 |
 | [Alacritty's](#in-kittys-and-alacrittys-own-benchmarks) | [`vtebench`](https://github.com/alacritty/vtebench) | Alacritty | best in 9 of 12 | best in 12 of 12, one shared |
 
@@ -22,81 +22,81 @@ These are the numbers of our own script, `scripts/terminal-compare.py`.
 🟢 marks the best median in a row. The range of the rounds in which every terminal finished is in brackets. Compare numbers within one
 table only, because the machines differ.
 
-Both tables come from five rounds of a hosted trial of 1.6.9, built just before its release. Every round
-counted. [What the rows mean](#what-the-rows-mean) describes each row.
+Both tables come from the release's own five rounds, with the packages it published. Every round counted.
+[What the rows mean](#what-the-rows-mean) describes each row.
 
 ### On Windows, without a GPU
 
-From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52900269735), job `Trial windows`.
+From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52916828735), job `Compare the Windows package`.
 
 | | SonicTerm 1.6.9 | Windows Terminal 1.25 | WezTerm 20240203 | Rio 0.6.0 |
 | --- | ---: | ---: | ---: | ---: |
-| Start to program running (ms) | 🟢 **187** (181–320) | 364 (357–413) | 326 (309–333) | 334 (319–724) |
-| Idle query reply, p50 (ms) | 0.213 (0.208–0.22) | 0.222 (0.213–0.235) | 🟢 **0.211** (0.191–0.245) | 0.321 (0.297–0.371) |
-| Idle query reply, p99 (ms) | 🟢 **0.367** (0.325–0.387) | 0.418 (0.318–0.477) | 0.574 (0.472–0.649) | 12.9 (12.8–13.2) |
-| Output speed, plain (MiB/s) | 🟢 **122** (119–128) | 107 (102–111) | 3.26 (3.01–3.29) | 59.4 (54.9–60.9) |
-| Output speed, color (MiB/s) | 🟢 **49.2** (48.1–54.6) | 38.7 (37.2–40.4) | 4.24 (4.18–4.39) | 27.9 (27.3–30.1) |
-| Output speed, unicode (MiB/s) | 97.1 (85.4–102) | 🟢 **102** (98.3–106) | 3.76 (3.66–3.78) | 51.3 (49.3–104) |
-| Output speed, wrapped (MiB/s) | 193 (190–198) | 🟢 **196** (191–207) | 5.6 (5.46–5.85) | 118 (113–208) |
-| Output speed, screen (MiB/s) | 🟢 **107** (105–109) | 85.7 (82.5–89.8) | 14.1 (13.8–14.4) | 52.7 (52.4–108) |
-| Output speed, fullscreen (MiB/s) | 🟢 **134** (130–136) | 114 (111–119) | 3.83 (3.66–3.92) | 62.6 (61–121) |
-| Output speed, region (MiB/s) | 🟢 **36.9** (36–37.7) | 28.5 (26.2–29.3) | 4.01 (3.97–4.13) | 18.3 (17–19.1) |
-| Output speed, controls (MiB/s) | 🟢 **31.5** (30.6–32.1) | 23.8 (23–24.2) | 5.7 (5.66–5.89) | 15.2 (12.8–16.5) |
-| Output speed, combining (MiB/s) | 70 (67.4–73.8) | 🟢 **90.2** (85.2–97.5) | 7.05 (6.73–7.08) | 27.2 (26.3–28.1) |
-| Output speed, strings (MiB/s) | 🟢 **70.8** (69.2–72.3) | 57.8 (56.6–59.9) | 39.3 (39.1–40.3) | 46.7 (44.5–48.5) |
-| Output speed, images (MiB/s) | 🟢 **103** (102–104) | 77.2 (75.8–79.3) | 52.8 (49.2–54.3) | 90 (84.4–97.6) |
-| CPU per MiB of output (ms) | 🟢 **11.1** (10.5–11.3) | 23.6 (22.1–24) | 466 (458–472) | 64.1 (48.1–67.9) |
-| Idle CPU (%) | 🟢 **0** (0–0.0781) | 4.14 (3.75–4.53) | 5.39 (5.15–5.47) | 0.703 (0.469–0.937) |
-| Memory after the run (MiB) | 28.8 (27.7–30.6) | 🟢 **25.9** (25.6–31.5) | 524 (467–541) | 384 (378–395) |
-| Lifetime peak memory (MiB) | 🟢 **32.1** (31.1–34.1) | 35 (34.8–36.7) | 534 (472–543) | 447 (444–449) |
+| Start to program running (ms) | 🟢 **180** (178–344) | 365 (354–392) | 309 (297–370) | 319 (315–729) |
+| Idle query reply, p50 (ms) | 0.207 (0.205–0.21) | 0.207 (0.206–0.211) | 🟢 **0.203** (0.195–0.219) | 0.304 (0.284–0.316) |
+| Idle query reply, p99 (ms) | 🟢 **0.332** (0.312–0.377) | 0.39 (0.33–0.422) | 0.523 (0.396–7.37) | 12.9 (12.6–13.3) |
+| Output speed, plain (MiB/s) | 🟢 **121** (94–132) | 104 (86–113) | 3.24 (3.2–3.29) | 59.4 (58.3–63.7) |
+| Output speed, color (MiB/s) | 🟢 **49.4** (39.9–53.6) | 37.2 (32.7–39.8) | 4.17 (4.15–4.25) | 26.5 (26.5–28.4) |
+| Output speed, unicode (MiB/s) | 🟢 **103** (73.8–106) | 99.7 (92.9–110) | 3.71 (3.6–3.88) | 52.6 (44.3–107) |
+| Output speed, wrapped (MiB/s) | 191 (64.2–204) | 🟢 **197** (178–203) | 5.73 (5.49–5.86) | 121 (116–213) |
+| Output speed, screen (MiB/s) | 🟢 **103** (78.8–105) | 84.2 (82.2–86.2) | 13.9 (13.6–14.3) | 53.6 (50.1–111) |
+| Output speed, fullscreen (MiB/s) | 🟢 **128** (103–137) | 113 (107–122) | 3.83 (3.61–3.85) | 63.8 (59.1–125) |
+| Output speed, region (MiB/s) | 🟢 **36.3** (25.9–37.2) | 27.6 (23.9–28.7) | 4.01 (3.98–4.07) | 19.6 (16.9–22.1) |
+| Output speed, controls (MiB/s) | 🟢 **31.3** (23.8–31.9) | 23.3 (17.9–24.6) | 5.56 (4.82–5.73) | 14.9 (13.3–15.8) |
+| Output speed, combining (MiB/s) | 70.6 (46.9–74.1) | 🟢 **86** (71.5–92.7) | 6.99 (6.93–7.03) | 27.6 (26.2–28.7) |
+| Output speed, strings (MiB/s) | 🟢 **68.2** (60.7–70.1) | 57 (43.8–58.1) | 41.5 (38.6–45.2) | 48.1 (45.8–49.1) |
+| Output speed, images (MiB/s) | 🟢 **101** (86.1–105) | 77.7 (63.1–79.6) | 52.9 (50.2–56.3) | 95.4 (84.9–96.4) |
+| CPU per MiB of output (ms) | 🟢 **10.7** (9.68–12.8) | 23.7 (22.6–28.2) | 458 (454–474) | 62.9 (46.8–65.5) |
+| Idle CPU (%) | 🟢 **0** (0–0.156) | 4.22 (3.98–4.37) | 5.94 (5.23–6.64) | 0.781 (0.703–1.02) |
+| Memory after the run (MiB) | 29.2 (24.7–32.6) | 🟢 **25.9** (25.7–31.2) | 531 (459–541) | 385 (378–400) |
+| Lifetime peak memory (MiB) | 🟢 **31.7** (29.2–33.9) | 35 (34.8–36.4) | 535 (469–542) | 447 (444–449) |
 
-**SonicTerm is best in 13 of the 18 rows.** It starts a program first, prints fastest in eight of the eleven
+**SonicTerm is best in 14 of the 18 rows.** It starts a program first, prints fastest in nine of the eleven
 cases, uses the least CPU both while printing and while idle, and has the lowest peak memory.
 
-- **Letters with accents:** second. Windows Terminal reads `combining` 29% faster.
-- **Unicode text:** second. Windows Terminal is ahead by 5%.
-- **Wrapped lines:** second. Windows Terminal is ahead by 2%, and the ranges overlap.
-- **Answers:** SonicTerm is first at p99. At p50 it is second: the ranges overlap, and WezTerm is
-  ahead by 0.002 ms.
-- **Memory after the run:** second. Windows Terminal holds 2.9 MiB less.
+- **Letters with accents:** second. Windows Terminal reads `combining` 22% faster.
+- **Wrapped lines:** second. Windows Terminal is ahead by 3%, and the ranges overlap.
+- **Answers:** SonicTerm is first at p99. At p50 it is level with Windows Terminal, and WezTerm is
+  ahead by 0.004 ms. The ranges overlap.
+- **Memory after the run:** second. Windows Terminal holds 3.3 MiB less.
+- **Close rows:** `unicode` is close to Windows Terminal: the ranges overlap and the medians differ by 3%.
 - **WezTerm and Rio:** here the processor stands in for the missing GPU, which is a likely reason for their
   low output speed. These numbers do not show how they do on a computer with a GPU.
 
 ### On a Mac
 
-From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52900269735), job `Trial macos`.
+From [this pipeline run](https://github.com/D0n9X1n/SonicTerm/actions/runs/52916828735), job `Compare the macOS package`.
 
 | | SonicTerm 1.6.9 | Ghostty 1.4.0 | Alacritty 0.17.0 | WezTerm 20240203 |
 | --- | ---: | ---: | ---: | ---: |
-| Start to program running (ms) | 🟢 **257** (227–1160) | 571 (429–1140) | 511 (358–932) | 354 (333–590) |
-| Idle query reply, p50 (ms) | 🟢 **0.149** (0.138–0.154) | 0.213 (0.187–0.235) | 0.252 (0.24–0.266) | 23.8 (21.8–24) |
-| Idle query reply, p99 (ms) | 🟢 **0.412** (0.319–1.48) | 0.811 (0.56–1.96) | 2.13 (1.21–4.08) | 31.7 (31.6–32.1) |
-| Output speed, plain (MiB/s) | 🟢 **89.8** (63.3–97.4) | 86.4 (67.6–95.4) | 40.6 (33.2–50.9) | 20.3 (17.3–22.4) |
-| Output speed, color (MiB/s) | 🟢 **81.3** (40.8–93.8) | 80.7 (58.1–84.7) | 43.1 (40.1–51.3) | 30.1 (27.7–33.3) |
-| Output speed, unicode (MiB/s) | 🟢 **77.9** (57.6–83.1) | 77.9 (57.5–93.8) | 42.7 (39.5–46.3) | 22.7 (21.2–23.6) |
-| Output speed, wrapped (MiB/s) | 71.4 (60.8–104) | 🟢 **75.8** (59.9–104) | 40.5 (31.8–49.6) | 19.6 (19.3–23.5) |
-| Output speed, screen (MiB/s) | 🟢 **84.7** (66.8–107) | 78.1 (62.5–85.5) | 42.2 (40.6–42.8) | 13.1 (11.4–15.3) |
-| Output speed, fullscreen (MiB/s) | 🟢 **95** (81.9–122) | 66.7 (64.2–98.6) | 44.6 (40.7–54.1) | 19.4 (15.2–23) |
-| Output speed, region (MiB/s) | 🟢 **89.4** (82–127) | 75.2 (62.4–98.7) | 42.1 (39.3–52.1) | 19.6 (14.6–21.7) |
-| Output speed, controls (MiB/s) | 🟢 **83.9** (82.2–135) | 67.2 (57.9–89.7) | 39.9 (32.9–47.1) | 8.9 (8.35–11.5) |
-| Output speed, combining (MiB/s) | 🟢 **62.5** (54.1–96.5) | 14.1 (11.5–16.1) | 19.7 (19.1–21) | 25 (21.5–27.1) |
-| Output speed, strings (MiB/s) | 🟢 **111** (99.9–150) | 79.2 (71.1–117) | 22.6 (20.4–27.1) | 54.8 (51.4–61.3) |
-| Output speed, images (MiB/s) | 🟢 **127** (91.6–147) | 84.7 (69–125) | 46.3 (45–54.3) | 49.4 (32.7–53.9) |
-| CPU per MiB of output (ms) | 🟢 **19** (17.7–21.2) | 31.1 (26.1–37.3) | 40.4 (37–40.7) | 67.2 (59.9–77.3) |
-| Idle CPU (%) | 0.656 (0.494–0.696) | 🟢 **0.383** (0.268–0.431) | 0.635 (0.622–0.766) | 1.08 (0.874–1.3) |
-| Memory after the run (MiB) | 48 (44.4–49.9) | 🟢 **45.7** (45–56.4) | 54.8 (54.5–55) | 71.9 (68.8–74.2) |
-| Lifetime peak memory (MiB) | 🟢 **51.9** (49.6–54.9) | 110 (63.6–110) | 89.2 (88.9–89.5) | 88.1 (81.6–91.7) |
+| Start to program running (ms) | 🟢 **468** (316–996) | 836 (622–995) | 496 (319–676) | 495 (357–997) |
+| Idle query reply, p50 (ms) | 🟢 **0.153** (0.14–0.163) | 0.172 (0.142–0.218) | 0.238 (0.225–0.246) | 22.2 (12.9–23.4) |
+| Idle query reply, p99 (ms) | 🟢 **0.434** (0.404–0.563) | 0.506 (0.366–1.09) | 1.9 (1.51–2.59) | 32 (28.1–32.8) |
+| Output speed, plain (MiB/s) | 🟢 **89.9** (58.1–135) | 74.4 (60.8–93) | 38 (29.2–43.4) | 19.4 (16.1–24.1) |
+| Output speed, color (MiB/s) | 🟢 **85.6** (81.1–114) | 59.5 (48.1–91.5) | 42.9 (41.9–51.4) | 27.5 (23.3–30) |
+| Output speed, unicode (MiB/s) | 67.7 (54.9–90.9) | 🟢 **69.8** (53.4–94.3) | 41.5 (39.6–44.6) | 20.2 (19–25.1) |
+| Output speed, wrapped (MiB/s) | 🟢 **85.2** (69.7–119) | 74.3 (57.2–103) | 46 (39.7–46.7) | 19.4 (15.6–24.5) |
+| Output speed, screen (MiB/s) | 🟢 **85.5** (74.5–86.7) | 68.2 (59.2–102) | 42.1 (39.8–44.9) | 12.9 (10–13.7) |
+| Output speed, fullscreen (MiB/s) | 🟢 **86.5** (85.4–130) | 64.5 (61.2–96.3) | 43.8 (40.9–45.5) | 19.8 (17.8–23.1) |
+| Output speed, region (MiB/s) | 🟢 **85.4** (79.6–110) | 64.1 (55.2–97.4) | 41.1 (31.8–54.6) | 18.4 (16.9–22.4) |
+| Output speed, controls (MiB/s) | 🟢 **81.7** (76–110) | 53.2 (49.7–80.8) | 45.2 (30.3–48.3) | 10 (6.94–11.3) |
+| Output speed, combining (MiB/s) | 🟢 **79.2** (36.4–110) | 12.9 (10.8–13.4) | 20 (16.5–23.6) | 26 (20.5–30.3) |
+| Output speed, strings (MiB/s) | 🟢 **105** (89.4–120) | 73.6 (69.1–140) | 22.1 (19.8–26.2) | 64.2 (43–74.5) |
+| Output speed, images (MiB/s) | 🟢 **96.8** (82.4–128) | 70.9 (63.2–129) | 47.7 (42–63.4) | 52.2 (45–60.6) |
+| CPU per MiB of output (ms) | 🟢 **18.7** (15–22.4) | 35.5 (25.6–41.7) | 40.3 (37.5–42.7) | 63.8 (60.8–76.4) |
+| Idle CPU (%) | 0.678 (0.154–0.912) | 🟢 **0.283** (0.272–0.347) | 0.622 (0.0145–0.928) | 1.15 (0.953–1.31) |
+| Memory after the run (MiB) | 47.4 (44.3–50.1) | 🟢 **45.5** (43.3–57.2) | 55.1 (55–55.5) | 70.4 (69.5–75.9) |
+| Lifetime peak memory (MiB) | 🟢 **50.6** (47.8–53.7) | 110 (62.8–111) | 89.5 (89.4–89.9) | 86.7 (82.6–94) |
 
 **SonicTerm is best in 15 of the 18 rows.** It starts a program first, prints fastest in ten of the eleven
 cases, uses the least CPU for them, gives the quickest answers, and has the lowest peak memory.
 
 - **Ranges:** a hosted Mac is a small, shared virtual machine, so runs differ a lot and most ranges
-  overlap. A close row, such as `unicode` or `color`, can turn out the other way in a single run.
-- **Wrapped lines:** second. Ghostty is ahead by 6%, and the ranges overlap.
-- **Letters with accents:** SonicTerm reads `combining` two and a half times as fast as WezTerm, the next one.
+  overlap. A close row, such as `unicode`, can turn out the other way in a single run.
+- **Unicode text:** second. Ghostty is ahead by 3%, and the ranges overlap.
+- **Letters with accents:** SonicTerm reads `combining` three times as fast as WezTerm, the next one.
 - **Idle CPU:** behind Ghostty and, by a little, Alacritty, and ahead of WezTerm. Once its cursor rests, SonicTerm uses less
-  than any of them: 0% at the median.
-- **Memory after the run:** second. Ghostty holds 5% less.
+  than any of them: less than 0.01% at the median.
+- **Memory after the run:** second. Ghostty holds 4% less.
 
 ## In kitty's and Alacritty's own benchmarks
 
