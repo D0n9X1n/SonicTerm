@@ -4,6 +4,7 @@ use super::*;
 use crate::os_drag_mac::MacOsDragSink;
 use crate::tab_drag_os::publish_session;
 use sonicterm_app::os_drag::DragAck;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 fn payload(title: &str) -> TabPayload {
     TabPayload {
@@ -16,23 +17,37 @@ fn payload(title: &str) -> TabPayload {
     }
 }
 
+/// `NSPasteboard` is not safe to use from two threads at once, and the test harness runs each test on
+/// its own thread, so a test holds this lock for as long as it uses any pasteboard.
+static PASTEBOARD_TURN: Mutex<()> = Mutex::new(());
+
+fn pasteboard_turn() -> MutexGuard<'static, ()> {
+    // The lock guards no data, so a test that failed while holding it must not fail the others.
+    PASTEBOARD_TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A private pasteboard, released when the test ends so the login session keeps none.
-struct ScratchPasteboard(Retained<NSPasteboard>);
+struct ScratchPasteboard {
+    pasteboard: Retained<NSPasteboard>,
+    /// Declared last, so the pasteboard is released while the turn is still held.
+    _turn: MutexGuard<'static, ()>,
+}
 
 impl ScratchPasteboard {
     fn new() -> Self {
-        Self(NSPasteboard::pasteboardWithUniqueName())
+        let turn = pasteboard_turn();
+        Self { pasteboard: NSPasteboard::pasteboardWithUniqueName(), _turn: turn }
     }
 
     fn holds_payload(&self) -> bool {
-        self.0.stringForType(&NSString::from_str(PASTEBOARD_TYPE)).is_some()
+        self.pasteboard.stringForType(&NSString::from_str(PASTEBOARD_TYPE)).is_some()
     }
 }
 
 // Lifecycle: dropping ScratchPasteboard clears what the test published on its uniquely named pasteboard.
 impl Drop for ScratchPasteboard {
     fn drop(&mut self) {
-        let _ = self.0.clearContents();
+        let _ = self.pasteboard.clearContents();
     }
 }
 
@@ -42,13 +57,14 @@ fn a_fresh_payload_is_taken_once() {
     let board = ScratchPasteboard::new();
     let now = SystemTime::now();
     let sent = payload("build");
-    assert!(publish_on(&board.0, &sent.to_json().unwrap(), now));
+    assert!(publish_on(&board.pasteboard, &sent.to_json().unwrap(), now));
     // The published time drops its fraction of a millisecond, so the last whole one is inside.
     let just_before_expiry = now + HANDOFF_LIFETIME - Duration::from_millis(1);
-    let taken = take_from(&board.0, just_before_expiry).expect("a payload inside its lifetime");
+    let taken =
+        take_from(&board.pasteboard, just_before_expiry).expect("a payload inside its lifetime");
     assert_eq!(taken.to_json().unwrap(), sent.to_json().unwrap());
     assert!(!board.holds_payload());
-    assert!(take_from(&board.0, now).is_none());
+    assert!(take_from(&board.pasteboard, now).is_none());
 }
 
 /// A payload past its lifetime, from the future, or without a publication time belongs to a drag
@@ -61,17 +77,17 @@ fn an_expired_payload_is_discarded() {
         [now - HANDOFF_LIFETIME - Duration::from_secs(1), now + Duration::from_secs(5)]
     {
         let board = ScratchPasteboard::new();
-        assert!(publish_on(&board.0, &json, published_at));
-        assert!(take_from(&board.0, now).is_none());
+        assert!(publish_on(&board.pasteboard, &json, published_at));
+        assert!(take_from(&board.pasteboard, now).is_none());
         assert!(!board.holds_payload(), "an expired payload must not wait for the next launch");
     }
     let board = ScratchPasteboard::new();
     let payload_type = NSString::from_str(PASTEBOARD_TYPE);
     let types = NSArray::from_retained_slice(std::slice::from_ref(&payload_type));
     // SAFETY: the retained pasteboard and types outlive this synchronous declaration; owner is nil.
-    unsafe { board.0.declareTypes_owner(&types, None) };
-    assert!(board.0.setString_forType(&NSString::from_str(&json), &payload_type));
-    assert!(take_from(&board.0, now).is_none());
+    unsafe { board.pasteboard.declareTypes_owner(&types, None) };
+    assert!(board.pasteboard.setString_forType(&NSString::from_str(&json), &payload_type));
+    assert!(take_from(&board.pasteboard, now).is_none());
     assert!(!board.holds_payload());
 }
 
@@ -80,8 +96,8 @@ fn an_expired_payload_is_discarded() {
 fn a_malformed_payload_is_left_in_place() {
     let board = ScratchPasteboard::new();
     let now = SystemTime::now();
-    assert!(publish_on(&board.0, "{not json", now));
-    assert!(take_from(&board.0, now).is_none());
+    assert!(publish_on(&board.pasteboard, "{not json", now));
+    assert!(take_from(&board.pasteboard, now).is_none());
     assert!(board.holds_payload());
 }
 
@@ -90,6 +106,7 @@ fn a_malformed_payload_is_left_in_place() {
 /// not overwrite what the user copied.
 #[test]
 fn a_handoff_never_touches_the_general_pasteboard() {
+    let _turn = pasteboard_turn();
     let general = NSPasteboard::generalPasteboard();
     let source_window = sonicterm_app::app::os_drag::BackendWindowId::from(1);
     // Another app may copy while this runs, so one round without an outside copy is the proof.
