@@ -1,8 +1,8 @@
 {
   "SonicTerm previous": {
-    "version": "v1.6.8",
-    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.8/SonicTerm-v1.6.8-windows-x86_64.msi",
-    "sha256": "558ca240159221773dae3d2f16c6b528b4b386f554125b4dadb9002dd546e49b",
+    "version": "v1.6.9",
+    "url": "https://github.com/D0n9X1n/SonicTerm/releases/download/v1.6.9/SonicTerm-v1.6.9-windows-x86_64.msi",
+    "sha256": "aa07980f14d402bcade602f20bf711862d2d0d0f71d95e9d7b500be28b1165df",
     "app": "sonicterm-windows.exe"
   },
   "WindowsTerminal": {
