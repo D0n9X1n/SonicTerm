@@ -31,18 +31,18 @@ impl Write for ControlledInputWriter {
     }
 }
 
+/// `kinds` repeated in order until they fill every slot of the input queue.
+fn queue_filling(kinds: [&[u8]; 4]) -> Vec<Vec<u8>> {
+    kinds.iter().cycle().take(PTY_INPUT_QUEUE_CAPACITY).map(|bytes| bytes.to_vec()).collect()
+}
+
 #[test]
 fn healthy_writer_drains_a_prequeued_small_message_burst_in_order() {
-    // A burst fills four slots before scheduling even when the eventual writer is completely healthy.
+    // A burst fills every slot before scheduling even when the eventual writer is completely healthy.
     #[cfg(windows)]
     let _live_pty_guard = lock_live_pty_test();
     let (sender, rx) = diagnostic_input_channel();
-    let messages = [
-        b"key".to_vec(),
-        b"\x1b[<0;12;8M".to_vec(),
-        b"\x1b[<64;12;8M".to_vec(),
-        b"\x1b[<0;12;8m".to_vec(),
-    ];
+    let messages = queue_filling([b"key", b"\x1b[<0;12;8M", b"\x1b[<64;12;8M", b"\x1b[<0;12;8m"]);
     for bytes in &messages {
         sender.send(bytes.clone()).unwrap();
     }
@@ -82,7 +82,7 @@ fn healthy_writer_drains_a_prequeued_small_message_burst_in_order() {
         permit_tx.send(true).unwrap();
     }
     let drained = observe_until(&sender, |d| {
-        d.completed_messages == 4 && d.writer_phase == PtyWriterPhase::Idle
+        d.completed_messages == messages.len() as u64 && d.writer_phase == PtyWriterPhase::Idle
     });
     assert_eq!(drained.queued_messages, 0);
     assert_eq!(drained.queued_bytes, 0);
@@ -119,12 +119,8 @@ fn slow_writer_recovers_without_replaying_rejected_input() {
     let first = b"key".to_vec();
     sender.send(first.clone()).unwrap();
     assert_eq!(entered_rx.recv_timeout(Duration::from_secs(2)).unwrap(), PtyWriterPhase::Writing);
-    let waiting = [
-        b"\x1b[<0;12;8M".to_vec(),
-        b"\x1b[<64;12;8M".to_vec(),
-        b"\x1b[<64;12;8M".to_vec(),
-        b"\x1b[<0;12;8m".to_vec(),
-    ];
+    let waiting =
+        queue_filling([b"\x1b[<0;12;8M", b"\x1b[<64;12;8M", b"\x1b[<64;12;8M", b"\x1b[<0;12;8m"]);
     for bytes in &waiting {
         sender.send(bytes.clone()).unwrap();
     }
@@ -152,7 +148,7 @@ fn slow_writer_recovers_without_replaying_rejected_input() {
         permit_tx.send(true).unwrap();
     }
     let drained = observe_until(&sender, |d| {
-        d.completed_messages == 5 && d.writer_phase == PtyWriterPhase::Idle
+        d.completed_messages == waiting.len() as u64 + 1 && d.writer_phase == PtyWriterPhase::Idle
     });
     assert_eq!(drained.queued_messages, 0);
     assert_eq!(drained.queued_bytes, 0);
@@ -196,8 +192,10 @@ fn stalled_native_writer_is_distinct_from_queue_pressure_and_cancels_boundedly()
     assert_eq!(stalled.in_flight_bytes, 12);
     assert_eq!(stalled.completed_messages, 0);
     assert!(stalled.in_flight_millis.is_some());
-    for len in [11, 12, 13, 24] {
-        sender.send(vec![b'b'; len]).unwrap();
+    let waiting = queue_filling([&[b'b'; 11], &[b'b'; 12], &[b'b'; 13], &[b'b'; 24]]);
+    let waiting_bytes: usize = waiting.iter().map(Vec::len).sum();
+    for bytes in waiting {
+        sender.send(bytes).unwrap();
     }
     let full = sender.diagnostics();
     let began = Instant::now();
@@ -208,9 +206,9 @@ fn stalled_native_writer_is_distinct_from_queue_pressure_and_cancels_boundedly()
         began.elapsed() < Duration::from_secs(1),
         "refused input must not wait for the native writer"
     );
-    assert_eq!(full.queued_messages, 4);
-    assert_eq!(full.queued_bytes, 60);
-    assert_eq!(sender.diagnostics().queued_bytes, 60);
+    assert_eq!(full.queued_messages, PTY_INPUT_QUEUE_CAPACITY);
+    assert_eq!(full.queued_bytes, waiting_bytes);
+    assert_eq!(sender.diagnostics().queued_bytes, waiting_bytes);
     assert_eq!(sender.diagnostics().in_flight_bytes, 12);
     assert_eq!(sender.diagnostics().completed_messages, 0);
     cancel_tx.send(()).unwrap();
@@ -254,7 +252,7 @@ fn blocked_flush_remains_in_flight_until_the_native_call_returns() {
     assert_eq!(flushing.in_flight_bytes, 13);
     assert_eq!(flushing.completed_messages, 0);
     assert!(flushing.in_flight_millis.is_some());
-    let waiting = [b"key".to_vec(), b"button".to_vec(), b"wheel".to_vec(), b"release".to_vec()];
+    let waiting = queue_filling([b"key", b"button", b"wheel", b"release"]);
     for bytes in &waiting {
         sender.send(bytes.clone()).unwrap();
     }
@@ -272,7 +270,7 @@ fn blocked_flush_remains_in_flight_until_the_native_call_returns() {
         permit_tx.send(true).unwrap();
     }
     let drained = observe_until(&sender, |d| {
-        d.completed_messages == 5 && d.writer_phase == PtyWriterPhase::Idle
+        d.completed_messages == waiting.len() as u64 + 1 && d.writer_phase == PtyWriterPhase::Idle
     });
     assert_eq!(drained.queued_bytes, 0);
     assert_eq!(drained.queued_messages, 0);
@@ -319,23 +317,29 @@ fn reply_spill_and_ui_input_keep_independent_fifo_with_fair_turns() {
     assert_eq!(sender.diagnostics().queued_bytes, PTY_INPUT_QUEUE_CAPACITY);
     assert_eq!(sender.diagnostics().queued_messages, PTY_INPUT_QUEUE_CAPACITY);
     permit_tx.send(true).unwrap();
-    for _ in 0..10 {
+    // The queued UI messages and the six reply chunks.
+    for _ in 0..PTY_INPUT_QUEUE_CAPACITY + 6 {
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         permit_tx.send(true).unwrap();
     }
     observe_until(&sender, |d| {
-        d.completed_messages == 11 && d.writer_phase == PtyWriterPhase::Idle
+        d.completed_messages == PTY_INPUT_QUEUE_CAPACITY as u64 + 7
+            && d.writer_phase == PtyWriterPhase::Idle
     });
     let writes = written.lock();
     let ui: Vec<_> = writes.iter().filter(|bytes| bytes.len() == 1).map(|bytes| bytes[0]).collect();
-    assert_eq!(ui, vec![0, 1, 2, 3, 4]);
+    assert_eq!(ui, (0..=PTY_INPUT_QUEUE_CAPACITY as u8).collect::<Vec<_>>());
     let reply: Vec<_> =
         writes.iter().filter(|bytes| bytes.len() > 1).map(|bytes| bytes[0]).collect();
     assert_eq!(reply, vec![10, 11, 12, 13, 14, 15]);
     for (index, pair) in writes.windows(2).enumerate() {
         if pair[0].len() > 1 && pair[1].len() > 1 {
             let previous_ui = writes[..index].iter().filter(|bytes| bytes.len() == 1).count();
-            assert_eq!(previous_ui, 5, "ready UI input must get the turn after a reply chunk");
+            assert_eq!(
+                previous_ui,
+                PTY_INPUT_QUEUE_CAPACITY + 1,
+                "ready UI input must get the turn after a reply chunk"
+            );
         }
     }
     drop(writes);

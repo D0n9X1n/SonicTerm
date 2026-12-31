@@ -265,10 +265,15 @@ pub(super) fn try_queue_pty_input(
             // are handed back unsent and uncounted.
             return Err(PtyInputError::WriterDisconnected(bytes));
         }
+        let len = bytes.len();
+        if queued_bytes.load(Ordering::Relaxed).saturating_add(len) > MAX_PTY_QUEUED_INPUT_BYTES {
+            // When: queued_bytes plus len passes the bound, free slots do not admit more memory. Only
+            // admissions raise the count, under this lock, so the check cannot be overtaken.
+            return Err(PtyInputError::QueueFull(bytes));
+        }
         // Counted before the send, because once the message is in the channel the
         // writer thread may drain it before this line would otherwise run — which
         // would decrement a counter that had never been incremented.
-        let len = bytes.len();
         queued_bytes.fetch_add(len, Ordering::Relaxed);
         // A successful send transfers the buffer. Only an armed observer needs a second handle to it,
         // and notification stays under admission so concurrent producers cannot reorder it.
@@ -298,12 +303,12 @@ pub fn pty_input_message_allowed(bytes: usize) -> bool {
 
 /// Worst-case bytes that can wait in one pane's PTY input channel.
 ///
-/// The product of the slot count and the per-message cap. This is the bound,
+/// Admission checks this bound, whatever the slot count and message sizes. It is
 /// not the occupancy: [`PtyHandle::queued_input_bytes`] reports what is
 /// actually held.
 #[must_use]
 pub const fn max_pty_queued_input_bytes() -> usize {
-    PTY_INPUT_QUEUE_CAPACITY.saturating_mul(MAX_PTY_INPUT_MESSAGE_BYTES)
+    MAX_PTY_QUEUED_INPUT_BYTES
 }
 
 #[cfg(test)]

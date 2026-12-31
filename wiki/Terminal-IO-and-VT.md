@@ -62,8 +62,9 @@ is silent. It reports the exit once the program has been gone for 20 ms without 
 all, because another program in the same console may keep printing. In both cases it first parses every
 chunk that the reader has handed on or still holds, so that the exit message does not land inside it.
 
-Terminal input is non-blocking. Its channel holds four messages, each
-at most 16 MiB. A message is a shared `Bytes` buffer, so broadcast input, and a paste that several
+Terminal input is non-blocking. Its channel holds at most 64 messages and 64 MiB
+together, each message at most 16 MiB. A key, a click and a wheel report are one message
+each, so a burst of them waits for the writer thread instead of being refused. A message is a shared `Bytes` buffer, so broadcast input, and a paste that several
 panes take in the same form, is held once. Oversize, full-queue, and disconnected-writer failures return a
 typed `PtyInputError` that carries the rejected bytes only so the caller can
 report their length; refused input is never retried.

@@ -30,7 +30,7 @@
 | 超链接注册表 | `MAX_HYPERLINKS = 16,384`、`MAX_HYPERLINK_URI_BYTES = 8 KiB`、`MAX_HYPERLINK_CLIENT_ID_BYTES = 1 KiB`、`MAX_HYPERLINK_METADATA_BYTES = 8 MiB` |
 | VT 媒体负载 | `MAX_MEDIA_PAYLOAD_BYTES = 16 MiB` |
 | 进程级 VT 捕获暂存 | `MAX_PROCESS_CAPTURE_STAGING_BYTES = 64 MiB`，保底值 `MIN_CAPTURE_STAGING_BYTES = 4 MiB`，`GUARANTEED_CONCURRENT_CAPTURES = 13` |
-| PTY 输入 | 最多排队 4 条消息；每条最多 16 MiB |
+| PTY 输入 | 最多排队 64 条消息，合计最多 64 MiB；每条最多 16 MiB |
 | PTY 输出 | 最多 64 个排队数据块，另有一个阻塞中的发送数据块；每个读缓冲环为 64 KiB；结构最坏值为 65 个缓冲环，即 4.0625 MiB |
 | 常驻内联媒体 | 每窗格最多 128 张图和 64 MiB；进程目标为 256 MiB，回收收敛前每个存活窗格最多另保留一份 4 MiB 最新图像余量；参与渲染的图像单边最多 1,024 像素 |
 
@@ -623,7 +623,7 @@ sRGB 彩色 view。Alpha 保持为 RGB 覆盖率最大值，因此不满足
 
 ### PTY 与原生线程不变量
 
-终端输入采用非阻塞入队。`PtyHandle::send_input_nonblocking` 对四条消息的通道调用
+终端输入采用非阻塞入队。`PtyHandle::send_input_nonblocking` 对最多 64 条消息、合计最多 64 MiB 的通道调用
 `try_send`。消息超过 16 MiB、队列已满或 writer 已断开时，会返回保留原始字节的
 `PtyInputError`。应用丢弃负载后，发送只含元数据的 `UserEvent::PtyInputRejected`，
 记录窗格、当前窗口、类型化来源及并发队列/writer 观察值；窗格仍存在时在其窗口显示通知。
