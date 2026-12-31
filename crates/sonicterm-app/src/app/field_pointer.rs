@@ -268,8 +268,7 @@ impl App {
         };
         if window.mouse_down
             || window.pointer_gesture.is_some()
-            || window.pressed_tab.is_some()
-            || window.drag_session.is_some()
+            || window.holds_tab_bar()
             || window.scrollbar_drag.is_some()
             || window.splitter_drag.is_some()
         {

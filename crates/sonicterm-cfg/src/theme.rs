@@ -133,8 +133,9 @@ pub struct TabColors {
     /// Foreground for the tab under the mouse cursor.
     #[serde(default = "default_hover_fg")]
     pub hover_fg: Hex,
-    /// Deprecated compatibility color for the removed per-tab close button.
-    /// Theme files still carry this required field so existing palettes round-trip.
+    /// Compatibility color without effect: a tab's close icon uses `active_fg`,
+    /// `inactive_fg` and the bar background. Theme files still carry this
+    /// required field so existing palettes round-trip.
     pub close_button_fg: Hex,
 }
 

@@ -258,8 +258,11 @@ impl GpuRenderer {
         // Blink phase stays outside the key so idle frames do not trigger full text assembly.
         // Compute hover state against the tab bar layout. Done before
         // the FrameKey is built so the cache invalidates as the cursor
-        // moves between tabs.
-        let hover_tab_idx = self.hovered_tab_index(tabs, self.hover_cursor);
+        // moves between tabs, and onto or off a tab's close icon.
+        let hovered_tab = self.hovered_tab(tabs, self.hover_cursor);
+        let hover_tab_idx = hovered_tab.index;
+        let close_icon =
+            close_icon_for(hovered_tab, tabs, self.held_tab_close, self.drag_chip.is_some());
         let quick_select_hint_count = copy_mode
             .and_then(|state| state.quick_select.as_ref())
             .map_or(0, |quick| quick.hints.len() as u32);
@@ -376,6 +379,7 @@ impl GpuRenderer {
                     window_focused: self.window_focused,
                     pane_focus_flash_bucket,
                     hover_tab: hover_tab_idx,
+                    close_icon,
                     close_override: u8::from(self.tab_close_override.is_some()),
                     broadcast_participants_hash,
                     inline_media_hash,
@@ -585,6 +589,7 @@ impl GpuRenderer {
             read_only_mode,
             quick_select_hint_count,
             hover_tab_idx,
+            close_icon,
             tab_now,
         };
         let active_rows =

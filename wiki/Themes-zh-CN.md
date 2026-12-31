@@ -163,14 +163,15 @@ tint 强度等 UI 颜色。窗口透明度和原生材质属于 `sonicterm.toml`
 | `colors.ansi` | ANSI 颜色 0–7 和派生 UI accent |
 | `colors.bright` | ANSI 颜色 8–15 和派生 UI accent |
 | `colors.tab.bar_bg` | 标签栏、状态栏、集成标题栏带和搜索面板的背景，按主题设置的值原样使用。SonicTerm 不会从终端背景色推导更暗的颜色，也不做对比度筛选，因此请选择能让 `foreground` 和 `colors.tab.active_fg` 清晰可读的 `bar_bg`。 |
-| `colors.tab.active_bg` / `active_fg` | 当前标签页 |
-| `colors.tab.inactive_bg` / `inactive_fg` | 非当前标签页和分隔线 |
+| `colors.tab.active_bg` / `active_fg` | 当前标签页。指针在标签页的关闭图标上时，图标使用 `active_fg`，并带有同色的淡色底；按住时，图标使用标签栏背景色，底色为 `active_fg` |
+| `colors.tab.inactive_bg` / `inactive_fg` | 非当前标签页和分隔线；指针在标签页其它位置时，关闭图标也使用 `inactive_fg` |
 
 搜索的所有命中使用 `colors.ansi.yellow`，当前命中使用
 `colors.bright.green`。两者上方的文字都使用 `background`。
 
 自定义主题应保留 `colors.tab.hover_bg`、`colors.tab.hover_fg` 和
-`colors.tab.close_button_fg`：除 `hover_fg` 外都为 schema 必需字段，尽管目前均不影响渲染。
+`colors.tab.close_button_fg`：除 `hover_fg` 外都为 schema 必需字段，尽管它们均不影响渲染。
+关闭图标的颜色取自 `active_fg`、`inactive_fg` 和标签栏背景，而不是 `close_button_fg`。
 
 主题加载后还会应用 `accessibility.high_contrast = true`。该设置把
 `foreground` 改为 `#ffffff`、把 `background` 改为 `#000000`，并把 `colors.tab`

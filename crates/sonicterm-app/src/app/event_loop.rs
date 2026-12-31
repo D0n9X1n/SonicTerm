@@ -717,9 +717,8 @@ impl App {
             tracing::warn!("the renderer rejected the configured window size");
         }
         super::window_setup::titlebar::recenter_window(&window);
-        // Apply the user's `tab_close_button_color` from sonicterm.toml
-        // BEFORE the first frame so a custom always-visible × shows
-        // up on the very first paint, not after a config edit.
+        // The setting has no visible effect; setting it before the first frame
+        // keeps a later unchanged reload from asking for one.
         renderer.set_tab_close_override(self.config.tab_close_button_color.as_deref());
 
         // renderer is now owned by `WindowState.renderer`.
@@ -771,6 +770,7 @@ impl App {
             hover_link: false,
             hover_unresolved: false,
             pressed_tab: None,
+            pressed_close: None,
             drag_session: None,
             drag_target: None,
             dpi_scale,

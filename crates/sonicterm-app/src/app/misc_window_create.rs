@@ -327,6 +327,7 @@ impl App {
             hover_link: false,
             hover_unresolved: false,
             pressed_tab: None,
+            pressed_close: None,
             drag_session: None,
             drag_target: None,
             dpi_scale: super::super::initial_dpi_scale(Some(&window)),

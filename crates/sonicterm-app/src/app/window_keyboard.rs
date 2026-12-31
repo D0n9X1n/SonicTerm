@@ -390,6 +390,7 @@ impl App {
                     std::time::Instant::now(),
                 );
                 window.splitter_drag = None;
+                window.pressed_close = None;
                 window.mouse_down = false;
                 window.invalidate_path_hover();
             }

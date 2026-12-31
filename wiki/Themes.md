@@ -175,8 +175,8 @@ default; when omitted, it becomes `#d5c4a1`.
 | `colors.ansi` | ANSI colors 0–7 and derived UI accents |
 | `colors.bright` | ANSI colors 8–15 and derived UI accents |
 | `colors.tab.bar_bg` | Background of the tab bar, the status strip, the integrated titlebar band and the search panel, used exactly as the theme sets it. SonicTerm derives no shade from the terminal background and applies no contrast filter, so pick a `bar_bg` on which `foreground` and `colors.tab.active_fg` read. |
-| `colors.tab.active_bg` / `active_fg` | Active tab |
-| `colors.tab.inactive_bg` / `inactive_fg` | Inactive tabs and separators |
+| `colors.tab.active_bg` / `active_fg` | Active tab. A tab's close icon uses `active_fg` under the pointer, on a soft fill of the same color; while held, the icon takes the bar's background on an `active_fg` fill |
+| `colors.tab.inactive_bg` / `inactive_fg` | Inactive tabs and separators; `inactive_fg` also draws a tab's close icon while the pointer is elsewhere on the tab |
 
 Search uses `colors.ansi.yellow` for every match and
 `colors.bright.green` for the current match. Both use `background` for the text
@@ -184,7 +184,8 @@ on top of the highlight.
 
 Keep `colors.tab.hover_bg`, `colors.tab.hover_fg`, and
 `colors.tab.close_button_fg` in custom files: the schema requires all except
-`hover_fg`, although none currently affects rendering.
+`hover_fg`, although none affects rendering. The close icon takes its colors from
+`active_fg`, `inactive_fg` and the bar's background, not from `close_button_fg`.
 
 `accessibility.high_contrast = true` is applied after theme loading. It replaces
 `foreground` with `#ffffff` and `background` with `#000000`, and sets the

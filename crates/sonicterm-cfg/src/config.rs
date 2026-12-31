@@ -53,9 +53,9 @@ pub struct Config {
     /// Raw executable-to-icon overrides, preserved even when individual entries fail validation.
     #[serde(default, skip_serializing_if = "toml::Table::is_empty")]
     pub tab_icons: toml::Table,
-    /// Deprecated compatibility key for the former tab close `×` button.
-    /// The button is no longer drawn, so this value currently has no visual
-    /// effect. It remains deserializable so older config files keep loading.
+    /// Compatibility key without effect: a tab's close icon takes its colors
+    /// from the theme's tab text. It stays deserializable so older config
+    /// files keep loading.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_close_button_color: Option<String>,
     /// Minimum width, in logical pixels, of a single tab, so a short title

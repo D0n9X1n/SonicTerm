@@ -268,10 +268,7 @@ impl App {
                 }
             }
             CloseTarget::Tab { window, tab } => {
-                let index = self.registry.windows.get(&window).and_then(|state| {
-                    state.tabs.tabs().iter().position(|candidate| candidate.id == tab)
-                });
-                if let Some(index) = index {
+                if let Some(index) = self.tab_index_of_id(window, tab) {
                     self.close_tab_in_window(window, index);
                 }
             }
@@ -280,6 +277,15 @@ impl App {
                 self.quit_hold = super::quit_hold::QuitHold::new();
                 self.pending_exit = true;
             }
+        }
+    }
+
+    /// Close `tab` of `window` for its close icon: at once, or after the user agrees. An emptied
+    /// window ends as it does for the close action.
+    pub(super) fn request_tab_close(&mut self, window: WindowId, tab: TabId) {
+        let target = CloseTarget::Tab { window, tab };
+        if !self.ask_before_close(target, Some(window)) {
+            self.close_now(target);
         }
     }
 

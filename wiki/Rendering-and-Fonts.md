@@ -748,7 +748,8 @@ tab-title and status line font stacks together and invalidates the shared glyph 
 
 - terminal text, command-palette query/results, and ordinary chrome use the
   configured body size;
-- command-palette footer and category/availability subtitles use `max(body - 1, 1)`;
+- command-palette footer, category/availability subtitles and a tab's close icon use
+  `max(body - 1, 1)`;
 - tab titles use `body + 1`;
 - status line text uses `max(font_scale × body, 1)`, `[status_line] font_scale` (0.8 by
   default) of the live terminal font size (10.4 pt at the 13 pt default), so a zoom changes it
@@ -1171,7 +1172,7 @@ compile until it has a class.
 | --- | --- | --- |
 | cursor | `cursor_visible`, `cursor_shape`, `cursor_blink_off`, `cursor_cell`, `cursor_glide` | the old and new drawn-cursor rows, ink-padded, plus the last presented cursor recolor bounds; while a glide is drawn, the previous and current sampled cursor positions each damage the ink-padded rows their cell box crosses (a sample between two rows damages both), at the pane's full width; the cursor class moves no content, so these are rows on the alternate screen too, while the grid rows a cursor move dirties still damage that whole pane |
 | focus | `window_focused` | the cursor damage and the tab band |
-| tab band | `tab_hash`, `hover_tab`, `close_override`, `process_privileged` | the tab band, padded upward by one native font-cell height, plus the last presented and the current tab-title glyph ink; nothing while the bar is hidden |
+| tab band | `tab_hash`, `hover_tab`, `close_icon` (the hovered tab's close icon at rest, under the pointer or held), `close_override`, `process_privileged` | the tab band, padded upward by one native font-cell height, plus the last presented and the current tab-title glyph ink; nothing while the bar is hidden |
 | selection | `selection` | the active pane's rows whose selection quads differ |
 | scrollbar | a pane's `scrollbar_bucket` alone | the drawn scrollbar track, from the geometry the draw uses |
 | scroll | a pane's `scrollback_len`, `scrollback_evicted` and `view_top_abs`, when history only advanced, or was trimmed or cleared, and the view follows live output before and after | that pane's rectangle, plus everything its rows drew in the last presented frame and draw in this one, which can overhang it |

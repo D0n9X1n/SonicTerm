@@ -140,8 +140,8 @@ pub(super) fn selection_for_rows(start: u64, end: u64) -> Selection {
     }
 }
 
-/// The transition rule `set_hover_cursor` returns: the hovered tab differs
-/// between the previous and the next pointer position. The source scan below
+/// The transition rule `set_hover_cursor` returns: the hovered tab, or whether the
+/// pointer is on its close icon, differs between the previous and the next pointer position. The source scan below
 /// pins that the method's body is exactly this comparison.
 pub(super) fn hover_tab_changed(
     tabs: &TabBar,

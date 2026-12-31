@@ -101,6 +101,7 @@ pub(super) struct AssemblyUi<'frame> {
     pub(super) read_only_mode: bool,
     pub(super) quick_select_hint_count: u32,
     pub(super) hover_tab_idx: u32,
+    pub(super) close_icon: Option<CloseIcon>,
     pub(super) tab_now: Instant,
 }
 

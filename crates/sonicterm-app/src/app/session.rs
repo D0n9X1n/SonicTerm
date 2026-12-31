@@ -429,11 +429,10 @@ impl App {
     }
 
     /// Unified "did this close just empty the affected window?" check
-    /// for the keymap path. Mirrors what the mouse-click close-button
-    /// path in `window_event.rs` and the OS `CloseRequested` arm do —
-    /// hide the main window (or exit, on the last window) when its
-    /// tabs vec is empty, and reap child windows the same way the drag-
-    /// merge path does. The flag set here is drained in
+    /// for every close of a main-window tab: the keymap, a tab's close
+    /// icon and the close question. Like the OS `CloseRequested` arm, it
+    /// hides the main window (or exits, on the last window) when its
+    /// tabs vec is empty. The flag set here is drained in
     /// `do_about_to_wait`.
     pub(super) fn reap_empty_main_window_after_close(&mut self) {
         if !self.main_tabs().map(|tabs| tabs.is_empty()).unwrap_or(true) {

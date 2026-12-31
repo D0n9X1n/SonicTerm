@@ -277,14 +277,12 @@ impl App {
         self.close_tab_at_in_child(win_id, idx)
     }
 
-    /// Close the tab at `idx` in the given child window. Used by the
-    /// close-button (×) hit-test path in the child's tab bar, which
-    /// passes the clicked index directly (not the active one). Returns
-    /// `true` on success.
+    /// Close the tab at `idx` in the given child window, active or not.
+    /// Returns `true` on success.
     ///
     /// When this drains the child to zero tabs it invokes
     /// [`Self::reap_empty_child`] itself, so callers never have to. Every close
-    /// path (× button, Cmd+W, close-active-pane-or-tab) flows through here and
+    /// path (close icon, Cmd+W, close-active-pane-or-tab) flows through here and
     /// gets the reap for free; a caller-responsible reap would leave a closed
     /// single-pane child window as a ghost frame.
     pub(super) fn close_tab_at_in_child(&mut self, win_id: WindowId, idx: usize) -> bool {

@@ -1,6 +1,7 @@
 //! Tab geometry responsibilities of the renderer, preserving its single owner.
 
 use super::*;
+use sonicterm_render_model::boundary::ui::tabbar_view::TabHover;
 
 pub(super) fn tab_bar_hash(tabs: &TabBar, now: Instant) -> u64 {
     // The limits the strip is laid out with, so a reload repaints it in the frame that draws it.
@@ -290,23 +291,66 @@ pub(crate) struct TabBarHoverGeometry {
     pub(crate) visible: bool,
 }
 
-/// The index of the tab under `cursor`, or `u32::MAX` when the bar is hidden,
-/// the pointer is outside the window, or it rests on no tab.
+/// What the pointer rests on in a tab bar: the one hover fact a frame draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HoveredTab {
+    /// Index of the hovered tab, or `u32::MAX` for none.
+    pub(crate) index: u32,
+    /// Whether the pointer is on that tab's close icon.
+    pub(crate) on_close: bool,
+}
+
+impl HoveredTab {
+    /// The pointer rests on no tab.
+    pub(crate) const NONE: Self = Self { index: u32::MAX, on_close: false };
+}
+
+/// How the hovered tab's close icon is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseIcon {
+    /// The pointer is elsewhere on the tab.
+    Rest,
+    /// The pointer is on the icon.
+    Hovered,
+    /// The pointer is on the icon that is held down.
+    Held,
+}
+
+/// The close icon the `hovered` tab of `tabs` shows, or `None` when no tab is
+/// hovered or a tab is being dragged. `held` is the tab whose icon was pressed
+/// and not yet released; another tab's icon is only hovered.
+pub(super) fn close_icon_for(
+    hovered: HoveredTab,
+    tabs: &TabBar,
+    held: Option<TabId>,
+    dragging: bool,
+) -> Option<CloseIcon> {
+    let tab = tabs.tabs().get(hovered.index as usize).filter(|_| !dragging)?;
+    Some(match (hovered.on_close, held == Some(tab.id)) {
+        (false, _) => CloseIcon::Rest,
+        (true, false) => CloseIcon::Hovered,
+        (true, true) => CloseIcon::Held,
+    })
+}
+
+/// The tab under `cursor` and whether the pointer is on its close icon, or
+/// [`HoveredTab::NONE`] when the bar is hidden, the pointer is outside the
+/// window, or it rests on no tab.
 ///
-/// This is the one hit test for tab hover: the frame draws the tab it returns,
+/// This is the one hit test for tab hover: the frame draws what it returns,
 /// and a pointer move asks for a frame only when its result changes.
 pub(crate) fn hovered_tab_at(
     tabs: &TabBar,
     geometry: TabBarHoverGeometry,
     cursor: Option<(f32, f32)>,
-) -> u32 {
+) -> HoveredTab {
     if !geometry.visible {
         // When: the bar is not `visible`, it has no widgets to hit-test.
-        return u32::MAX;
+        return HoveredTab::NONE;
     }
     let Some((cursor_x, cursor_y)) = cursor else {
         // When: `cursor` is None, the pointer left the window and hovers nothing.
-        return u32::MAX;
+        return HoveredTab::NONE;
     };
     let layout = TabBarLayout::compute_with_height(tabs, geometry.width_px, geometry.bar_height_px)
         .with_top_offset(geometry.top_offset_px);
@@ -315,14 +359,18 @@ pub(crate) fn hovered_tab_at(
     layout
         .tabwidgets()
         .iter()
-        // Close buttons are no longer drawn, so only a body hover names a tab.
-        .find(|widget| {
-            matches!(
-                widget.hover_at(Some(point)),
-                sonicterm_render_model::boundary::ui::tabbar_view::TabHover::Body
-            )
+        .find_map(|widget| {
+            let on_close = match widget.hover_at(Some(point)) {
+                TabHover::None => {
+                    // When: `hover_at` is `None`, the pointer is not on this tab.
+                    return None;
+                }
+                TabHover::Body => false,
+                TabHover::Close => true,
+            };
+            Some(HoveredTab { index: widget.idx as u32, on_close })
         })
-        .map_or(u32::MAX, |widget| widget.idx as u32)
+        .unwrap_or(HoveredTab::NONE)
 }
 
 /// Style and sizing inputs for tab-bar quad emission.

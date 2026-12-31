@@ -116,6 +116,16 @@ reorder tabs, drag them between SonicTerm windows, or drag a tab away to create
 a window. The live pane and PTY move with the tab; the shell does not restart.
 Closing a split closes its PTY. Closing the final pane closes the tab.
 
+To close a tab with the mouse, point at it and click the close icon at its right end.
+The icon shows only on the tab under the pointer, active or not, also when it is the
+only tab. It hides while you drag a tab. It is drawn over the tab: tab widths and
+titles never change for it, and a long title fades out before it while you point at
+the tab. The tab closes when you release the button on the icon. Move off the icon
+before you release, and nothing closes. Pressing the icon does not select the tab.
+Closing this way ends every pane of the tab. As with `Cmd+W`, SonicTerm asks first
+when a program would end, and closing the last tab closes the window. In the Memory
+Usage and About windows the icon closes that window.
+
 SonicTerm asks once before you close a pane, a tab or a window, or quit, when a
 program would end with it. The page is part of the command palette, opens in the window
 that closes, and names up to five programs. **Cancel** is highlighted; `Escape` cancels

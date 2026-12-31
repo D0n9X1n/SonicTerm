@@ -275,6 +275,17 @@ impl App {
             return;
         };
         child.cursor_pos = (position.x, position.y);
+        let (cursor_x, cursor_y) = (position.x as f32, position.y as f32);
+        // The child drives tab hover through its OWN renderer and bar so each torn-out window
+        // repaints independently, and only when its hovered tab or that tab's icon changes. It runs
+        // before a pane can take the move, so a pane that tracks the mouse leaves no icon behind.
+        if let Some(renderer) = child.renderer.as_mut() {
+            if renderer.set_hover_cursor(Some((cursor_x, cursor_y)), &child.tabs) {
+                if let Some(window) = child.window.as_ref() {
+                    crate::app::frame_counters::request_native_redraw(window);
+                }
+            }
+        }
         // The cell and pixels are read before the child is borrowed mutably again.
         let pointer_cell = self
             .registry
@@ -402,23 +413,19 @@ impl App {
             self.drag_local_selection(win_id, (position.x as f32, position.y as f32));
             return;
         }
-        let Some(renderer) = child.renderer.as_mut() else {
+        if child.renderer.is_none() {
             // When: this child has no `renderer`, so pointer pixels
             // cannot be resolved to cells or tab-bar geometry.
             return;
-        };
-        let (cursor_x, cursor_y) = (position.x as f32, position.y as f32);
-        // The child drives tab hover through its OWN renderer and bar so each
-        // torn-out window repaints independently, and only when its hovered tab changes.
-        if renderer.set_hover_cursor(Some((cursor_x, cursor_y)), &child.tabs) {
-            if let Some(window) = child.window.as_ref() {
-                crate::app::frame_counters::request_native_redraw(window);
-            }
         }
+        let bar_visible = self.tab_bar_visible;
         // A held tab's drag session follows the pointer and draws its chip against the bar as
         // drawn; while the button is down the drop target follows across windows.
-        let held_tab_layout =
-            child.drag_session.is_some().then(|| child_tab_bar_layout(child)).flatten();
+        let held_tab_layout = child
+            .drag_session
+            .is_some()
+            .then(|| child_tab_bar_layout(child, bar_visible))
+            .flatten();
         let motion = child.route_tab_motion(held_tab_layout.as_ref(), (cursor_x, cursor_y));
         let _ = child;
         if self.apply_tab_motion(win_id, motion, (position.x, position.y)) {
@@ -438,6 +445,7 @@ impl App {
         win_id: WindowId,
         state: ElementState,
     ) {
+        let bar_visible = self.tab_bar_visible;
         let Some(child) = self.registry.windows.get_mut(&win_id) else {
             // When: `windows` no longer holds `win_id`, so this child closed and
             // has no gesture state left to begin or resolve.
@@ -448,9 +456,10 @@ impl App {
                 // When: the button was `Pressed`, so tab-bar hits, pane focus
                 // and a new selection anchor are resolved here.
                 let (cursor_x, cursor_y) = (child.cursor_pos.0 as f32, child.cursor_pos.1 as f32);
-                let tab_press = child_tab_bar_layout(child).map_or(TabPress::Miss, |layout| {
-                    child.route_tab_press(win_id, &layout, (cursor_x, cursor_y))
-                });
+                let tab_press = child_tab_bar_layout(child, bar_visible)
+                    .map_or(TabPress::Miss, |layout| {
+                        child.route_tab_press(win_id, &layout, (cursor_x, cursor_y))
+                    });
                 if tab_press != TabPress::Miss {
                     // When: `tab_press` hit the bar, so the press belongs to the bar and never reaches the grid.
                     let _ = child;
@@ -578,14 +587,7 @@ impl App {
                     }
                     return;
                 }
-                let release_layout = child.renderer.as_ref().map(|renderer| {
-                    TabBarLayout::compute_with_height(
-                        &child.tabs,
-                        renderer.width() as f32,
-                        renderer.tab_bar_logical_height(),
-                    )
-                    .with_top_offset(renderer.tab_bar_y_offset())
-                });
+                let release_layout = child_tab_bar_layout(child, bar_visible);
                 let release = child.route_tab_release(release_layout.as_ref());
                 // End any in-flight scrollbar thumb drag.
                 if child
@@ -611,7 +613,7 @@ impl App {
                 self.copy_on_select(win_id, released_gesture);
                 // A plain single click in a shell prompt moves its cursor, once the selection settled.
                 self.try_prompt_click(win_id, released_gesture);
-                self.apply_tab_release(release, |app, source, index| {
+                self.apply_tab_release(win_id, release, |app, source, index| {
                     app.tear_out_from_child(
                         event_loop.expect("native child tear-out"),
                         source,
@@ -623,9 +625,16 @@ impl App {
     }
 }
 
-/// The child's bar as its renderer draws it, for presses and drag chips, or `None` without a
-/// renderer.
-fn child_tab_bar_layout(child: &WindowState) -> Option<TabBarLayout> {
+/// The child's bar as its renderer draws it, which a press, a held tab and a release resolve
+/// against, or `None` without a renderer. A bar that is not `visible` takes no hit. A headless
+/// test's bar sits right under its pane viewport.
+fn child_tab_bar_layout(child: &WindowState, visible: bool) -> Option<TabBarLayout> {
+    #[cfg(test)]
+    if let (None, Some((outer, _, _))) = (child.renderer.as_ref(), child.test_pane_viewport) {
+        // When: `test_pane_viewport` stands in for the renderer, its bar has the default height.
+        let layout = TabBarLayout::compute(&child.tabs, outer.w).with_top_offset(outer.y + outer.h);
+        return Some(layout.with_visible(visible));
+    }
     let renderer = child.renderer.as_ref()?;
     let layout = TabBarLayout::compute_with_height(
         &child.tabs,
@@ -633,7 +642,7 @@ fn child_tab_bar_layout(child: &WindowState) -> Option<TabBarLayout> {
         renderer.tab_bar_logical_height(),
     )
     .with_top_offset(renderer.tab_bar_y_offset())
-    .with_visible(renderer.tab_bar_visible());
+    .with_visible(visible);
     Some(layout)
 }
 

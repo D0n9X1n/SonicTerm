@@ -82,6 +82,8 @@ impl App {
         // Every later tab moved up one position.
         window.revoke_tab_positions(index..);
         window.tabs.close(tab.id);
+        // A tab that leaves while its close icon is held must not close if it comes back.
+        window.pressed_close = window.pressed_close.filter(|held| *held != tab.id);
         for id in leaves {
             panes.push(window.remove_pane(id).expect("validated live leaf"));
         }

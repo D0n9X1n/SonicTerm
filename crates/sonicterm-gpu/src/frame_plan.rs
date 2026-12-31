@@ -111,6 +111,8 @@ pub(crate) struct WindowIdentity {
     pub window_focused: bool,
     pub pane_focus_flash_bucket: u8,
     pub hover_tab: u32,
+    /// The close icon the hovered tab shows, `None` while there is none.
+    pub close_icon: Option<crate::core::CloseIcon>,
     pub close_override: u8,
     pub broadcast_participants_hash: u64,
     pub inline_media_hash: u64,

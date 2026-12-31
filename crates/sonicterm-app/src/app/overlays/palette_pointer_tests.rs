@@ -113,6 +113,26 @@ fn palette_pointer_disabled_and_outside_clicks_never_dispatch() {
     assert!(app.__test_pty_write_log().is_empty());
 }
 
+/// A close icon held before a palette opened keeps its motion and its release, so the palette takes
+/// neither and drops its own capture.
+#[test]
+fn a_held_close_icon_keeps_its_events_from_the_palette() {
+    let mut app = App::new(Theme::default(), Config::default(), Keymap::default());
+    app.__test_seed_tab("main");
+    let window_id = app.registry.main_window_id.unwrap();
+    assert!(app.run_action(&Action::OpenCommandPalette));
+    press_palette_target(&mut app, window_id, 0);
+    let window = app.registry.windows.get_mut(&window_id).unwrap();
+    window.pressed_close = Some(window.tabs.tabs()[0].id);
+    let device_id = winit::event::DeviceId::dummy();
+    let position = winit::dpi::PhysicalPosition::new(5.0, 5.0);
+    let moved = winit::event::WindowEvent::CursorMoved { device_id, position };
+    assert!(!app.command_palette_handle_pointer_event(window_id, &moved));
+    assert!(app.interaction.palette_pointer_capture.is_none());
+    app.registry.windows.get_mut(&window_id).unwrap().pressed_close = None;
+    assert!(app.command_palette_handle_pointer_event(window_id, &moved), "the palette takes it");
+}
+
 /// Keyboard and IME edits revoke a held row so its later release cannot run a newly selected entry.
 #[test]
 fn palette_pointer_capture_is_cleared_by_keyboard_ime_and_reopen() {

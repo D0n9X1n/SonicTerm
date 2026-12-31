@@ -579,6 +579,11 @@ its current index immediately before mutation. Closing or reordering an earlier
 tab cannot change the source; closing the captured tab or window cancels the
 move. A drag chip uses the captured tab's current title and index.
 
+A press on a tab's close icon only holds the icon: it activates no tab, starts no drag
+and reaches no pane. The window keeps the pressed `TabId`. Mouse-up closes that tab only
+when the pointer is on the same tab's icon in a visible bar. Losing focus, a cancelled
+drag, or the tab leaving for another window lets go of the icon without closing.
+
 For a genuine drag, a foreign tab bar takes precedence over source-bar reorder
 or cancellation. Otherwise, in-process tear-out requires an inclusive 40-raster-
 pixel vertical gap from the live bar's top or bottom edge. Horizontal exit alone
@@ -686,7 +691,7 @@ the same PTY and reservation instead of retiring them. Exact platform deadlines
 and incomplete-custody rules are in [Architecture Internals](Architecture-Internals).
 
 What the user closes first passes `ask_before_close`: the close actions, a tab's close
-button, the native close button and Quit. With `confirm_close = "running"` it reads local
+icon, the native close button and Quit. With `confirm_close = "running"` it reads local
 process metadata once for the panes that would end and asks when one is not an idle
 shell. The answer page is the palette's confirm page. Its pending close names a pane,
 tab or window by stable id and belongs to that palette session, so an answer never
@@ -706,7 +711,7 @@ tear-out source or broadcast receiver, and is not a native drop target. It never
 keeps the app alive: the last-window check counts only terminal windows, so
 closing the last terminal window exits and `finish_session` retires the report
 with every other window. Closing the report window never quits. Every path that
-removes it (the close action, the native close button, its tab's close button)
+removes it (the close action, the native close button, its tab's close icon)
 runs one teardown that cancels any unfinished OS sample, drops the report text,
 and returns focus to a terminal window; `finish_session` cancels the sample too.
 

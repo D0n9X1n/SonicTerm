@@ -786,7 +786,7 @@ pub(crate) const CHROME_CACHE_ENVELOPE_BYTES: usize =
 pub(crate) struct ChromeCaches {
     /// Tab titles by position.
     pub(crate) titles: TitleCache,
-    /// Search-overlay and status line strip runs.
+    /// Search-overlay, status line strip and tab close icon runs.
     pub(crate) runs: ChromeRunCache,
     /// The UI palette.
     pub(crate) palette: PaletteCache,

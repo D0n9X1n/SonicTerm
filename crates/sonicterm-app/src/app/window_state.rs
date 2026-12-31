@@ -146,6 +146,9 @@ pub struct WindowState {
     /// `App::pressed_tab` but for the child window. Used for
     /// drag-from-child merging.
     pub pressed_tab: Option<usize>,
+    /// The tab whose close icon is held down. The release closes it only while the pointer is on
+    /// that same tab's icon; it names the tab, so a neighbour that takes its place stays open.
+    pub(crate) pressed_close: Option<sonicterm_ui::tabs::TabId>,
     /// Live drag session for a held-tab gesture in this child window.
     pub drag_session: Option<crate::tab_drag::DragSession<WindowId>>,
     /// Pending cross-window drop target chosen during a drag in the
@@ -359,6 +362,12 @@ impl WindowState {
             .tabs()
             .get(tab_index)
             .map(|tab| crate::tab_drag::DragSession::new(window_id, tab.id, press_pos));
+    }
+
+    /// Whether the left button is held on this window's tab bar: a pressed tab, a dragged one, or
+    /// a held close icon. Such a gesture owns its motion and its release.
+    pub(super) fn holds_tab_bar(&self) -> bool {
+        self.pressed_tab.is_some() || self.drag_session.is_some() || self.pressed_close.is_some()
     }
 
     /// End the pointer press on this window: the pointer is up, and the drag session, the

@@ -534,7 +534,7 @@ impl App {
     /// Report-specific teardown, run by every path that removes the report window.
     ///
     /// Called from `close_child_window` (action close, native close button) and
-    /// `reap_empty_child` (tab close button); `finish_session` cancels sampling directly.
+    /// `reap_empty_child` (tab close icon); `finish_session` cancels sampling directly.
     pub(super) fn forget_memory_report_window(&mut self, removed: WindowId) {
         self.cancel_memory_report_sampling();
         self.repair_focus_after_report(removed);
@@ -950,6 +950,7 @@ fn report_window_state(
         hover_link: false,
         hover_unresolved: false,
         pressed_tab: None,
+        pressed_close: None,
         drag_session: None,
         drag_target: None,
         dpi_scale,

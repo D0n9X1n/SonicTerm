@@ -986,8 +986,8 @@ client area after the pointer left, and those moves keep routing the drag withou
 cursor. A window whose owners may have gone stale (its palette closed, the pointer left, a
 scrollbar drag ended, a resize, a scale or focus change) first reclassifies its splitter,
 scrollbar and titlebar-band edge from the pointer's current position. SonicTerm's own owners come first: an open command palette (the arrow), a
-splitter hovered or dragged (column or row resize), the scrollbar, a pressed or dragged tab (the
-arrow), a titlebar-band resize edge, a modifier link hover (the hand) and a local selection drag
+splitter hovered or dragged (column or row resize), the scrollbar, a pressed or dragged tab or a held close
+icon (the arrow), a titlebar-band resize edge, a modifier link hover (the hand) and a local selection drag
 (the I-beam). Otherwise the terminal pane under the pointer shows its shape, and anywhere outside
 a pane, and over the pane of a report window (About, Memory Usage), shows the arrow. The pane's shape is read without the parser lock, so a program's change shows
 with the pointer stationary, and releasing an owner returns the pane's shape without motion.
