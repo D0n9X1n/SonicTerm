@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{CloseHandle, LocalFree, FILETIME, HANDLE, HLOCAL, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, LocalFree, ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HLOCAL, WAIT_OBJECT_0,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
     PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
@@ -45,20 +47,25 @@ fn open_process(pid: u32) -> Option<OwnedHandle> {
     Some(OwnedHandle(handle))
 }
 
-/// Whether `pid` has exited although some open handle still keeps its process object alive.
+/// Whether the listed `pid` has already exited.
 ///
-/// Tool Help keeps listing such a process, so a listed pid is checked here: a process handle
-/// is signaled once the process exits. The exit code cannot tell, since `STILL_ACTIVE` (259)
-/// is also a legal exit code. A process this one cannot open for `PROCESS_SYNCHRONIZE`, such
-/// as a protected one, is not known to have exited and stays listed.
+/// Tool Help can list a process that is gone, so a listed pid is checked here. While some open
+/// handle keeps its process object alive, a process handle is signaled once the process exits.
+/// The exit code cannot tell, since `STILL_ACTIVE` (259) is also a legal exit code. Once the
+/// object is gone, `OpenProcess` reports `ERROR_INVALID_PARAMETER`: no process has the pid. Any
+/// other failure, such as a protected process that refuses `PROCESS_SYNCHRONIZE`, is not known to
+/// be an exit, so that process stays listed.
 fn has_exited(pid: u32) -> bool {
     let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
     let opened =
         // SAFETY: `OpenProcess` takes only plain values and returns an owned handle on success.
         unsafe { OpenProcess(access, false, pid) };
-    let Ok(raw) = opened else {
-        // When: `opened` failed, the process is gone from the table or protected; keep it.
-        return false;
+    let raw = match opened {
+        Ok(raw) => raw,
+        Err(error) => {
+            // When: `error` is ERROR_INVALID_PARAMETER, `pid` names no process; any other keeps it.
+            return error.code() == ERROR_INVALID_PARAMETER.to_hresult();
+        }
     };
     let handle = OwnedHandle(raw);
     let waited =
@@ -283,3 +290,7 @@ pub(super) fn threads(cancel: &AtomicBool) -> ThreadSummary {
     }
     ThreadSummary { total: Some(ids.len()), names: group_thread_names(names) }
 }
+
+#[cfg(test)]
+#[path = "process_report_windows_tests.rs"]
+mod process_report_windows_tests;
