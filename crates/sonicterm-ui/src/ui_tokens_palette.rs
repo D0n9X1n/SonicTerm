@@ -32,7 +32,7 @@ const AWAY_STEPS: [f32; 4] = [0.13, 0.20, 0.30, 0.45];
 /// The command palette's colors for one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaletteColors {
-    /// Panel background: the theme's own background.
+    /// Panel background: the theme's `palette_bg`, else its background.
     pub panel: Color,
     /// Border around the panel, around a field that takes no text, and above the footer.
     pub border: Color,
@@ -44,6 +44,8 @@ pub struct PaletteColors {
     pub selected: Color,
     /// Row labels and the query.
     pub label: Color,
+    /// Label of the selected row: the accent where it reads on the fill, else `label`.
+    pub selected_label: Color,
     /// Shortcuts, notes, headings, placeholders and labels that cannot be chosen.
     pub dim: Color,
 }
@@ -58,13 +60,12 @@ impl PaletteColors {
             Color::rgb(red, green, blue)
         };
         let colors = &theme.colors;
-        let background = drawn(&colors.background);
+        // The panel is a theme color itself; its border and the scrim around it set it apart. Only
+        // the field and the selected row's fill are derived shades.
+        let panel = drawn(colors.palette_bg.as_ref().unwrap_or(&colors.background));
         let foreground = drawn(&colors.foreground);
-        let dark = luminance(foreground) >= luminance(background);
+        let dark = luminance(foreground) >= luminance(panel);
         let (white, black) = (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0));
-        // The panel is the theme's background itself, so it matches the terminal; its border and
-        // the scrim around it set it apart. Only the field is a derived shade.
-        let panel = background;
         let sink = if dark { black } else { foreground };
         let field_steps = if dark { DARK_FIELD_STEPS } else { LIGHT_FIELD_STEPS };
         // The theme's own foreground comes first; the later colors serve themes whose foreground
@@ -73,7 +74,7 @@ impl PaletteColors {
         let extreme = if dark { white } else { black };
         let other_extreme = if dark { black } else { white };
         let resolved = [foreground, bright, extreme, other_extreme].into_iter().find_map(|label| {
-            let away = if luminance(label) >= luminance(background) { black } else { white };
+            let away = if luminance(label) >= luminance(panel) { black } else { white };
             // A fill tinted by the theme's foreground comes first. A foreground close to the
             // background makes no visible one, so the label's own color is next, then the side
             // away from the label, which has room whenever the label's side has none.
@@ -90,7 +91,7 @@ impl PaletteColors {
             })
         });
         // White or black reads on any flat background, so one of the candidates always resolves.
-        let (label, field, selected) = resolved.unwrap_or((other_extreme, background, foreground));
+        let (label, field, selected) = resolved.unwrap_or((other_extreme, panel, foreground));
         let readable = |color: &Color| {
             [panel, field, selected]
                 .into_iter()
@@ -108,13 +109,16 @@ impl PaletteColors {
             )
             .find(readable)
             .unwrap_or(label);
+        let accent = drawn(&colors.tab.active_fg);
+        let accent_reads = contrast(accent, selected) >= LABEL_CONTRAST;
         Self {
             panel,
             border: panel.shift_toward(foreground, 0.18),
             field,
-            accent: drawn(&colors.tab.active_fg),
+            accent,
             selected,
             label,
+            selected_label: if accent_reads { accent } else { label },
             dim,
         }
     }

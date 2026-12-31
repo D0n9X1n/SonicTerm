@@ -158,6 +158,9 @@ pub struct Palette {
     pub selection_bg: Hex,
     /// Selection foreground.
     pub selection_fg: Hex,
+    /// Command palette background; `background` when the theme leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_bg: Option<Hex>,
     /// Normal-intensity ANSI palette.
     pub ansi: AnsiColors,
     /// Bright-intensity ANSI palette.
@@ -219,6 +222,8 @@ impl Theme {
         if accessibility.high_contrast {
             self.colors.foreground = Hex("#ffffff".to_string());
             self.colors.background = Hex("#000000".to_string());
+            // The palette follows the black background, not the theme's own palette color.
+            self.colors.palette_bg = None;
             // The bars paint the tab colors as is and draw caption buttons in the foreground, so
             // every tab slot becomes white text on black, whatever the theme's tabs use.
             let tab = &mut self.colors.tab;

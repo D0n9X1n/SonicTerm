@@ -118,6 +118,7 @@ cursor = "#fabd2f"
 cursor_text = "#141617"
 selection_bg = "#3c3836"
 selection_fg = "#d5c4a1"
+palette_bg = "#141617"  # optional
 
 [colors.ansi]
 black = "#1d2021"
@@ -166,16 +167,17 @@ default; when omitted, it becomes `#d5c4a1`.
 
 | Slot | Current use |
 | --- | --- |
-| `background` | Terminal background and the base for application chrome; also the command palette's panel, unchanged, with a slightly darker query field |
+| `background` | Terminal background and the base for application chrome; also the command palette's panel when the theme sets no `palette_bg` |
 | `foreground` | Default terminal and application text |
 | `cursor` | Cursor, link underline, and link tint source |
 | `cursor_text` | Character under a block cursor, unless the pane's program set its own |
 | `selection_bg` | Selection overlay, drawn at 50% alpha; a pane's program can set its own color, which keeps that 50% alpha; also the background of selected text in the palette and search fields |
 | `selection_fg` | Selected text in the palette and search fields; a terminal selection keeps its glyph colors unless the pane's program set a selection foreground |
+| `palette_bg` | Optional. Background of the command palette, exactly as the theme sets it; its query field is slightly darker. Left out, the palette uses `background` |
 | `colors.ansi` | ANSI colors 0–7 and derived UI accents |
 | `colors.bright` | ANSI colors 8–15 and derived UI accents |
 | `colors.tab.bar_bg` | Background of the tab bar, the status strip, the integrated titlebar band and the search panel, used exactly as the theme sets it. SonicTerm derives no shade from the terminal background and applies no contrast filter, so pick a `bar_bg` on which `foreground` and `colors.tab.active_fg` read. |
-| `colors.tab.active_bg` / `active_fg` | Active tab. A tab's close icon uses `active_fg` under the pointer, on a soft fill of the same color; while held, the icon takes the bar's background on an `active_fg` fill |
+| `colors.tab.active_bg` / `active_fg` | Active tab. `active_fg` also draws the bar and the label of the command palette's selected row; where it would be hard to read there, the label keeps its usual color. A tab's close icon uses `active_fg` under the pointer, on a soft fill of the same color; while held, the icon takes the bar's background on an `active_fg` fill |
 | `colors.tab.inactive_bg` / `inactive_fg` | Inactive tabs and separators; `inactive_fg` also draws a tab's close icon while the pointer is elsewhere on the tab |
 
 Search uses `colors.ansi.yellow` for every match and
@@ -191,7 +193,8 @@ Keep `colors.tab.hover_bg`, `colors.tab.hover_fg`, and
 `foreground` with `#ffffff` and `background` with `#000000`, and sets the
 `colors.tab` slots to white text on black: `bar_bg`, `active_bg` and
 `inactive_bg` `#000000`, `hover_bg` `#333333`, `active_fg` and `hover_fg`
-`#ffffff`, `inactive_fg` `#c0c0c0`. The ANSI, cursor and selection colors remain
+`#ffffff`, `inactive_fg` `#c0c0c0`. It ignores `palette_bg`, so the command
+palette is black too. The ANSI, cursor and selection colors remain
 from the theme.
 
 ### Reload and failure behavior

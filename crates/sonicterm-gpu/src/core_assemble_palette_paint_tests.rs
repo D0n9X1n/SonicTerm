@@ -223,7 +223,7 @@ fn query_sides_never_overlap_and_give_way_to_the_query() {
     assert!(no_escape.mark_x.is_some() && no_escape.escape_x.is_none());
     let narrow = query_sides(field(70.0), Some(9.0), 22.0, 52.0, 1.0);
     assert_eq!((narrow.mark_x, narrow.escape_x), (None, None));
-    assert_eq!((narrow.text.x, narrow.text.w), (22.0, 46.0));
+    assert_eq!((narrow.text.x, narrow.text.w), (20.0, 50.0));
     assert_eq!(query_sides(field(4.0), Some(9.0), 22.0, 52.0, 1.0).text.w, 0.0);
 }
 
@@ -339,6 +339,49 @@ fn row_parts(painted: &Painted) -> (usize, usize) {
     assert!(right_start - label_end >= PALETTE_ROW_COLUMN_GAP - 3.0, "the parts are apart");
     let label = glyphs.iter().filter(|glyph| glyph.0 < right_start).count();
     (label, glyphs.len() - label)
+}
+
+/// The selected row shows an accent bar inside its left end and an accent label right of the bar;
+/// other rows keep the label color, and a selected command that cannot run stays dim.
+#[test]
+fn the_selected_row_shows_an_accent_bar_and_label() {
+    let _font_lock = crate::lib_tests::TRACKED_FONT_STACK_LOCK.lock().expect("font fixture lock");
+    let theme = Theme::default();
+    let ink_of = |color| crate::color::chrome_color_to_linear_rgba(ink(color));
+    // The glyphs of the row at `index` in its left third, where only the label is.
+    let label = |painted: &Painted, index: usize| -> Vec<((f32, f32, f32, f32), [f32; 4])> {
+        let line = painted.layout.rows[index].line;
+        let placed =
+            painted.glyphs.iter().map(|glyph| (edges(glyph, painted.surface), glyph.color));
+        placed
+            .filter(|(edges, _)| {
+                edges.0 < line.x + line.w / 3.0 && edges.1 >= line.y && edges.3 <= line.y + line.h
+            })
+            .collect()
+    };
+    for scale in [1.0, 2.0] {
+        let surface = (900.0 * scale, 700.0 * scale);
+        let painted = paint(&mut open_palette(), &theme, &Fonts::tracked(scale), surface);
+        let accent = painted.colors.accent.to_rgba_f32_linear(1.0);
+        let selected = painted.layout.selected_row.expect("a selected row");
+        let row = painted.layout.rows[selected].rect;
+        let (bar_w, inset) = (PALETTE_ROW_BAR_W * scale, PALETTE_ROW_BAR_INSET * scale);
+        let bar = px_to_ndc(row.x, row.y + inset, bar_w, row.h - inset * 2.0, surface.0, surface.1);
+        assert!(painted.quads.iter().any(|quad| quad.rect == bar && quad.color == accent));
+        let chosen = label(&painted, selected);
+        assert!(!chosen.is_empty());
+        for (edges, color) in chosen {
+            assert_eq!(color, ink_of(painted.colors.selected_label));
+            assert!(edges.0 >= row.x + bar_w, "the label clears the bar");
+        }
+        let other = label(&painted, selected + 1);
+        assert!(!other.is_empty());
+        assert!(other.iter().all(|(_, color)| *color == ink_of(painted.colors.label)));
+    }
+    let painted = paint(&mut copy_command(false), &theme, &Fonts::tracked(1.0), (900.0, 700.0));
+    let disabled = label(&painted, 0);
+    assert!(!disabled.is_empty());
+    assert!(disabled.iter().all(|(_, color)| *color == ink_of(painted.colors.dim)));
 }
 
 /// A disabled command says why at the right of its row at every panel width: whole where it fits,

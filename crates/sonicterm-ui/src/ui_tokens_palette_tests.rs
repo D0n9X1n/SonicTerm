@@ -48,6 +48,39 @@ fn the_panel_is_the_theme_background_in_every_bundled_theme() {
     }
 }
 
+/// `palette_bg` alone sets the panel; text stays readable and the row visible on it, also when it is
+/// as light as the terminal is dark.
+#[test]
+fn a_theme_can_set_the_panel_apart_from_the_terminal() {
+    for (level, hex) in [(0x10, "#101010"), (0x80, "#808080"), (0xf5, "#f5f5f5")] {
+        let mut theme = Theme::default();
+        theme.colors.palette_bg = Some(sonicterm_cfg::theme::Hex(hex.into()));
+        let colors = PaletteColors::from_theme(&theme);
+        assert_eq!(colors.panel, Color::rgb(level, level, level));
+        assert!(contrast(colors.selected, colors.panel) >= SELECTION_CONTRAST, "{hex}");
+        for surface in [colors.panel, colors.field, colors.selected] {
+            assert!(contrast(colors.label, surface) >= LABEL_CONTRAST, "{hex}: label");
+            assert!(contrast(colors.dim, surface) >= HINT_CONTRAST, "{hex}: hint");
+        }
+    }
+}
+
+/// The selected row's label takes the accent where that reads on the fill, else the label color.
+#[test]
+fn the_selected_label_is_the_accent_only_where_it_reads() {
+    let mut theme = Theme::default();
+    let colors = PaletteColors::from_theme(&theme);
+    assert_eq!(colors.selected_label, colors.accent);
+    theme.colors.tab.active_fg = theme.colors.background.clone();
+    let colors = PaletteColors::from_theme(&theme);
+    assert_eq!(colors.selected_label, colors.label);
+    for (name, theme) in bundled_themes() {
+        let colors = PaletteColors::from_theme(&theme);
+        let label = contrast(colors.selected_label, colors.selected);
+        assert!(label >= LABEL_CONTRAST, "{name}: {label}");
+    }
+}
+
 /// The selected row is a soft fill: it differs from the panel, but stays far closer to it than the
 /// label does. The query field is darker than the panel unless the panel is already black.
 #[test]

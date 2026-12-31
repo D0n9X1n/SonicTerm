@@ -11,8 +11,8 @@ use sonicterm_render_model::boundary::ui::{
     command_palette::CommandPaletteMode,
     overlays::{
         split_line, PALETTE_BORDER, PALETTE_ESCAPE_LABEL, PALETTE_PANEL_RADIUS, PALETTE_QUERY_MARK,
-        PALETTE_QUERY_PAD_X, PALETTE_QUERY_RADIUS, PALETTE_ROW_COLUMN_GAP, PALETTE_ROW_PAD_X,
-        PALETTE_ROW_RADIUS,
+        PALETTE_QUERY_PAD_X, PALETTE_QUERY_RADIUS, PALETTE_ROW_BAR_INSET, PALETTE_ROW_BAR_W,
+        PALETTE_ROW_COLUMN_GAP, PALETTE_ROW_LABEL_INDENT, PALETTE_ROW_PAD_X, PALETTE_ROW_RADIUS,
     },
     tabbar_view::Rect,
     tabs::fit_title_to_width,
@@ -203,6 +203,14 @@ impl PalettePainter<'_> {
         if let Some(row) = layout.selected_row.and_then(|index| layout.rows.get(index)) {
             // Only the part inside the list is filled, so a cut row keeps rounded corners.
             self.rounded(row.rect, colors.selected, self.px(PALETTE_ROW_RADIUS));
+            let inset = self.px(PALETTE_ROW_BAR_INSET);
+            let bar = Rect {
+                y: row.rect.y + inset,
+                w: self.px(PALETTE_ROW_BAR_W).round().max(1.0),
+                h: (row.rect.h - inset * 2.0).max(0.0),
+                ..row.rect
+            };
+            self.rounded(bar, colors.accent, bar.w * 0.5);
         }
         if let Some(footer) = &layout.footer {
             let hairline_px = self.px(PALETTE_BORDER).round().max(1.0);
@@ -256,8 +264,9 @@ impl PalettePainter<'_> {
         }
         if let Some(footer) = &layout.footer {
             // The footer lines up with the row labels above it.
-            let left = layout.list.x + pad;
-            let width = (layout.list.w - pad * 2.0).max(0.0);
+            let indent = self.px(PALETTE_ROW_LABEL_INDENT);
+            let left = layout.list.x + pad + indent;
+            let width = (layout.list.w - pad * 2.0 - indent).max(0.0);
             let at = (left, baseline_in(footer.rect, fonts.small_px));
             let clip = field_rect(footer.rect);
             let regular = ChromeAttrs::default();
@@ -277,12 +286,18 @@ impl PalettePainter<'_> {
         let clip = field_rect(row.rect);
         let dim = ink(self.colors.dim);
         let disabled = layout.row_disabled[index];
-        let label_ink = self.text_ink(disabled);
+        // The selected row's label takes the accent; one that cannot run stays dim.
+        let label_ink = if layout.selected_row == Some(index) && !disabled {
+            ink(self.colors.selected_label)
+        } else {
+            // When: the row is not `selected_row` or is `disabled`, it keeps the list's own colors.
+            self.text_ink(disabled)
+        };
         let pad = self.px(PALETTE_ROW_PAD_X);
         let gap = self.px(PALETTE_ROW_COLUMN_GAP);
         let regular = ChromeAttrs::default();
         let baseline = baseline_in(row.line, fonts.body_px);
-        let mut left = row.line.x + pad;
+        let mut left = row.line.x + pad + self.px(PALETTE_ROW_LABEL_INDENT);
         let mut right = (row.line.x + row.line.w - pad).max(left);
         if let Some(hex) = &layout.row_swatches[index] {
             left += self.paint_swatch(hex, row.line, clip, left);

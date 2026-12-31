@@ -65,12 +65,26 @@ fn bundled_default_and_accessibility_override_are_stable() {
     theme.apply_accessibility(&AccessibilityConfig { high_contrast: true, ..Default::default() });
     assert_eq!(theme.colors.foreground.0, "#ffffff");
     assert_eq!(theme.colors.background.0, "#000000");
+    assert_eq!(theme.colors.palette_bg, None, "the palette is black too");
     // Every tab slot is light text on black, so chrome text stays readable on a light theme too.
     let tab = &theme.colors.tab;
     assert_eq!((tab.bar_bg.0.as_str(), tab.active_bg.0.as_str()), ("#000000", "#000000"));
     assert_eq!((tab.inactive_bg.0.as_str(), tab.hover_bg.0.as_str()), ("#000000", "#333333"));
     assert_eq!((tab.active_fg.0.as_str(), tab.hover_fg.0.as_str()), ("#ffffff", "#ffffff"));
     assert_eq!(tab.inactive_fg.0, "#c0c0c0");
+}
+
+/// `palette_bg` is optional: a theme without it still loads and exports without it, and a set one
+/// survives the round trip.
+#[test]
+fn the_palette_background_is_an_optional_theme_key() {
+    let mut theme = Theme::bundled_default();
+    let exported = toml::to_string_pretty(&theme).unwrap();
+    assert!(theme.colors.palette_bg.is_none() && !exported.contains("palette_bg"));
+    let set = exported.replace("[colors]\n", "[colors]\npalette_bg = \"#101010\"\n");
+    theme.colors.palette_bg = Some(Hex("#101010".into()));
+    assert_eq!(toml::from_str::<Theme>(&set).unwrap(), theme);
+    assert_eq!(toml::from_str::<Theme>(&toml::to_string_pretty(&theme).unwrap()).unwrap(), theme);
 }
 
 #[test]

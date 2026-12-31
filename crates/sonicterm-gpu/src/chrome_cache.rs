@@ -766,6 +766,7 @@ fn palette_hex_bytes(palette: &Palette, string_bytes: fn(&String) -> usize) -> u
     .iter()
     .map(|hex| string_bytes(&hex.0))
     .sum::<usize>()
+        + palette.palette_bg.as_ref().map_or(0, |hex| string_bytes(&hex.0))
         + ansi(&palette.ansi)
         + ansi(&palette.bright)
 }
