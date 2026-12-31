@@ -997,7 +997,7 @@ flowchart LR
 
 - `plan`（`Plan the comparison`，`ubuntu-latest`）只解析一次 base 与 head SHA。`python3 scripts/perf_shards.py` 检查
   `scripts/perf-shards.json` 并输出两个矩阵；违反任何规则的文件会让 plan 失败，因此没有 runner 会构建任何东西。
-- 每个 `compare-macos`（`macos-15`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
+- 每个 `compare-macos`（`macos-latest`）与 `compare-windows`（`windows-latest`）job 是一个分区，名为
   `<platform> before/after comparison (<partition>)`。它从 plan 读取 SHA 与分区，因此晚开始的 job 从不重新解析一个已移动的
   base。它通过 gate 已审核的构建步骤自行构建两个 ref，并在自己的 runner 上交错运行它们，每个 ref 从自己的 worktree 运行，
   并传入 `--require-base`。Windows 从 vcpkg 安装 Cairo，只恢复 CI 的缓存而不写入，并在 Git Bash 下运行同样的 bash 步骤。
@@ -1087,8 +1087,8 @@ smoke 的失败规则见[本地 gate](Local-Gate-zh-CN#性能场景-smoke)。
 
 ## Coverage 证据与重新建立基线
 
-per-crate 下限只在 `linux-coverage` job 的 x86_64 Linux 容器中强制执行，macOS 专用下限只在 macOS 15
-arm64 runner 上强制执行。CI 跟随 stable Rust channel，因此新的 stable 版本、runner 镜像或容器镜像可能在
+per-crate 下限只在 `linux-coverage` job 的 x86_64 Linux 容器中强制执行，macOS 专用下限只在记录它时所用的
+arm64 runner 镜像上强制执行。CI 跟随 stable Rust channel，因此新的 stable 版本、runner 镜像或容器镜像可能在
 源码不变时改变测量覆盖率。所以每次 coverage 运行都会保留
 证据，下限只能根据已保留运行的已验证证据调整。
 

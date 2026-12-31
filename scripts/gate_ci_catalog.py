@@ -88,8 +88,8 @@ CI_ONLY = (
            "requires the hosted runner's unique capability=EXERCISED verdict; workspace-crates "
            "runs the same test, which accepts HOST_INCAPABLE"),
     CiOnly("runtime-evidence",
-           "python3 scripts/resource-baseline-evidence.py --runner-label macos-15 "
-           "--output-dir target/v1.2.0-baseline/evidence-macos-15",
+           "python3 scripts/resource-baseline-evidence.py --runner-label macos-latest "
+           "--output-dir target/v1.2.0-baseline/evidence-macos-latest",
            ("macos-core",),
            "captures real resource evidence under the hosted runner label for upload; "
            "resource-baseline-tests covers the collector"),

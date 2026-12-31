@@ -85,9 +85,9 @@ class CiParityTests(unittest.TestCase):
             self.assertIn("macos-core must not be conditional or advisory",
                           gate_workflow.macos_smoke_ci_problems(mutated))
         for mutated in (
-            workflow.replace("runs-on: macos-15\n", "runs-on: macos-15-intel\n", 1),
+            workflow.replace("runs-on: macos-latest\n", "runs-on: macos-26-intel\n", 1),
             workflow.replace("ci mac-aarch64\n", "ci mac-omitted\n", 1),
-            workflow + "\n  extra-mac:\n    runs-on: macos-15-intel\n    steps:\n      - run: true\n",
+            workflow + "\n  extra-mac:\n    runs-on: macos-26-intel\n    steps:\n      - run: true\n",
         ):
             self.assertNotEqual(mutated, workflow)
             self.assertTrue(gate_workflow.macos_smoke_ci_problems(mutated))
@@ -308,7 +308,7 @@ class CiParityTests(unittest.TestCase):
                 name: Fixture
                 jobs:
                   macos-core:
-                    runs-on: macos-15
+                    runs-on: macos-latest
                     timeout-minutes: 5
                     steps:
                       - name: Run workspace unit and integration tests

@@ -47,7 +47,7 @@ class WorkflowTests(unittest.TestCase):
     def test_every_run_measures_the_same_and_must_lead(self):
         """Both systems share one job, which has no condition that could skip it or let it pass."""
         self.assertEqual(self.text.count("runs-on:"), 1)
-        self.assertIn("runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-15' }}\n", self.text)
+        self.assertIn("runs-on: ${{ inputs.system == 'windows' && 'windows-latest' || 'macos-latest' }}\n", self.text)
         self.assertEqual(re.findall(r"(?m)^ +if: (.+)$", self.text), ["inputs.package != ''", "always()"])
         self.assertNotIn("continue-on-error", self.text)
         self.assertIn("BLOCKS: ${{ inputs.blocks || '5' }}\n", self.text)

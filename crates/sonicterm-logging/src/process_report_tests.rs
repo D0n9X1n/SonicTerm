@@ -408,7 +408,7 @@ fn exited_process_is_gone(table: &dyn ProcessTable, pid: u32, started: u64) -> R
         return Ok(());
     }
     let listed_by = if cfg!(windows) {
-        "Tool Help listed the pid and has_exited found its handle unsignaled, or OpenProcess failed"
+        "Tool Help listed the pid and has_exited found its handle unsignaled, or OpenProcess was refused"
     } else {
         "the OS process table still listed the pid"
     };

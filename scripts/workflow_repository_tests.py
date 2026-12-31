@@ -84,7 +84,7 @@ class RepositoryTests(unittest.TestCase):
         )
         contracts = {
             "macos": (
-                "macos-15 / unit tests",
+                "macos-latest / unit tests",
                 ("macos-core", "tooling"),
             ),
             "windows": (
@@ -376,7 +376,7 @@ jobs:
         # Every restored key needs one main-only producer; PRs cannot become extra writers.
         main = "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
         contracts = {
-            "macos-core": ("unit-macos-15", main),
+            "macos-core": ("unit-macos-latest", main),
             "linux-coverage": ("instrumented-ubuntu-22.04", main),
             "windows-checks": ("check-windows-latest", main),
             "windows-tests-workspace": ("test-windows-latest", main),

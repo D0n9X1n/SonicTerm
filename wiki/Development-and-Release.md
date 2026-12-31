@@ -1468,7 +1468,7 @@ flowchart LR
   once. `python3 scripts/perf_shards.py` checks `scripts/perf-shards.json` and
   prints both matrices; a file that breaks a rule fails the plan, so no runner
   builds anything.
-- Each `compare-macos` (`macos-15`) and `compare-windows` (`windows-latest`) job
+- Each `compare-macos` (`macos-latest`) and `compare-windows` (`windows-latest`) job
   is one partition, named `<platform> before/after comparison (<partition>)`. It
   reads its SHAs and partition from the plan, so a job that starts late never
   re-resolves a moving base. It builds both refs itself through the gate's
@@ -1619,7 +1619,7 @@ rules.
 ## Coverage evidence and rebaselining
 
 The per-crate floor is enforced only in the `linux-coverage` job's x86_64 Linux
-container, and the macOS-only floor only on the macOS 15 arm64 runner. CI tracks
+container, and the macOS-only floor only on the arm64 runner image it was recorded on. CI tracks
 the stable Rust channel, so a new stable release, runner image or container
 image can move measured coverage with no source change. Each coverage run therefore
 keeps its evidence, and a floor changes only from a retained run's verified
