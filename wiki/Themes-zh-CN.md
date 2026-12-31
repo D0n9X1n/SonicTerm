@@ -154,7 +154,7 @@ tint 强度等 UI 颜色。窗口透明度和原生材质属于 `sonicterm.toml`
 
 | 字段 | 当前用途 |
 | --- | --- |
-| `background` | 终端背景和应用 UI 的基础背景 |
+| `background` | 终端背景和应用 UI 的基础背景；也原样用作命令面板的底色，其中的查询框略深一些 |
 | `foreground` | 默认终端文字和应用文字 |
 | `cursor` | 光标、link 下划线和 link tint 来源 |
 | `cursor_text` | 块状光标下的字符，除非窗格中的程序设置了自己的颜色 |

@@ -14,9 +14,12 @@ pub const HINT_CONTRAST: f32 = 3.0;
 /// Least contrast of the selected row's fill with the panel around it.
 pub const SELECTION_CONTRAST: f32 = 1.15;
 
-/// How far the panel is raised from the terminal background, strongest first. A theme whose
-/// foreground has little contrast to spare gets a smaller step.
-const PANEL_STEPS: [f32; 3] = [0.05, 0.03, 0.0];
+/// How far a dark theme's query field sinks from the panel toward black, strongest first.
+const DARK_FIELD_STEPS: [f32; 3] = [0.20, 0.10, 0.0];
+
+/// How far a light theme's query field sinks from the panel toward the text, strongest first. A
+/// theme whose foreground has little contrast to spare gets a smaller step.
+const LIGHT_FIELD_STEPS: [f32; 3] = [0.05, 0.03, 0.0];
 
 /// How far the selected row's fill leaves the panel toward the text, strongest first: a smaller
 /// step leaves the label more contrast.
@@ -29,7 +32,7 @@ const AWAY_STEPS: [f32; 4] = [0.13, 0.20, 0.30, 0.45];
 /// The command palette's colors for one theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PaletteColors {
-    /// Panel background.
+    /// Panel background: the theme's own background.
     pub panel: Color,
     /// Border around the panel, around a field that takes no text, and above the footer.
     pub border: Color,
@@ -58,15 +61,14 @@ impl PaletteColors {
         let background = drawn(&colors.background);
         let foreground = drawn(&colors.foreground);
         let dark = luminance(foreground) >= luminance(background);
-        // A dark theme raises the panel and keeps its background for the field; a light theme keeps
-        // its background for the panel and sinks the field.
-        let surfaces = |step: f32| match (background.shift_toward(foreground, step), dark) {
-            (raised, true) => (raised, background),
-            (sunk, false) => (background, sunk),
-        };
         let (white, black) = (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0));
-        // The theme's own foreground is preferred over a stronger surface; the later colors serve
-        // themes whose foreground cannot reach the contrast on any of the steps.
+        // The panel is the theme's background itself, so it matches the terminal; its border and
+        // the scrim around it set it apart. Only the field is a derived shade.
+        let panel = background;
+        let sink = if dark { black } else { foreground };
+        let field_steps = if dark { DARK_FIELD_STEPS } else { LIGHT_FIELD_STEPS };
+        // The theme's own foreground comes first; the later colors serve themes whose foreground
+        // cannot reach the contrast on the panel, the field and a visible fill.
         let bright = drawn(if dark { &colors.bright.white } else { &colors.ansi.black });
         let extreme = if dark { white } else { black };
         let other_extreme = if dark { black } else { white };
@@ -76,23 +78,19 @@ impl PaletteColors {
             // background makes no visible one, so the label's own color is next, then the side
             // away from the label, which has room whenever the label's side has none.
             let tints = [(foreground, FILL_STEPS), (label, FILL_STEPS), (away, AWAY_STEPS)];
-            tints.into_iter().find_map(|(tint, fill_steps)| {
-                PANEL_STEPS.into_iter().find_map(|panel_step| {
-                    let (panel, field) = surfaces(panel_step);
-                    let reads = |surface| contrast(label, surface) >= LABEL_CONTRAST;
-                    let selected = fill_steps
-                        .map(|fill_step| panel.shift_toward(tint, fill_step))
-                        .into_iter()
-                        .find(|fill| {
-                            reads(*fill) && contrast(*fill, panel) >= SELECTION_CONTRAST
-                        })?;
-                    (reads(panel) && reads(field)).then_some((label, panel, field, selected))
-                })
+            let reads = |surface: &Color| contrast(label, *surface) >= LABEL_CONTRAST;
+            let field =
+                field_steps.map(|step| panel.shift_toward(sink, step)).into_iter().find(reads)?;
+            tints.into_iter().filter(|_| reads(&panel)).find_map(|(tint, fill_steps)| {
+                fill_steps
+                    .map(|fill_step| panel.shift_toward(tint, fill_step))
+                    .into_iter()
+                    .find(|fill| reads(fill) && contrast(*fill, panel) >= SELECTION_CONTRAST)
+                    .map(|selected| (label, field, selected))
             })
         });
         // White or black reads on any flat background, so one of the candidates always resolves.
-        let (label, panel, field, selected) =
-            resolved.unwrap_or((other_extreme, background, background, foreground));
+        let (label, field, selected) = resolved.unwrap_or((other_extreme, background, foreground));
         let readable = |color: &Color| {
             [panel, field, selected]
                 .into_iter()

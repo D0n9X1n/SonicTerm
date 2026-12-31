@@ -166,7 +166,7 @@ default; when omitted, it becomes `#d5c4a1`.
 
 | Slot | Current use |
 | --- | --- |
-| `background` | Terminal background and the base for application chrome |
+| `background` | Terminal background and the base for application chrome; also the command palette's panel, unchanged, with a slightly darker query field |
 | `foreground` | Default terminal and application text |
 | `cursor` | Cursor, link underline, and link tint source |
 | `cursor_text` | Character under a block cursor, unless the pane's program set its own |
