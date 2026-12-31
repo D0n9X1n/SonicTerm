@@ -37,8 +37,8 @@
 
 | SonicTerm is best in | Our benchmark | kitty's and Alacritty's benchmarks |
 | --- | :---: | :---: |
-| **Mac** | 🟢 **16 of 18** | 🟢 **14 of 18** |
-| **Windows** | 🟢 **14 of 18** | 🟢 **17 of 18** |
+| **Mac** | 🟢 **15 of 18** | 🟢 **14 of 18** |
+| **Windows** | 🟢 **13 of 18** | 🟢 **17 of 18** |
 
 - **Your work starts sooner.** A program runs in a new SonicTerm window before it does in any other terminal we measured.
 - **Your CPU stays free.** On Windows, SonicTerm prints the same output with half the CPU of Windows Terminal.
@@ -51,7 +51,7 @@
 <table>
   <tr>
     <td width="50%"><a href="assets/screenshots/split-panes.png"><img src="assets/screenshots/split-panes.png" alt="SonicTerm with Claude Code, a Copilot review and btop in three split panes" width="100%"/></a><br/><sub><b>Split panes</b> — an agent, a reviewer and btop, each with its own PTY.</sub></td>
-    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="SonicTerm command palette with recent commands first, then commands grouped under small headings, each with its shortcut at the right" width="100%"/></a><br/><sub><b>Command palette</b> — every action, with the shortcut your keymap binds.</sub></td>
+    <td width="50%"><a href="assets/screenshots/command-palette.png"><img src="assets/screenshots/command-palette.png" alt="SonicTerm command palette with recent commands first, the selected row in the theme's accent color, and each shortcut drawn as key caps at the right; the tab under the pointer shows a close icon" width="100%"/></a><br/><sub><b>Command palette</b> — every action, with the shortcut your keymap binds.</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="assets/screenshots/themes.png"><img src="assets/screenshots/themes.png" alt="The same Rust source in SonicTerm under Tokyo Night, Catppuccin Mocha, Gruvbox Dark Hard and Nord" width="100%"/></a><br/><sub><b>Thirteen themes</b> — preview each live; every window repaints at once.</sub></td>
