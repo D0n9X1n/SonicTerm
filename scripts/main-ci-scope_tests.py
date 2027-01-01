@@ -228,6 +228,13 @@ class DocsScopeTests(ScopeFixture):
         self.assertEqual(self.push({"README.md": "two\n", "wiki/Performance-History.md": "two\n",
                                     "assets/screenshots/hero.png": "two\n"}), "docs")
 
+    def test_the_docs_scope_does_not_wait_for_the_pull_request_run(self):
+        # A docs pull request is usually merged before its own run ends; the passed commit before it is the proof.
+        self.before = self.git("rev-parse", "HEAD")
+        self.merge({"README.md": "two\n"})
+        self.pull_runs[0].update(conclusion=None)
+        self.assertEqual(self.scope(), "docs")
+
     def test_any_other_change_runs_full_ci(self):
         for files in ({"README.md": "two\n", "src.rs": "three\n"}, {"wiki/Logging.md": "two\n"},
                       {"assets/screenshots/new.png": "one\n"}, {"README.md": None},
@@ -254,10 +261,11 @@ class DocsScopeTests(ScopeFixture):
     def test_no_rust_source_reads_a_docs_scope_file(self):
         # A Rust test that reads one of these files would go unrun in the docs scope; take it off the list instead.
         named = subprocess.run(
-            ["git", "grep", "-lE", r'README\.md"|Performance-History|assets/screenshots', "--", "*.rs"],
+            ["git", "grep", "-hE", r'README\.md"|Performance-History|assets/screenshots', "--", "*.rs"],
             cwd=_HERE.parent, stdout=subprocess.PIPE, timeout=60)
-        # The Linux package test names the README beside the bundled font, not the one at the root.
-        self.assertEqual(named.stdout.decode().split(), ["crates/sonicterm-linux/src/main_tests.rs"])
+        # The one allowed line lists the bundled font's directory, whose README is not the one at the root.
+        self.assertEqual([line.strip() for line in named.stdout.decode().splitlines()],
+                         ['["LICENSE-SymbolsNerdFont.txt", "README.md", "SymbolsNerdFontMono-Regular.ttf"]'])
 
 
 class CommandTests(unittest.TestCase):
