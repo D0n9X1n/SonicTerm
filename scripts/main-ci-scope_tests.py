@@ -33,9 +33,11 @@ env:
 jobs:
   core:
     runs-on: macos-latest
+    container: ubuntu:22.04
     steps:
       - with:
           shared-key: unit-macos-latest
+          key: vcpkg-one
       - run: cargo test
 """
 FILES = {
@@ -115,8 +117,10 @@ class ScopeFixture(unittest.TestCase):
         artifacts = re.fullmatch(r"actions/runs/(\d+)/artifacts\?per_page=100", path)
         if artifacts:
             run_id = int(artifacts[1])
-            named = [{"id": run_id, "name": f"rust-logic-coverage-evidence-{run_id}-1", "created_at": "2026-01-01"}]
-            other = [{"id": 99, "name": "macos-logic-coverage-evidence-1", "created_at": "2026-01-02"}]
+            # A rerun leaves the first attempt's artifact behind; that one has no record here, so reading it fails.
+            named = [{"id": 98, "name": f"rust-logic-coverage-evidence-{run_id}-1", "created_at": "2026-01-01"},
+                     {"id": run_id, "name": f"rust-logic-coverage-evidence-{run_id}-2", "created_at": "2026-01-02"}]
+            other = [{"id": 99, "name": "macos-logic-coverage-evidence-1", "created_at": "2026-01-03"}]
             return json.dumps({"artifacts": other + (named if run_id in self.records else [])}).encode()
         main_runs = "actions/workflows/main-ci.yml/runs?branch=main&event=push&status=success"
         answers = {
@@ -150,6 +154,7 @@ class TestedScopeTests(ScopeFixture):
         cases = {
             "direct push without a pull request": lambda: self.pulls.clear(),
             "pull request merged as another commit": lambda: self.pulls[0].update(merge_commit_sha="c" * 40),
+            "open pull request": lambda: self.pulls[0].update(merged_at=None),
             "pull request into another branch": lambda: self.pulls[0].update(base={"ref": "next"}),
             "no pull-request run": lambda: self.pull_runs.clear(),
             "newest run failed": lambda: self.pull_runs[0].update(conclusion="failure"),
@@ -202,7 +207,8 @@ class CacheTests(ScopeFixture):
     def test_a_cache_no_full_run_saved_yet_runs_full_ci(self):
         # Every pull request would build from nothing until a full run on main saves the newly named cache.
         for old, new in (("ci-v3", "ci-v4"), ("INCREMENTAL: 0", "INCREMENTAL: 1"),
-                         ("runs-on: macos-latest", "runs-on: macos-27"), ("unit-macos-latest", "unit-macos-27")):
+                         ("runs-on: macos-latest", "runs-on: macos-27"), ("unit-macos-latest", "unit-macos-27"),
+                         ("ubuntu:22.04", "ubuntu:24.04"), ("vcpkg-one", "vcpkg-two")):
             with self.subTest(new):
                 self.merge({".github/workflows/ci.yml": WORKFLOW.replace(old, new)})
                 self.assertEqual(self.scope(), "full")
@@ -248,9 +254,10 @@ class DocsScopeTests(ScopeFixture):
     def test_no_rust_source_reads_a_docs_scope_file(self):
         # A Rust test that reads one of these files would go unrun in the docs scope; take it off the list instead.
         named = subprocess.run(
-            ["git", "grep", "-nE", r"(\.\./)+README\.md|Performance-History|assets/screenshots", "--", "*.rs"],
+            ["git", "grep", "-lE", r'README\.md"|Performance-History|assets/screenshots', "--", "*.rs"],
             cwd=_HERE.parent, stdout=subprocess.PIPE, timeout=60)
-        self.assertEqual((named.returncode, named.stdout.decode()), (1, ""))
+        # The Linux package test names the README beside the bundled font, not the one at the root.
+        self.assertEqual(named.stdout.decode().split(), ["crates/sonicterm-linux/src/main_tests.rs"])
 
 
 class CommandTests(unittest.TestCase):

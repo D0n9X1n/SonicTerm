@@ -55,3 +55,7 @@ jobs:
 
       - name: Test wiki publisher
         run: bash scripts/test-wiki-publish.sh
+
+      # The Linux packages ship README.md, and their test refuses the container's checkout path inside a package.
+      - name: Keep the build path out of the packaged README
+        run: "! grep -n '/__w/' README.md"

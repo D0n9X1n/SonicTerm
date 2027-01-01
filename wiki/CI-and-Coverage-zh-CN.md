@@ -19,11 +19,12 @@ SHA 区分的 group，且不会在运行中被取消，因此后续合并不能�
 | 范围 | 条件 | 运行内容 |
 | --- | --- | --- |
 | `tested` | 已合并 pull request 的最新 CI run 在完全相同的 Git tree 上通过 | 不再运行 |
-| `docs` | 推送只修改 `README.md`、`wiki/Performance-History.md`、`wiki/Performance-History-zh-CN.md` 与 `assets/screenshots/` 图片中已有的文件，且前一个提交有成功的 `Main CI` run | 历史引用检查与 wiki 检查 |
-| `full` | 其他所有情况，包括任何错误、缺失的事实或未结束的 run | 整个 `ci.yml` |
+| `docs` | 推送只修改 `README.md`、`wiki/Performance-History.md`、`wiki/Performance-History-zh-CN.md` 与 `assets/screenshots/` 图片中已有的文件，且前一个提交有成功的 `Main CI` run | 历史引用检查与 wiki 检查，并检查 `README.md` 不含构建路径，因为 Linux package 测试会拒绝它 |
+| `full` | 其他所有情况，包括任何错误或缺失的事实 | 整个 `ci.yml` |
 
 - 已测试的 tree 来自 pull request run 的 coverage 来源记录。GitHub 自己的 commit 对象必须证实它，并以该 pull request
   的 head 作为被合并的父提交。
+- `docs` 依据的是推送之前的那个提交，因此已合并 pull request 自己的 run 是否结束并不重要。
 - 其他 wiki 页面只做 `docs` 检查是不够的，因为 Rust 测试会读取其中几页。
 - 只有 `main` 上的完整 run 会保存依赖缓存。因此两种跳过都还要求最近 7 天内有一次完整 run，且其 `ci.yml` 中的缓存相关行
   相同；`tested` 还要求 Rust 版本相同。依赖包变化不会强制完整 run，因为 job 仍会恢复较旧的缓存。

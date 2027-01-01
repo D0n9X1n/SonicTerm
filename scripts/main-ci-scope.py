@@ -3,7 +3,8 @@
 
 - `tested`: the merged pull request's newest CI run passed on the identical Git tree, so nothing is left to run.
 - `docs`: the push only edits published numbers or pictures on a commit that passed, so only their checks run.
-- `full`: everything else, including any error, unfinished run or missing field.
+- `full`: everything else, including any error and any missing or conflicting fact that the other two rely on. `docs`
+  relies on the commit before the push, not on the pull request's run, which a docs merge often does not wait for.
 
 Only full runs on main save the dependency caches, so both skips also need a recent full run whose caches still fit.
 """
@@ -26,7 +27,7 @@ COMMAND_TIMEOUT_S = 60
 # GitHub evicts a cache that nothing restored for seven days.
 FULL_RUN_MAX_AGE = timedelta(days=7)
 MAIN_RUNS = "actions/workflows/main-ci.yml/runs?branch=main&event=push&status=success"
-# Files no Rust test, build or packaging check reads the content of; the docs job runs the checks that do.
+# Files whose content no Rust test or build reads. main-ci.yml's docs job runs every check that does read it.
 DOCS_FILES = re.compile(r"README\.md|wiki/Performance-History(?:-zh-CN)?\.md|assets/screenshots/[^/]+\.(?:png|gif)")
 # The ci.yml lines that name a cache: its keys, its host, and the variables rust-cache puts in every key. Changed
 # packages are not here, because a job then still restores the older cache and builds only what changed.
@@ -95,7 +96,7 @@ class Evidence:
     def prove_tested(self, sha: str, rustc_version: str) -> str:
         """Stop unless the pull request merged as `sha` passed CI on the identical tree."""
         merged = [pull for pull in self.api(f"commits/{sha}/pulls")
-                  if pull["merge_commit_sha"] == sha and pull["base"]["ref"] == "main"]
+                  if pull["merged_at"] and pull["merge_commit_sha"] == sha and pull["base"]["ref"] == "main"]
         require(len(merged) == 1, f"{len(merged)} pull requests were merged to main as this commit")
         number, head = merged[0]["number"], merged[0]["head"]["sha"]
         runs = self.api(f"actions/workflows/ci.yml/runs?event=pull_request&head_sha={head}&per_page=1")["workflow_runs"]

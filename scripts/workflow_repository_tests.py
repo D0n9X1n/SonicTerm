@@ -96,7 +96,8 @@ class RepositoryTests(unittest.TestCase):
         docs = workflow_test_fixture.job_block("main-ci.yml", "docs")
         self.assertIn("    if: needs.decide.outputs.scope == 'docs'\n", docs)
         self.assertEqual(re.findall(r"(?m)^        run: (.+)$", docs),
-                         ["bash scripts/check-history-references.sh", "bash scripts/test-wiki-publish.sh"])
+                         ["bash scripts/check-history-references.sh", "bash scripts/test-wiki-publish.sh",
+                          "\"! grep -n '/__w/' README.md\""])
         decide = workflow_test_fixture.job_block("main-ci.yml", "decide")
         self.assertIn("fetch-depth: 0", decide)
         self.assertNotRegex(decide, r"(?m)^\s*if:")

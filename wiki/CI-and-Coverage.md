@@ -24,11 +24,12 @@ record for an earlier one.
 | Scope | When | What runs |
 | --- | --- | --- |
 | `tested` | The merged pull request's newest CI run passed on the identical Git tree | Nothing more |
-| `docs` | The push only edits existing files among `README.md`, `wiki/Performance-History.md`, `wiki/Performance-History-zh-CN.md` and the pictures in `assets/screenshots/`, and the commit before it has a successful `Main CI` run | The history-reference and wiki checks |
-| `full` | Everything else, including any error, missing fact or unfinished run | All of `ci.yml` |
+| `docs` | The push only edits existing files among `README.md`, `wiki/Performance-History.md`, `wiki/Performance-History-zh-CN.md` and the pictures in `assets/screenshots/`, and the commit before it has a successful `Main CI` run | The history-reference and wiki checks, and a check that `README.md` names no build path, which the Linux package test refuses |
+| `full` | Everything else, including any error or missing fact | All of `ci.yml` |
 
 - The tested tree comes from the coverage provenance record of the pull request's run. GitHub's own commit object must
   confirm it, and name the pull request's head as the merged parent.
+- `docs` relies on the commit before the push, so it does not matter whether the merged pull request's own run finished.
 - Any other wiki page needs more than the `docs` checks, because Rust tests read several of them.
 - Only a full run on `main` saves the dependency caches. Both skips therefore also need a full run from the last 7 days
   whose cache lines in `ci.yml` are the same; `tested` also needs the same Rust version. Changed packages do not force a
