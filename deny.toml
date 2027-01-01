@@ -16,15 +16,11 @@ ignore = [
     # zbus 5's zbus_names, zvariant and zvariant_derive are unmaintained
     # (https://github.com/z-galaxy/zbus/issues/2043); zbus 6 replaces them. Path, Linux only:
     # sonicterm-app -> accesskit_winit -> accesskit_unix 0.24.2 (requires zbus ^5.19 and atspi ^0.29,
-    # which requires zbus ^5) -> zbus 5.19.0 -> these crates. Remove all four entries once
+    # which requires zbus ^5) -> zbus 5.19.0 -> these crates. Remove all three entries once
     # accesskit_unix moves to zbus 6 (https://github.com/odilia-app/atspi/pull/391).
     { id = "RUSTSEC-2026-0370", reason = "zvariant: zbus 5 via accesskit_unix; zbus 6 replaces it" },
     { id = "RUSTSEC-2026-0371", reason = "zbus_names: zbus 5 via accesskit_unix; zbus 6 replaces it" },
     { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: zbus 5 via accesskit_unix; zbus 6 replaces it" },
-    # A D-Bus peer can make zbus stop reading a connection. zbus 5 has no fixed release. Same path, so it
-    # serves only the screen-reader connection, which has its own thread. Every other use is zbus 6. This
-    # entry hides the advisory there too, so sonicterm-linux requires the fixed 6.9.
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5 via accesskit_unix, screen readers only; no fixed zbus 5" },
 ]
 
 [licenses]
