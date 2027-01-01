@@ -54,6 +54,20 @@ class RebaselineProvenanceTests(unittest.TestCase):
         with coverage_test_fixture.retained_run(env=dict(coverage_test_fixture.RUN_ENV, GITHUB_EVENT_NAME="pull_request")) as paths:
             self.refuse(paths, "is missing required field(s): pull_request_head")
 
+    def test_a_record_of_either_workflow_that_measures_coverage_is_accepted(self):
+        # ci.yml measures a pull request, and main-ci.yml calls it on main; any other workflow's record is refused.
+        for workflow, accepted in (("ci.yml", True), ("main-ci.yml", True), ("perf.yml", False)):
+            with self.subTest(workflow=workflow):
+                reference = f"D0n9X1n/SonicTerm/.github/workflows/{workflow}@refs/heads/main"
+                environment = dict(coverage_test_fixture.RUN_ENV, GITHUB_WORKFLOW_REF=reference)
+                with coverage_test_fixture.retained_run(env=environment) as paths:
+                    if accepted:
+                        run = coverage_test_fixture.update(paths, "--reason", "measured", "--provenance",
+                                                           str(paths["provenance"]))
+                        self.assertEqual(run.status, 0, run.stderr)
+                    else:
+                        self.refuse(paths, "the record's workflow is .github/workflows/perf.yml")
+
     def test_record_from_outside_ci_is_refused(self):
         # A local run has no run to verify, so its record cannot change a floor.
         with coverage_test_fixture.retained_run(env=coverage_test_fixture.LOCAL_ENV) as paths:

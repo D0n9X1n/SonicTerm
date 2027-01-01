@@ -49,7 +49,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/main-ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -1731,7 +1731,7 @@ gh run download "$run" -R D0n9X1n/SonicTerm \
 gh api "repos/D0n9X1n/SonicTerm/actions/runs/$run/attempts/$attempt" \
   --jq '[.repository.full_name, .path, .run_attempt, .event, .status, .head_sha] | @tsv'
 gh api "repos/D0n9X1n/SonicTerm/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
-  --jq '.jobs[] | select(.name == "Linux logic coverage") | [.conclusion, .head_sha] | @tsv'
+  --jq '.jobs[] | select(.name | endswith("Linux logic coverage")) | [.conclusion, .head_sha] | @tsv'
 python3 -c 'import json, sys; record = json.load(open(sys.argv[1])); record.pop("tree_entries"); print(json.dumps(record, indent=2))' \
   "$dir/coverage-provenance.json"
 commit="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["commit"])' "$dir/coverage-provenance.json")"
@@ -1742,8 +1742,8 @@ gh api "repos/D0n9X1n/SonicTerm/git/commits/$commit" \
 When the run published them, the report and inventory are in
 `$dir/measurement/`. Continue only when every comparison holds:
 
-- `.repository.full_name` equals `repository`, and `.path` equals `workflow`,
-  `.github/workflows/ci.yml`.
+- `.repository.full_name` equals `repository`, and `.path` equals `workflow`:
+  `.github/workflows/ci.yml` for a pull request, `.github/workflows/main-ci.yml` on `main`.
 - `.run_attempt` equals `run_attempt`, and the artifact name equals `artifact`.
 - The attempt's `.status` is `completed`, and the `Linux logic coverage` job
   (the record's `job`, `linux-coverage`) exists with conclusion `success` when

@@ -2,8 +2,7 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
+  workflow_call:
 
 # Nothing here writes to the repository, so the token every third-party action
 # inherits cannot be spent on one. Declaring this explicitly also pins the
@@ -56,7 +55,7 @@ jobs:
         run: bash scripts/install-pinned-tool.sh actionlint
 
       - name: Validate workflow syntax and contexts
-        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml
+        run: actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/main-ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml
 
       # Downloads each vendored library's pinned archive and holds the tree's delta to its local_modifications.
       - name: Check vendored native trees against their upstream archives

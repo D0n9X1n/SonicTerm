@@ -131,8 +131,8 @@ def verify_provenance(path: str, report_path: str, metadata_path: Optional[str],
         problems.append("the record's rustc_version is not the first line of its rustc -vV output")
     if document["job"] != kind.job:
         problems.append(f"the record's job is {document['job']}, not {kind.job}")
-    if document["workflow"] != coverage_model.COVERAGE_WORKFLOW:
-        problems.append(f"the record's workflow is {document['workflow']}, not {coverage_model.COVERAGE_WORKFLOW}")
+    if document["workflow"] not in coverage_model.COVERAGE_WORKFLOWS:
+        problems.append(f"the record's workflow is {document['workflow']}, not {' or '.join(coverage_model.COVERAGE_WORKFLOWS)}")
     artifact = f"{kind.artifact_prefix}-{document['run_id']}-{document['run_attempt']}"
     if document["artifact"] != artifact:
         problems.append(f"the record's artifact is {document['artifact']}, not {artifact}")

@@ -9,11 +9,34 @@ rebaselining are on
 
 ## Pull-request and main CI
 
-`.github/workflows/ci.yml` runs on pull requests and pushes to `main`. Pull-request
+`.github/workflows/ci.yml` runs on pull requests, and on `main` when
+`.github/workflows/main-ci.yml` calls it. Pull-request
 runs share a ref-specific concurrency group and cancel an obsolete run when that
 ref advances. Each `main` push instead has a SHA-specific group and never
 cancels in progress, so a later merge cannot erase the exact-SHA verification
 record for an earlier one.
+
+### What a push to main runs
+
+`main-ci.yml` (`Main CI`) answers every push to `main`. Its first job runs
+`scripts/main-ci-scope.py`, which decides what CI has not tested yet, and logs the reason.
+
+| Scope | When | What runs |
+| --- | --- | --- |
+| `tested` | The merged pull request's newest CI run passed on the identical Git tree | Nothing more |
+| `docs` | The push only edits existing files among `README.md`, `wiki/Performance-History.md`, `wiki/Performance-History-zh-CN.md` and the pictures in `assets/screenshots/`, and the commit before it has a successful `Main CI` run | The history-reference and wiki checks, and a check that `README.md` names no build path, which the Linux package test refuses |
+| `full` | Everything else, including any error or missing fact | All of `ci.yml` |
+
+- The tested tree comes from the coverage provenance record of the pull request's run. GitHub's own commit object must
+  confirm it, and name the pull request's head as the merged parent.
+- `docs` relies on the commit before the push, so it does not matter whether the merged pull request's own run finished.
+- Any other wiki page needs more than the `docs` checks, because Rust tests read several of them.
+- Only a full run on `main` saves the dependency caches. Both skips therefore also need a full run from the last 7 days
+  whose cache lines in `ci.yml` are the same; `tested` also needs the same Rust version. Changed packages do not force a
+  full run, because jobs still restore the older cache.
+- A skipped run is a successful run, so a release accepts it. To skip, the same commit's `Main CI` run must have found
+  the proof; when that first job fails, the run fails and the release is refused.
+- A second run on the same files can hit a random failure that the first did not. A skip gives up that chance.
 
 A failed job is rerun once on the same commit (`gh run rerun <run-id> --failed`)
 before anyone changes code or tests for it. A failure that passes on the rerun was
@@ -158,7 +181,7 @@ catches a loss larger than the tolerance: losing the AppKit boundary's coverage,
 of that file and is not caught.
 
 Ordinary macOS CI runs only on Apple Silicon (`macos-latest`). `macos-core` saves
-its dependency cache only on pushes to `main`. Before the release build,
+its dependency cache only in full runs on `main`. Before the release build,
 it builds and runs the native split-selection
 fixture ([Native split selection](Local-Gate#native-split-selection)), then the
 performance scenario smoke, which checks the comparison tooling without timing
@@ -256,7 +279,7 @@ Windows cache families are `check-windows-latest` (written by `windows-checks`),
 test shards), and `release-windows-latest` (written by `windows-smoke`). The Linux coverage
 job uses its separate `instrumented-ubuntu-22.04` family. Its coverage script still discards instrumented
 outputs before measurement, so that family provides no warm instrumented-build guarantee. No workspace artifacts are cached;
-every writer saves only after a successful push to `main`, never on a pull request. The
+every writer saves only in a successful full run on `main`, never on a pull request. The
 other macOS and Linux cache policies are unchanged. Compiler/environment hashing remains
 enabled; a static-check archive can no longer occupy the test-codegen cache key.
 Overlapping main runs can still race to save an immutable key.
@@ -415,7 +438,7 @@ gestures. See [Platform Integration](Platform-Integration).
 
 `scripts/check-workflow-supply-chain.sh` enforces action pins and token scope
 locally and in macOS, Windows, and Ubuntu core/checks shards. Release requires
-an exact successful `main` CI run containing these checks before platform jobs.
+an exact successful `Main CI` run before platform jobs, and these checks ran on the tree it accepts.
 
 **Pin every remote action to a full lowercase 40-character commit SHA**, followed
 by its release comment `# vX.Y.Z`. Unlike tags or branches, that identity cannot

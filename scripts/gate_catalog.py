@@ -119,6 +119,7 @@ STEPS = (
          ("macos",), 60, "local", ("bash",), ("macos-core",)),
     gate_model.Step("workflow-syntax", ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
                              ".github/workflows/linux-comparison.yml",
+                             ".github/workflows/main-ci.yml",
                              ".github/workflows/perf.yml", ".github/workflows/release.yml",
                              ".github/workflows/terminal-comparison.yml",
                              ".github/workflows/upstream-benchmarks.yml"),

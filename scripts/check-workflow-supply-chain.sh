@@ -25,6 +25,8 @@ fi
   "$ROOT/scripts/check-workflow-supply-chain_tests.py" \
   "$ROOT/scripts/local-gate.py" \
   "$ROOT/scripts/local-gate_tests.py" \
+  "$ROOT/scripts/main-ci-scope.py" \
+  "$ROOT/scripts/main-ci-scope_tests.py" \
   "$ROOT/scripts/windows-process-job.py" \
   "$ROOT/scripts/windows-process-bootstrap.py" \
   "$ROOT/scripts/native-selection-smoke.py" \
@@ -63,6 +65,7 @@ fi
   cd "$ROOT/scripts"
   "$PY" check-workflow-supply-chain_tests.py
   "$PY" local-gate_tests.py
+  "$PY" main-ci-scope_tests.py
   "$PY" glyph-oracle_tests.py
   "$PY" harness-target_tests.py
   "$PY" native-selection-smoke_tests.py
@@ -86,7 +89,8 @@ fi
 # The mandatory workflow-syntax step installs actionlint in CI's tooling job. Also check here whenever
 # available locally or on another host, without requiring a second platform-specific installer.
 if command -v actionlint >/dev/null 2>&1; then
-  actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/perf.yml" \
+  actionlint -shellcheck= -pyflakes= "$ROOT/.github/workflows/ci.yml" "$ROOT/.github/workflows/main-ci.yml" \
+    "$ROOT/.github/workflows/perf.yml" \
     "$ROOT/.github/workflows/terminal-comparison.yml" "$ROOT/.github/workflows/upstream-benchmarks.yml"
 fi
 

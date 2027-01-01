@@ -14,9 +14,11 @@ Pre-release tags containing `-` are marked prerelease.
 
 Before any platform job starts, validation peels the tag ref to its commit,
 fetches full `origin/main` history, requires that commit to be its ancestor, and
-uses read-only `actions` access to find a completed successful `CI` push run
-whose head is exactly that commit. That exact run already includes the full
-source, unit, integration, platform-runtime, allocator, coverage, package, and
+uses read-only `actions` access to find a completed successful `Main CI`
+push run whose head is exactly that commit. That run either ran full CI, or proved that
+CI had already passed on the identical tree or on one that differs only in published
+numbers and pictures ([What a push to main runs](CI-and-Coverage#what-a-push-to-main-runs)).
+The tree has therefore passed the full source, unit, integration, platform-runtime, allocator, coverage, package, and
 Wiki-tooling gates. The release validator therefore checks only the workspace
 version and release-asset tooling before packaging; it does not rerun the
 platform test graph. A tag on an unreviewed branch, a tag whose main run failed

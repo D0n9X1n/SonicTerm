@@ -781,7 +781,7 @@ close-on-exec 且比其主端存活更久；断言显式 Ctrl+D 仍能结束规�
 
 根目录 `Cargo.toml` 的 `[workspace.package]` 是版本来源。发布工作流只由匹配
 `v[0-9]+.[0-9]+.[0-9]+*` 的 tag 启动。它首先把 tag ref 解引用到对应 commit，要求该
-commit 位于 `origin/main` 历史中，并要求它存在一个完全相同、已完成且成功的 `CI` push run。随后
+commit 位于 `origin/main` 历史中，并要求它存在一个完全相同、已完成且成功的 `Main CI` push run。随后
 `prepare-release-assets.py check-version` 必须把 tag 解析为语义版本，确认该版本与每个
 workspace package 一致，并要求普通源码一致性 gate 通过。
 

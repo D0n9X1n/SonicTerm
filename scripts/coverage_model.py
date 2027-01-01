@@ -30,7 +30,8 @@ REPORT_FILE = "coverage-summary.json"
 INVENTORY_FILE = "workspace-metadata.json"
 PROVENANCE_FILE = "coverage-provenance.json"
 EVIDENCE_ARTIFACT_PREFIX = "rust-logic-coverage-evidence"
-COVERAGE_WORKFLOW = ".github/workflows/ci.yml"
+# ci.yml measures every record: as its own run for a pull request, and called by main-ci.yml on main.
+COVERAGE_WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/main-ci.yml")
 COVERAGE_JOB = "linux-coverage"
 # The job, artifact and record of the macOS-only floor, which scripts/macos-logic-coverage.sh writes in macos-core.
 MACOS_JOB = "macos-core"
