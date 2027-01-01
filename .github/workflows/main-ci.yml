@@ -1,0 +1,57 @@
+name: Main CI
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# No concurrency group here: ci.yml's group carries this workflow's name, and GitHub cancels a call that shares
+# its caller's group as a deadlock.
+
+jobs:
+  decide:
+    name: Decide what is still untested
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Compare this commit with what CI already tested
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          scope="$(python3 scripts/main-ci-scope.py --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --before "$BEFORE")"
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+
+  # Every scope but the two proven ones runs full CI, so an unexpected value cannot skip it.
+  full:
+    name: Full CI
+    needs: [decide]
+    if: needs.decide.outputs.scope != 'tested' && needs.decide.outputs.scope != 'docs'
+    uses: ./.github/workflows/ci.yml
+
+  # The checks that read the files a docs push may edit.
+  docs:
+    name: Documentation checks
+    needs: [decide]
+    if: needs.decide.outputs.scope == 'docs'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check history references
+        run: bash scripts/check-history-references.sh
+
+      - name: Test wiki publisher
+        run: bash scripts/test-wiki-publish.sh

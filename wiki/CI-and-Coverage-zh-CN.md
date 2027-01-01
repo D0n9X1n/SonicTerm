@@ -7,9 +7,29 @@ Coverage 证据与重新建立基线见[开发与发布](Development-and-Release
 
 ## Pull-request 与 main CI
 
-`.github/workflows/ci.yml` 在 pull request 和推送到 `main` 时运行。Pull-request run 使用
+`.github/workflows/ci.yml` 在 pull request 时运行；在 `main` 上，由 `.github/workflows/main-ci.yml` 调用时运行。Pull-request run 使用
 按 ref 区分的 concurrency group；ref 前进时会取消已过时的 run。每次 `main` push 则使用按
 SHA 区分的 group，且不会在运行中被取消，因此后续合并不能抹去前一个 merge SHA 的精确验证记录。
+
+### 推送到 main 时运行什么
+
+每次推送到 `main` 都由 `main-ci.yml`（`Main CI`）处理。它的第一个 job 运行 `scripts/main-ci-scope.py`，
+判断还有什么未经 CI 测试，并在日志中写明原因。
+
+| 范围 | 条件 | 运行内容 |
+| --- | --- | --- |
+| `tested` | 已合并 pull request 的最新 CI run 在完全相同的 Git tree 上通过 | 不再运行 |
+| `docs` | 推送只修改 `README.md`、`wiki/Performance-History.md`、`wiki/Performance-History-zh-CN.md` 与 `assets/screenshots/` 图片中已有的文件，且前一个提交有成功的 `Main CI` run | 历史引用检查与 wiki 检查 |
+| `full` | 其他所有情况，包括任何错误、缺失的事实或未结束的 run | 整个 `ci.yml` |
+
+- 已测试的 tree 来自 pull request run 的 coverage 来源记录。GitHub 自己的 commit 对象必须证实它，并以该 pull request
+  的 head 作为被合并的父提交。
+- 其他 wiki 页面只做 `docs` 检查是不够的，因为 Rust 测试会读取其中几页。
+- 只有 `main` 上的完整 run 会保存依赖缓存。因此两种跳过都还要求最近 7 天内有一次完整 run，且其 `ci.yml` 中的缓存相关行
+  相同；`tested` 还要求 Rust 版本相同。依赖包变化不会强制完整 run，因为 job 仍会恢复较旧的缓存。
+- 跳过的 run 也是成功的 run，因此 release 会接受它。要跳过，同一提交的 `Main CI` run 必须已找到证据；第一个 job 失败时，
+  该 run 失败，release 被拒绝。
+- 对相同文件再运行一次，可能遇到第一次没有遇到的偶发失败。跳过就放弃了这次机会。
 
 失败的 job 先在同一提交上重跑一次（`gh run rerun <run-id> --failed`），之后才可为它修改代码或测试。
 重跑通过的失败属于偶发，pull request 记录两次结果。只有能复现、且原因追溯到代码缺陷的失败才修复并提
@@ -105,7 +125,7 @@ macOS 专用逻辑（`sonicterm-ui` 的 `text_edit.rs` 中的 AppKit 单词边�
 `scripts/macos-logic-coverage.sh`，按 baseline 的 `macos` 段以同样 1 pp 容差检查每个文件，并在成功和失败后
 上传报告与 provenance 记录；只有经过验证的该记录才能修改该段。文件下限能发现超过容差的损失：失去 AppKit 边界的覆盖（`text_edit.rs` 160 行中的 7 行）会使该文件下降约 4 pp，而
 `command_label.rs` 的单个 macOS 分支不到该文件的 1 pp，无法被发现。
-常规 macOS CI 仅在 Apple Silicon（`macos-latest`）上运行。`macos-core` 只在推送到 `main` 时保存依赖缓存。
+常规 macOS CI 仅在 Apple Silicon（`macos-latest`）上运行。`macos-core` 只在 `main` 上的完整 run 中保存依赖缓存。
 在 release 构建之前，该任务先构建并运行原生分屏选择 fixture（[原生分屏选择](Local-Gate-zh-CN#原生分屏选择)），
 再运行性能场景 smoke，它检查对比工具本身而不计时（[性能场景 smoke](Local-Gate-zh-CN#性能场景-smoke)）；
 任一 smoke 失败时，job 会上传其证据。release 构建之后，该任务要求原始二进制的有界 smoke 成功，
@@ -175,7 +195,7 @@ Windows 缓存分为 `check-windows-latest`（`windows-checks` 写入）、`test
 （`windows-tests-workspace` 写入，oracle 与全部测试 shard 恢复）及 `release-windows-latest`
 （`windows-smoke` 写入）。Linux coverage job 使用独立的 `instrumented-ubuntu-22.04`。coverage 脚本在测量前仍丢弃插桩输出，
 因此该缓存不保证插桩构建已预热。
-不缓存 workspace artifact；写入仅发生于成功的 `main` push，PR 从不写入。其它 macOS 与 Linux
+不缓存 workspace artifact；写入仅发生于 `main` 上成功的完整 run，PR 从不写入。其它 macOS 与 Linux
 缓存策略不变。编译器及环境哈希仍启用；静态检查归档不能再占据测试 codegen key。
 重叠的 main run 仍可能竞争保存同一不可变 key。
 
@@ -291,8 +311,8 @@ Unicode 文件交付、精确目标身份及清理；它们不合成或验证物
 ## 工作流供应链
 
 `scripts/check-workflow-supply-chain.sh` 在本地及 macOS、Windows、Ubuntu core/checks
-shard 强制检查 action 固定版本与 token 权限。Release 要求包含这些检查的精确成功
-`main` CI run，之后才启动平台 job。
+shard 强制检查 action 固定版本与 token 权限。Release 要求精确成功的 `Main CI` run，
+之后才启动平台 job；它所接受的 tree 已运行过这些检查。
 
 **远程 action 固定到完整小写 40 位提交 SHA**，并附发布版本 `# vX.Y.Z`。不同于 tag 或
 分支，这个身份不能在本仓库没有可审阅变更时被重新指向。Checker 拒绝 tag、分支、缩写或

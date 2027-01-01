@@ -1147,7 +1147,7 @@ on Windows.
 Root `Cargo.toml` `[workspace.package]` is the version source. The release
 workflow starts for tags matching `v[0-9]+.[0-9]+.[0-9]+*`. It first peels the
 tag ref to its commit, then requires that commit to be in `origin/main` history
-and an exact completed successful `CI` push run to exist for it. It continues
+and an exact completed successful `Main CI` push run to exist for it. It continues
 only when
 `prepare-release-assets.py check-version` parses the tag as a semantic version,
 finds that version on every workspace package, and the normal source-consistency

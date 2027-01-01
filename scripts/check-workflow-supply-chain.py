@@ -68,7 +68,7 @@ API_READS = (
         "release.yml",
         'curl --fail-with-body --silent --show-error --header "Accept: application/vnd.github+json" '
         '--header "Authorization: Bearer ${GH_TOKEN}" --header "X-GitHub-Api-Version: 2022-11-28" '
-        '"https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main'
+        '"https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/main-ci.yml/runs?branch=main'
         '&event=push&status=success&head_sha=${RELEASE_SHA}&per_page=100" | '
         'python3 scripts/prepare-release-assets.py check-main-ci --sha "$RELEASE_SHA"',
     ),

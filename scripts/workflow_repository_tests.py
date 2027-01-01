@@ -34,8 +34,8 @@ class RepositoryTests(unittest.TestCase):
         # Pins the discovery itself: were the glob to miss a workflow, every
         # rule above would still pass while that file went unchecked.
         found = {path.name for path in workflow_test_fixture.checker.workflow_paths(workflow_test_fixture._HERE.parent)}
-        self.assertEqual(found, {"ci.yml", "linux-comparison.yml", "perf.yml", "publish-wiki.yml",
-                                 "release.yml", "terminal-comparison.yml", "upstream-benchmarks.yml"})
+        self.assertEqual(found, {"ci.yml", "linux-comparison.yml", "main-ci.yml", "perf.yml",
+                                 "publish-wiki.yml", "release.yml", "terminal-comparison.yml", "upstream-benchmarks.yml"})
 
     def test_every_repository_uses_is_pinned_to_a_sha(self):
         # Independent of the checker's own parser: re-derives the refs with a
@@ -77,6 +77,29 @@ class RepositoryTests(unittest.TestCase):
             "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
             text,
         )
+
+    def test_main_runs_full_ci_unless_the_decision_proves_it_needless(self):
+        # Only main-ci.yml answers a push to main, and it calls ci.yml for every scope but the two proven ones,
+        # so an empty or unknown decision still runs everything.
+        workflows = workflow_test_fixture._HERE.parent / ".github" / "workflows"
+        called = (workflows / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("\non:\n  pull_request:\n  workflow_call:\n\n", called)
+        text = (workflows / "main-ci.yml").read_text(encoding="utf-8")
+        self.assertIn("\non:\n  push:\n    branches: [main]\n\n", text)
+        # ci.yml's own group carries the caller's name; the same group here would cancel the call as a deadlock.
+        self.assertNotRegex(text, r"(?m)^\s*concurrency:")
+        self.assertNotRegex(text, r"(?m)^\s*(?:continue-on-error|timeout-minutes):")
+        full = workflow_test_fixture.job_block("main-ci.yml", "full")
+        self.assertIn("    needs: [decide]\n", full)
+        self.assertIn("    if: needs.decide.outputs.scope != 'tested' && needs.decide.outputs.scope != 'docs'\n", full)
+        self.assertIn("    uses: ./.github/workflows/ci.yml\n", full)
+        docs = workflow_test_fixture.job_block("main-ci.yml", "docs")
+        self.assertIn("    if: needs.decide.outputs.scope == 'docs'\n", docs)
+        self.assertEqual(re.findall(r"(?m)^        run: (.+)$", docs),
+                         ["bash scripts/check-history-references.sh", "bash scripts/test-wiki-publish.sh"])
+        decide = workflow_test_fixture.job_block("main-ci.yml", "decide")
+        self.assertIn("fetch-depth: 0", decide)
+        self.assertNotRegex(decide, r"(?m)^\s*if:")
 
     def test_ci_aggregates_fail_closed_over_every_platform_shard(self):
         text = (workflow_test_fixture._HERE.parent / ".github" / "workflows" / "ci.yml").read_text(
@@ -319,7 +342,8 @@ jobs:
         self.assertIn("run: bash scripts/install-pinned-tool.sh actionlint", block)
         # The mandatory syntax step must cover the opt-in comparison even when its PR label is absent.
         syntax = ("actionlint", "-shellcheck=", "-pyflakes=", ".github/workflows/ci.yml",
-                  ".github/workflows/linux-comparison.yml", ".github/workflows/perf.yml", ".github/workflows/release.yml",
+                  ".github/workflows/linux-comparison.yml", ".github/workflows/main-ci.yml",
+                  ".github/workflows/perf.yml", ".github/workflows/release.yml",
                   ".github/workflows/terminal-comparison.yml", ".github/workflows/upstream-benchmarks.yml")
         gate = workflow_test_fixture.load_local_gate()
         with self.subTest(source="catalog"):
@@ -609,7 +633,7 @@ jobs:
             "RELEASE_SHA: ${{ steps.release-commit.outputs.sha }}",
             'git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"',
             'git merge-base --is-ancestor "$RELEASE_SHA" refs/remotes/origin/main',
-            "actions/workflows/ci.yml/runs?branch=main&event=push&status=success&",
+            "actions/workflows/main-ci.yml/runs?branch=main&event=push&status=success&",
             'head_sha=${RELEASE_SHA}&per_page=100',
             'check-main-ci --sha "$RELEASE_SHA"',
             'check-version --tag "${{ github.ref_name }}"',

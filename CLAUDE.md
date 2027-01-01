@@ -142,7 +142,7 @@ python3 scripts/local-gate.py
 | `window-owner` | `bash scripts/check-window-owner-registration.sh` | macOS, Windows, Linux | `local` | `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `workflow-supply-chain` | `bash scripts/check-workflow-supply-chain.sh` | macOS, Windows, Linux | `local` | `rust`, `bash` | `tooling`, `windows-checks`, `linux-core` |
 | `macos-gate-custody` | `python3 scripts/local-gate_tests.py RunnerTests.test_a_zombie_only_group_kill_is_refused_on_macos_and_the_step_is_still_reaped` | macOS | `local` | `bash` | `macos-core` |
-| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
+| `workflow-syntax` | `actionlint -shellcheck= -pyflakes= .github/workflows/ci.yml .github/workflows/linux-comparison.yml .github/workflows/main-ci.yml .github/workflows/perf.yml .github/workflows/release.yml .github/workflows/terminal-comparison.yml .github/workflows/upstream-benchmarks.yml` | macOS, Windows, Linux | `local` | `actionlint` | `tooling` |
 | `native-dependency-delta` | `python3 scripts/native-dependency-delta.py --with-tests` | macOS, Windows, Linux | `local` | `python`, `network` | `tooling` |
 | `cargo-deny` | `cargo deny --locked check` | macOS, Windows, Linux | `local` | `rust`, `cargo-deny` | `linux-core` |
 | `workspace-crates` | `bash scripts/check-workspace-crates.sh` | macOS, Windows, Linux | `local` | `rust`, `native`, `bash` | `macos-core`, `windows-tests-workspace`, `linux-core` |
@@ -236,7 +236,9 @@ its Windows-only tests successfully; green macOS/Ubuntu results, local gates, or
 review approval cannot substitute for that result. After merge, verify Wiki
 publication before starting the next serialized PR. Successful exact-head PR CI
 is the CI gate for PR work; `main` CI is a release-provenance gate only and does
-not block the next PR.
+not block the next PR. On a push to `main`, `main-ci.yml` runs full CI only when the
+merged PR did not already pass on the identical tree
+([CI and Coverage](wiki/CI-and-Coverage.md#what-a-push-to-main-runs)).
 
 **Keep every wait off the main agent.** For each lifecycle that must wait or
 monitor — a long local gate, pull-request CI, post-merge Wiki publication,
@@ -576,7 +578,7 @@ a reproduction.
 
 SonicTerm releases are created by pushing a tag matching
 `v[0-9]+.[0-9]+.[0-9]+*`; validation peels that ref to its commit, then requires
-that exact commit in `main`, a completed successful `CI` push run for it, all
+that exact commit in `main`, a completed successful `Main CI` push run for it, all
 source-consistency gates, and a supported semantic version matching every
 workspace package. The tag workflow builds:
 

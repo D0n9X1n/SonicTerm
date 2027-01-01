@@ -12,8 +12,9 @@ Release 从推送 tag 开始。本页说明 release workflow、发布资产、re
 
 任何平台 job 开始前，验证步骤会把 tag ref 解引用到对应 commit，获取完整的 `origin/main`
 历史，要求该 commit 是其祖先，并用只读 `actions` 权限查找 head 完全等于该 commit、已完成且
-成功的 `CI` push run。这个精确 run 已包含全部源码、unit、integration、平台 runtime、allocator、
-coverage、package 与 Wiki 工具 gate。因此 release validator 在打包前只检查 workspace 版本和
+成功的 `Main CI` push run。该 run 要么运行了完整 CI，要么证明 CI 已在完全相同的 tree 上通过，或在只有已发布数字与图片
+不同的 tree 上通过（[推送到 main 时运行什么](CI-and-Coverage-zh-CN#推送到-main-时运行什么)）。因此该 tree 已通过全部源码、
+unit、integration、平台 runtime、allocator、coverage、package 与 Wiki 工具 gate。因此 release validator 在打包前只检查 workspace 版本和
 release asset 工具，不会重新运行平台测试图。位于未审核分支的 tag、缺失或失败的 main run、
 版本不一致或 release asset 契约失败都不能进入 package 构建。
 
